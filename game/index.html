@@ -1,15 +1,37 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="zh-Hant">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>大航海时代 2 · 高精像素重制版</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>大航海時代 II · 文藝復興油畫重製版</title>
+  <link rel="stylesheet" href="./remaster/remaster.css" />
 </head>
 <body>
-  <canvas id="gl-canvas"></canvas>
-  <canvas id="fx-canvas" width="640" height="360"></canvas>
-  <div id="pin-layer"></div>
-  <div id="ui-root"></div>
-  <script type="module" src="/src/main.ts"></script>
+  <div id="viewport">
+    <div id="stage" data-view="remaster">
+      <!-- 1280x720 Renaissance Oil + Depth 2.5D / GPU SDF Ocean / Hex Battle WebGL layer -->
+      <canvas id="scene-gl" width="1280" height="720"></canvas>
+      <canvas id="scene-fx" width="1280" height="720"></canvas>
+
+      <!-- Original 640x400 DOS framebuffer (automatic fallback for uncovered 1994 subscreens only) -->
+      <div id="dos-frame-wrap">
+        <div id="dos-frame-border">
+          <canvas id="dos-fallback" width="640" height="400"></canvas>
+        </div>
+        <div id="dos-frame-tag">原版畫面 · 1994 MAIN.EXE</div>
+      </div>
+
+      <!-- Projected sea port banners (outside UI rebuild cycle for smooth 60 FPS) -->
+      <div id="sea-port-labels"></div>
+
+      <!-- 1280x720 high-DPI Renaissance serif UI layer -->
+      <div id="ui-layer"></div>
+      <!-- Always-visible virtual gamepad & kernel health strip -->
+      <div id="control-strip"></div>
+    </div>
+    <!-- Native-size Virtual Brass Gamepad (outside scaled #stage so buttons stay 44px+ on phones) -->
+    <div id="touch-gamepad" aria-label="虛擬操作手柄"></div>
+  </div>
+  <script type="module" src="./remaster/main.ts"></script>
 </body>
 </html>

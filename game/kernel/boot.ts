@@ -1,14 +1,19 @@
 /**
  * Shared boot module for both the raw kernel page (/kernel/) and the remaster
- * presentation layer (/remaster/).
+ * presentation layer (root / and /remaster/).
  *
  * Runs the unmodified 1994 DOS program inside js-dos (dosboxDirect on the main
  * thread), stages UW2TRACE.COM when observing, restores/persists save files in
  * IndexedDB (saves.ts), and pumps frames + observer events.
  *
- * Because dosboxDirect runs on the main thread, callers that cover the frame
- * with their own renderer can return false from `shouldCaptureFrame()` to skip
- * the 640x480 ImageData copy while keeping `obs.tick()` draining every rAF.
+ * Observation bridge (observe.ts / Observer.create) is attached ASYNCHRONOUSLY in the
+ * background with retries and a per-attempt timeout, so slow/failed JSON asset requests
+ * can never block the game itself from booting. The pump uses timers (not rAF) by default
+ * so the observer keeps draining (and scene/menu state stays fresh) in background tabs.
+ *
+ * Callers that cover the frame with their own renderer can return false from
+ * `shouldCaptureFrame()` to skip the 640x480 ImageData copy while keeping `obs.tick()`
+ * draining every tick.
  */
 import { Observer, type KernelEvent } from './observe';
 import { loadSavedFiles, rememberFiles, syncSaves } from './saves';
@@ -153,6 +158,22 @@ function loadScript(url: string): Promise<void> {
   });
 }
 
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> {
   const query = new URLSearchParams(location.search);
   const observe = opts.observe ?? (query.get('observe') === '1');
@@ -202,12 +223,13 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
   // Save files (KOUKAI2.DAT, USERNAME.DAT) are copied out of the emulator into IndexedDB.
   let saveWatch: ReturnType<typeof setInterval> | null = null;
   let saveInterval: ReturnType<typeof setInterval> | null = null;
+  let watchTimer: ReturnType<typeof setInterval> | null = null;
   let saveWatchEnd = 0;
   let saveChangedAt = 0;
   const stopWatch = () => { if (saveWatch) clearInterval(saveWatch); saveWatch = null; };
   let syncing = false;
   const sync = (_why: 'watch' | 'exit' | 'pagehide' | 'interval' | 'manual') => {
-    if (syncing) return;
+    if (syncing || NO_SAVE) return;
     syncing = true;
     syncSaves(ci).then((names: string[]) => {
       if (names.length) log(`kept ${names.join(', ')} (browser storage)`);
@@ -216,6 +238,11 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
       .catch((e: any) => log(`keeping save files failed: ${e?.message ?? e}`))
       .finally(() => { syncing = false; });
   };
+
+  // Establish baseline signatures BEFORE any save watcher can store pre-existing factory files.
+  if (!NO_SAVE) {
+    await rememberFiles(ci).catch(() => undefined);
+  }
 
   const dos: KernelHandle = {
     ci, emulators, named, raw: window.__WASM_EXPORTS__, module: ci.transport?.module ?? null,
@@ -229,20 +256,20 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
       stopped = true;
       stopWatch();
       if (saveInterval) clearInterval(saveInterval);
+      if (watchTimer) clearInterval(watchTimer);
     },
   };
   if (exposeDebugGlobals) window.__DOS__ = dos;
 
   if (!NO_SAVE) {
-    rememberFiles(ci).catch(() => undefined);
     ci.events().onExit(() => sync('exit'));
     window.addEventListener('pagehide', () => sync('pagehide'));
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sync('pagehide'); });
     if (observe) {
-      const watch = setInterval(() => {
+      // Watch right after save_game for multi-step writes, PLUS a slow periodic sweep as safety net
+      const attachSaveWatch = () => {
         const obs = dos.observer;
         if (!obs) return;
-        clearInterval(watch);
         obs.on((e) => {
           if (e.kind !== 'hook' || e.hook !== 'save_game') return;
           stopWatch();
@@ -254,10 +281,19 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
             else sync('watch');
           }, 500);
         });
-      }, 200);
-    } else {
-      saveInterval = setInterval(() => sync('interval'), 20000);
+      };
+      watchTimer = setInterval(() => {
+        if (dos.observer) {
+          if (watchTimer) clearInterval(watchTimer);
+          watchTimer = null;
+          attachSaveWatch();
+        } else if (stopped && watchTimer) {
+          clearInterval(watchTimer);
+          watchTimer = null;
+        }
+      }, 250);
     }
+    saveInterval = setInterval(() => sync('interval'), 20000);
   }
 
   const nextFrame = () =>
@@ -268,34 +304,59 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
   const pump = async () => {
     while (!stopped) {
       if (shouldCaptureFrame()) {
-        const img: ImageData = await ci.screenshot();
-        dos.frameCount += 1;
-        dos.image = img;
-        opts.onFrame?.(img);
+        try {
+          const img: ImageData = await ci.screenshot();
+          dos.frameCount += 1;
+          dos.image = img;
+          opts.onFrame?.(img);
+        } catch {
+          // transient screenshot failure must never kill the observation pump
+        }
       }
       const obs = dos.observer;
       if (obs) {
-        const evs = obs.tick();
-        if (opts.onTick) opts.onTick(evs);
+        try {
+          const evs = obs.tick();
+          if (opts.onTick) opts.onTick(evs);
+        } catch (e: any) {
+          // keep pumping; log once in a while via onStatus
+          log(`observer tick error: ${e?.message ?? e}`);
+          await sleep(500);
+        }
       }
       await nextFrame();
     }
   };
 
   log(`ready (${Object.keys(named).length} named wasm exports)`);
-  pump();
+  void pump();
 
+  // Attach observation bridge in the background (never blocks returning the kernel handle).
+  // Retries indefinitely on fetch/parse failures so transient network stalls self-heal.
   if (observe) {
-    try {
-      const obs = await Observer.create(dos, new URL('kernel-assets/', ROOT).href, GAME_DIR);
-      obs.hookFilter = hookFilter;
-      if (exposeDebugGlobals) (window as any).__OBS__ = obs;
-      obs.onStatus = (msg) => log(`observer: ${msg}`);
-      dos.observer = obs;
-      opts.onObserver?.(obs);
-    } catch (e: any) {
-      log(`observer failed: ${e?.stack ?? e}`);
-    }
+    void (async () => {
+      let attempt = 0;
+      while (!stopped && !dos.observer) {
+        attempt += 1;
+        try {
+          const obs = await withTimeout(
+            Observer.create(dos, new URL('kernel-assets/', ROOT).href, GAME_DIR),
+            30_000,
+            'Observer.create',
+          );
+          if (stopped || dos.observer) return;
+          obs.hookFilter = hookFilter;
+          if (exposeDebugGlobals) (window as any).__OBS__ = obs;
+          obs.onStatus = (msg) => log(`observer: ${msg}`);
+          dos.observer = obs;
+          opts.onObserver?.(obs);
+          return;
+        } catch (e: any) {
+          log(`observer create attempt ${attempt} failed: ${e?.message ?? e}; retrying in 5s`);
+          await sleep(5000);
+        }
+      }
+    })();
   }
 
   return dos;

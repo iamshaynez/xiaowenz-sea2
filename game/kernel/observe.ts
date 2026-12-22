@@ -539,8 +539,16 @@ export class Observer {
       const root = this.roots.find((r) => (r.ranges ?? []).some(([s, a, b]) => s === seg && a <= off && off < b));
       if (root) { if (!named.includes(root.name)) named.push(root.name); if (!name) name = root.name; }
     }
-    // town_scene / slot_loop are shared by land and sea: the program's own port variable says which
-    if (name === 'slot') name = this.portIndex === 0xff ? 'sea' : 'port';
+    // town_scene / slot_loop and port_read_key (1FD9:1361) are shared by land and sea: the program's
+    // own port variable DG[0xCAE] (0xFF = at sea) decides which context they belong to. Read DG[0xCAE]
+    // directly from conventional RAM right now so there is no one-frame poll lag around departure.
+    let cae = this.portIndex;
+    if (this.exeBase) {
+      const v = this.mem.views();
+      cae = v.u8[v.u32[MEMBASE_IDX] + this.phys(this.exeBase + DGROUP_SEG, 0xcae)];
+    }
+    if (name === 'slot') name = cae === 0xff ? 'sea' : 'port';
+    else if (name === 'port' && cae === 0xff) name = 'sea';
     if (name === this.scene) { this.pending = null; return null; }
     if (!this.pending || this.pending.name !== name) this.pending = { name, frames: named, n: 0 };
     if (++this.pending.n < 3) return null;
@@ -586,6 +594,11 @@ export class Observer {
       if (this.state.has(f.name)) out[f.name] = this.state.get(f.name)!;
     }
     return out;
+  }
+
+  /** Read-only slice of conventional guest physical memory (direct, never walks page handlers below 0xA0000). */
+  readPhys(addr: number, n: number): Uint8Array {
+    return this.mem.read((addr >>> 0), n);
   }
 
   /** Read-only slice of DGROUP (conventional RAM direct read; never calls refresh()). */

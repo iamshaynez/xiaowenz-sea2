@@ -40,9 +40,15 @@ def main() -> int:
     print(f"staged {len(names)} game files -> {DST_GAME}")
 
     os.makedirs(DST_EMU, exist_ok=True)
+    copied = 0
     for n in EMU_FILES:
-        shutil.copy2(os.path.join(SRC_EMU, n), os.path.join(DST_EMU, n))
-    print(f"staged {len(EMU_FILES)} emulator files -> {DST_EMU}")
+        src_e = os.path.join(SRC_EMU, n)
+        if os.path.isfile(src_e):
+            shutil.copy2(src_e, os.path.join(DST_EMU, n))
+            copied += 1
+        else:
+            print(f"note: optional emulator file not in js-dos dist, skipped: {n}")
+    print(f"staged {copied} emulator files -> {DST_EMU}")
     return 0
 
 

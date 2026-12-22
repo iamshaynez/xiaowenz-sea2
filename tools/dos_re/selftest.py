@@ -222,6 +222,33 @@ def main() -> int:
                     bad_imports.append(f"{fn}:{tok}")
         check(not bad_imports, f"remaster/: zero imports of old game logic/data ({bad_imports[:4]})")
 
+    # 11. current architecture & kernel-fidelity guards (Renaissance remaster, zero guest RAM teleport)
+    game_dir = os.path.join(ROOT, "game")
+    check(not os.path.isdir(os.path.join(game_dir, "src"))
+          and not os.path.isdir(os.path.join(game_dir, "showcase"))
+          and not os.path.isdir(os.path.join(ROOT, "demos")),
+          "legacy TypeScript rewrite (game/src), showcase demo and demos/ are removed")
+    ts_cfg = json.load(open(os.path.join(game_dir, "tsconfig.json"), encoding="utf-8"))
+    inc = ts_cfg.get("include", [])
+    check("kernel" in inc and "remaster" in inc and "src" not in inc,
+          f"tsconfig.json type-checks kernel/ and remaster/ ({inc})")
+    pkg = json.load(open(os.path.join(game_dir, "package.json"), encoding="utf-8"))
+    check("tsc --noEmit" in pkg.get("scripts", {}).get("build", ""), "npm run build runs tsc --noEmit before vite build")
+    aw = open(os.path.join(game_dir, "remaster", "autoWalk.ts"), encoding="utf-8").read()
+    check("mem.write" not in aw and "writeTownPosition" not in aw and "(ty + 1) * MAP_SIZE" in aw,
+          "autoWalk.ts never writes guest memory (no teleport) and uses exact 0x6076 (y+1) collision row")
+    mt = open(os.path.join(game_dir, "remaster", "main.ts"), encoding="utf-8").read()
+    check("'0FEA:635D'" in mt and "12345" not in mt and "2000" in mt,
+          "main.ts handles startup password via stack return 0FEA:635D (Enter only), no 12345 typing, has 2s transition DOS safety valve")
+    md = open(os.path.join(game_dir, "remaster", "model.ts"), encoding="utf-8").read()
+    hrs = body(md, "export function isDoorOpenAtSlot", "export function cultureAccentColor")
+    check("doorId === 3 || doorId === 4 || doorId === 7" in hrs and "h < 4 || h >= 8" in hrs
+          and "h === 2" in hrs and "doorId === 10" in hrs and "doorId === 11" in hrs,
+          "isDoorOpenAtSlot matches disassembled 0FEA:B85C jump-table hours (24h harbor/inn/npc, 02:00 shop secret, etc.)")
+    dead_renderers = ["lisbonTownRenderer.ts", "seaIsoRenderer.ts"]
+    check(all(not os.path.exists(os.path.join(game_dir, "remaster", f)) for f in dead_renderers),
+          "unwired pixel renderers (lisbonTownRenderer / seaIsoRenderer) removed")
+
     print(f"\n{len(failures)} failure(s)" if failures else "\nall checks passed")
     return 1 if failures else 0
 

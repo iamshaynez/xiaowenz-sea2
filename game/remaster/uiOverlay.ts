@@ -1,12 +1,10 @@
 /**
- * 1280x720 crisp 2x UI overlay renderer for the remaster presentation layer.
- * Renders purely from ModelSnapshot — zero game rules or writes live here.
+ * 1280x720 crisp UI overlay for the remaster presentation layer.
+ * Renders from ModelSnapshot only (zero game rules, zero guest writes).
  *
- * Includes:
- *  - Title screen, Facility command menu, Dialogue & transparent cutout portrait
- *  - Lisbon Town HUD: Top status bar, Right-side Quick-Nav (Auto-Walk) + Info Drawer
- *    button + compact F1-F4 keys, Bottom-left door/route hint, Bottom-right minimap
- *  - Full-Screen Read-Only Info Drawer (Tab): 艦隊 / 人物 / 港口
+ * Click reliability: button-bearing sections are cached as persistent DOM nodes and
+ * updated in place (only classes, textContent, disabled flags are mutated on cursor
+ * movement). We never wipe innerHTML on timer/blink ticks.
  */
 import { Key } from '../kernel/boot';
 import { resolvePortraitAsset } from './assets';
@@ -36,10 +34,9 @@ export interface OverlayCallbacks {
   sampleWind?: (wx: number, wy: number) => WindSample;
 }
 
-// Preferred practical order for town Quick-Nav grid
 const DOOR_ORDER = [3, 0, 1, 2, 4, 8, 6, 9, 10, 5, 7, 11];
 
-// Visual landmark hotspot coordinates (%) mapped onto the shared Renaissance oil town panorama template
+// Visual landmark hotspot coordinates (%) on the shared town oil panorama template
 const TOWN_HOTSPOTS: Record<number, { leftPct: number; topPct: number; label?: string }> = {
   3:  { leftPct: 24, topPct: 72, label: '港灣碼頭' },
   0:  { leftPct: 57, topPct: 62, label: '市集交易所' },
@@ -55,11 +52,7 @@ const TOWN_HOTSPOTS: Record<number, { leftPct: number; topPct: number; label?: s
   11: { leftPct: 36, topPct: 30, label: '占卜師' },
 };
 
-function portraitUrl(
-  id: number,
-  dialogueText?: string,
-  isActiveSpeaker = false,
-): { src: string; isDos: boolean; isOil: boolean } {
+function portraitUrl(id: number, dialogueText?: string, isActiveSpeaker = false): { src: string; isDos: boolean; isOil: boolean } {
   return resolvePortraitAsset(id, 'hd', dialogueText, isActiveSpeaker);
 }
 
@@ -69,6 +62,56 @@ function formatMoney(n: number): string {
 
 function escHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+}
+
+/** Solve 3x3 linear system A*x = b (Gaussian elimination with partial pivoting). */
+function solve3(A: number[][], b: number[]): [number, number, number] | null {
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < 3; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 3; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-9) return null;
+    [M[col], M[piv]] = [M[piv], M[col]];
+    for (let r = 0; r < 3; r++) {
+      if (r === col) continue;
+      const f = M[r][col] / M[col][col];
+      for (let k = col; k < 4; k++) M[r][k] -= f * M[col][k];
+    }
+  }
+  return [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
+}
+
+/** Least-squares affine projection from 96x96 town grid coords to panorama (left%, top%). */
+function fitTownProjection(doors: TownDoor[]): ((tx: number, ty: number) => [number, number]) | null {
+  const pts: Array<[number, number, number, number]> = [];
+  for (const d of doors) {
+    const spot = TOWN_HOTSPOTS[d.doorId];
+    if (spot) pts.push([d.x, d.y, spot.leftPct, spot.topPct]);
+  }
+  if (pts.length < 3) return null;
+  let sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, n = pts.length;
+  for (const [x, y] of pts) {
+    sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y;
+  }
+  let plxX = 0, plxY = 0, plx1 = 0, ptyX = 0, ptyY = 0, pty1 = 0;
+  for (const [x, y, lx, ty] of pts) {
+    plxX += x * lx; plxY += y * lx; plx1 += lx;
+    ptyX += x * ty; ptyY += y * ty; pty1 += ty;
+  }
+  const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]];
+  const ax = solve3(A, [plxX, plxY, plx1]);
+  const ay = solve3(A, [ptyX, ptyY, pty1]);
+  if (!ax || !ay) return null;
+  return (tx: number, ty: number): [number, number] => {
+    const lx = Math.max(3, Math.min(95, ax[0] * tx + ax[1] * ty + ax[2]));
+    const ly = Math.max(5, Math.min(92, ay[0] * tx + ay[1] * ty + ay[2]));
+    return [lx, ly];
+  };
+}
+
+interface CachedSection {
+  key: string;
+  el: HTMLElement;
 }
 
 export class UIOverlay {
@@ -90,11 +133,23 @@ export class UIOverlay {
   private contentEl: HTMLElement;
   private bootBanner: HTMLElement;
   private bootSubEl: HTMLElement;
-  private minimapCanvas: HTMLCanvasElement | null = null;
   private bootCompleted = false;
-  private lastKey = '';
-  private lastDrawerKey = '';
-  private blinkFrame = 0;
+  private lastContentSignature = '';
+  private sections = new Map<string, CachedSection>();
+
+  // Persistent minimap state (canvas kept alive inside its section)
+  private minimapCanvas: HTMLCanvasElement | null = null;
+  private minimapCtx: CanvasRenderingContext2D | null = null;
+  private portMaps: Uint8Array | null = null;
+  private lastMinimapDrawAt = 0;
+  private lastSnap: ModelSnapshot | null = null;
+  private lastTownPortraitDots: Array<{ x: number; y: number; color: string }> = [];
+
+  // Town live DOM refs updated without rebuilding buttons
+  private playerMarkerEl: HTMLElement | null = null;
+  private playerMarkerLabel: HTMLElement | null = null;
+  private doorPinEls = new Map<number, HTMLButtonElement>();
+  private doorRailBtns = new Map<number, HTMLButtonElement>();
 
   constructor(root: HTMLElement, controlHost: HTMLElement, input: InputGate, cb: OverlayCallbacks) {
     this.root = root;
@@ -104,6 +159,7 @@ export class UIOverlay {
     this.contentEl = document.createElement('div');
     this.contentEl.style.position = 'absolute';
     this.contentEl.style.inset = '0';
+    this.contentEl.style.pointerEvents = 'none';
     this.root.appendChild(this.contentEl);
 
     this.bootBanner = document.createElement('div');
@@ -119,10 +175,13 @@ export class UIOverlay {
     this.bootSubEl = this.bootBanner.querySelector('.boot-sub') as HTMLElement;
     this.root.appendChild(this.bootBanner);
 
-    // Compact top-right control strip (touchpad toggle + kernel health)
+    void fetch('../data/portmaps.bin')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((b) => { if (b) this.portMaps = new Uint8Array(b); })
+      .catch(() => undefined);
+
     this.controlStrip = controlHost;
     this.controlStrip.innerHTML = '';
-
     const brand = document.createElement('span');
     brand.className = 'ctrl-brand';
     brand.textContent = '大航海時代 II';
@@ -130,11 +189,10 @@ export class UIOverlay {
 
     this.padBtn = document.createElement('button');
     this.padBtn.className = 'ctrl-btn';
+    this.padBtn.id = 'btn-toggle-pad';
     this.padBtn.textContent = '手柄';
-    this.padBtn.title = '顯示 / 隱藏虛擬手柄與數字鍵盤';
-    this.padBtn.onclick = () => {
-      this.cb.onToggleTouchPad?.();
-    };
+    this.padBtn.title = '顯示 / 隱藏虛擬手柄與數字鍵盤（原版畫面時可用）';
+    this.padBtn.onclick = () => this.cb.onToggleTouchPad?.();
     this.controlStrip.appendChild(this.padBtn);
 
     const health = document.createElement('div');
@@ -148,7 +206,7 @@ export class UIOverlay {
   }
 
   setKernelReady(_ready: boolean): void {
-    // Boot curtain stays visible until auto-boot lands on the Title / gameplay screen
+    // Boot curtain stays until auto-boot lands on an interactive screen
   }
 
   setBootCompleted(done: boolean): void {
@@ -156,10 +214,12 @@ export class UIOverlay {
     this.bootBanner.classList.toggle('done', done);
   }
 
+  isBootCompleted(): boolean {
+    return this.bootCompleted;
+  }
+
   setBootMessage(msg: string): void {
-    if (this.bootSubEl && this.bootSubEl.textContent !== msg) {
-      this.bootSubEl.textContent = msg;
-    }
+    if (this.bootSubEl && this.bootSubEl.textContent !== msg) this.bootSubEl.textContent = msg;
   }
 
   setTouchPadActive(active: boolean): void {
@@ -170,6 +230,12 @@ export class UIOverlay {
     return this.drawerOpen;
   }
 
+  isDrawerAllowed(snap: ModelSnapshot): boolean {
+    return this.bootCompleted && snap.armed && !snap.newGame && !snap.saveLoad
+      && snap.scene !== 'title' && snap.scene !== 'story' && snap.scene !== 'duel'
+      && snap.scene !== 'new_game' && snap.hud.initialized;
+  }
+
   toggleDrawer(tab?: DrawerTab): boolean {
     if (tab) {
       if (this.drawerOpen && this.drawerTab === tab) this.drawerOpen = false;
@@ -177,7 +243,6 @@ export class UIOverlay {
     } else {
       this.drawerOpen = !this.drawerOpen;
     }
-    this.lastDrawerKey = '';
     if (!this.drawerOpen && this.drawerEl) {
       this.drawerEl.remove();
       this.drawerEl = null;
@@ -187,170 +252,220 @@ export class UIOverlay {
 
   setDrawerTab(tab: DrawerTab): void {
     this.drawerTab = tab;
-    this.lastDrawerKey = '';
   }
 
-  getMinimapCanvas(): HTMLCanvasElement | null {
-    return this.minimapCanvas;
+  /** Persistent DOM section helper: rebuilds element only when `key` changes. */
+  private section(name: string, key: string, build: () => HTMLElement): HTMLElement {
+    const hit = this.sections.get(name);
+    if (hit && hit.key === key) return hit.el;
+    const el = build();
+    this.sections.set(name, { key, el });
+    return el;
+  }
+
+  private mountChildren(nodes: HTMLElement[]): void {
+    const kids = nodes.filter(Boolean);
+    // Compare actual element identity: cached sections rebuild fresh elements on key change,
+    // so string labels alone would miss a swap between two stages of the same panel.
+    let same = this.contentEl.childElementCount === kids.length;
+    if (same) {
+      for (let i = 0; i < kids.length; i++) {
+        if (this.contentEl.children[i] !== kids[i]) { same = false; break; }
+      }
+    }
+    if (!same) {
+      this.contentEl.replaceChildren(...kids);
+      this.lastContentSignature = kids.length ? 'mounted' : '';
+    }
   }
 
   render(snap: ModelSnapshot, timeSec: number, route: ActiveRoute | null, dosVisible = false): void {
+    this.lastSnap = snap;
+    void timeSec;
     this.bootBanner.classList.toggle('done', this.bootCompleted);
 
-    const blink = Math.floor(timeSec * 3) & 1;
     const lostErr = snap.lost > 0;
     this.healthDot.className = 'health-dot' + (lostErr ? ' err' : !snap.armed ? ' warn' : '');
     const scLabel = snap.scene || 'boot';
-    this.healthText.textContent = lostErr ? `${scLabel} lost:${snap.lost}` : `${scLabel} · lost:0`;
+    const healthLabel = lostErr ? `${scLabel} lost:${snap.lost}` : `${scLabel}${snap.fallbackReason && snap.fallbackKind !== 'none' ? ' · ' + snap.fallbackReason : ''}`;
+    if (this.healthText.textContent !== healthLabel) this.healthText.textContent = healthLabel;
 
     this.root.style.setProperty('--azulejo', cultureAccentColor(snap.hud.cultureRegion));
 
-    // Render full-screen Read-Only Info Drawer (independent of scene coverage!)
+    // Drawer policy: never left open over title, story, save/load, new game, or boot
+    if (this.drawerOpen && !this.isDrawerAllowed(snap)) {
+      this.drawerOpen = false;
+      if (this.drawerEl) { this.drawerEl.remove(); this.drawerEl = null; }
+    }
     this.renderInfoDrawer(snap);
 
-    if (dosVisible) {
-      if (this.lastKey !== 'hidden') {
-        this.contentEl.innerHTML = '';
-        this.minimapCanvas = null;
-        this.lastKey = 'hidden';
-      }
-      return;
-    }
-    if (!snap.covered) {
-      // During transient frames, hold the last rendered Remaster UI under the transition veil (ZERO flicker!)
+    if (dosVisible || !snap.covered) {
+      this.mountChildren([]);
+      // Clear persistent town refs when hidden so next show rebuilds cleanly
+      this.minimapCanvas = null;
+      this.minimapCtx = null;
+      this.playerMarkerEl = null;
       return;
     }
 
-    const isTown = (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu')
+    const nodes: HTMLElement[] = [];
+    const isTown = (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu'
+      || snap.scene === 'info_menu' || snap.scene === 'fleet_menu')
       && snap.hud.portIndex < 130 && !!snap.town;
-    const isTownMenu = isTown && (snap.scene === 'command_menu' || snap.scene === 'system_menu');
+    const isTownFree = isTown && (snap.scene === 'port') && !snap.menu.open;
     const isSea = !!snap.sea && snap.hud.portIndex === 0xff
-      && (snap.scene === 'sea' || snap.scene === 'command_menu' || snap.scene === 'fleet_menu');
+      && (snap.scene === 'sea' || snap.scene === 'command_menu' || snap.scene === 'system_menu'
+        || snap.scene === 'fleet_menu' || snap.scene === 'info_menu');
     const isBattle = !!snap.battle && snap.scene === 'battle';
     const isDuel = !!snap.duel && snap.scene === 'duel';
-    const renderKey = JSON.stringify({
-      scene: snap.scene,
-      town: isTown ? [
-        snap.hud.portIndex,
-        snap.town!.nearDoor?.doorId ?? -1,
-        snap.town!.playerX, snap.town!.playerY,
-        snap.town!.doors.map((d) => [d.doorId, d.isOpen, d.isSecretHour]),
-        snap.economy ? [snap.economy.commercialValue, snap.economy.commercialInvest, snap.economy.industrialValue, snap.economy.industrialInvest, snap.economy.avgPricePct, snap.economy.ownerNation] : null,
-        route ? [route.label, route.path.length, route.door?.doorId ?? -1] : null,
-      ] : null,
-      sea: isSea ? [
-        snap.sea!.playerX, snap.sea!.playerY,
-        snap.sea!.heading, snap.sea!.autoSail, snap.sea!.destPicked,
-        snap.sea!.speedKnots, snap.sea!.daysAtSea, snap.sea!.supplyDaysEst,
-        snap.sea!.shipCount, snap.sea!.totalCrew, snap.sea!.totalWater, snap.sea!.totalFood,
-        snap.sea!.totalLumber, snap.sea!.totalShot,
-        snap.sea!.npcFleets.length,
-        snap.sea!.nearbyPorts.some((p) => Math.hypot(p.x - snap.sea!.playerX, p.y - snap.sea!.playerY) <= 5),
-      ] : null,
-      battle: isBattle ? [
-        snap.battle!.activeSide, snap.battle!.activeShipPtr,
-        snap.battle!.selectingGrid, snap.battle!.promptText,
-        snap.battle!.fleets.map((f) => [f.isEnemy, f.aliveCount, f.totalCrew]),
-      ] : null,
-      duel: isDuel ? [
-        snap.duel!.playerName, snap.duel!.enemyName,
-        snap.duel!.playerWeapon, snap.duel!.playerArmor,
-        snap.duel!.enemyWeapon, snap.duel!.enemyArmor,
-        snap.duel!.playerHp, snap.duel!.enemyHp,
-        snap.duel!.lastDmgPlayer, snap.duel!.lastDmgEnemy,
-        snap.duel!.isPlayerAttacking, snap.duel!.finished,
-        snap.duel!.logLines,
-      ] : null,
-      hud: [snap.hud.year, snap.hud.month, snap.hud.day, snap.hud.timeText, snap.hud.money, snap.hud.heroName, snap.hud.fameAdv, snap.hud.famePir, snap.hud.fameTrd, snap.hud.portName, snap.hud.cultureRegion],
-      fameExp: this.fameExpanded,
-      menu: [snap.menu.open, snap.menu.cursor, snap.menu.disabledMask, snap.menu.items],
-      sl: snap.saveLoad ? [snap.saveLoad.mode, snap.saveLoad.stage, snap.saveLoad.ready, snap.saveLoad.cursor, snap.saveLoad.slots.map((s) => [s.empty, s.dateText, s.portName, s.heroName, s.money])] : null,
-      ng: snap.newGame ? [snap.newGame.stage, snap.newGame.ready, snap.newGame.cursor, snap.newGame.selectedHero, snap.newGame.allowDosNameGrid, snap.newGame.heroes.map((h) => h.name)] : null,
-      dlg: [snap.dialogue.open, snap.dialogue.lines, snap.dialogue.waiting],
-      p: [snap.portraits.left?.id, snap.portraits.right?.id, snap.activeSpeakerSlot],
-      blink,
-    });
-    if (renderKey === this.lastKey) return;
-    this.lastKey = renderKey;
-    this.blinkFrame = blink;
-
-    this.contentEl.innerHTML = '';
-    this.minimapCanvas = null;
 
     if (snap.saveLoad) {
-      this.contentEl.appendChild(this.buildSaveLoadScreen(snap));
+      nodes.push(this.buildSaveLoadScreen(snap));
+      this.mountChildren(nodes);
       return;
     }
-
     if (snap.newGame) {
-      this.contentEl.appendChild(this.buildNewGameScreen(snap));
+      nodes.push(this.buildNewGameScreen(snap));
+      this.mountChildren(nodes);
       return;
     }
-
     if (snap.scene === 'title') {
-      this.contentEl.appendChild(this.buildTitleScreen(snap));
+      nodes.push(this.buildTitleScreen(snap));
+      this.mountChildren(nodes);
       return;
     }
 
-    if (snap.hud.initialized) {
-      this.contentEl.appendChild(this.buildTopHud(snap));
-    }
+    if (snap.hud.initialized) nodes.push(this.buildTopHud(snap));
 
     if (isTown) {
-      if (!isTownMenu) {
-        this.contentEl.appendChild(this.buildTownHubPins(snap, route));
-        if (snap.economy) {
-          this.contentEl.appendChild(this.buildTownEcoCard(snap));
+      if (!isTownMenu(snap)) {
+        nodes.push(this.buildTownPinsAndMarker(snap, route));
+        if (snap.economy) nodes.push(this.buildTownEcoCard(snap));
+        nodes.push(this.buildTownMinimapWrap(snap));
+        if (isTownFree || !snap.menu.open) {
+          // keep minimap & rail visible even when prompt is open
         }
-      } else if (snap.menu.open && snap.menu.items.length > 0) {
-        this.contentEl.appendChild(this.buildFacilityMenu(snap));
       }
-      this.contentEl.appendChild(this.buildTownRail(snap));
-      this.contentEl.appendChild(this.buildTownHint(snap, route));
+      if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+        nodes.push(this.buildYesNoBar(snap));
+      } else if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno') {
+        nodes.push(this.buildFacilityMenu(snap));
+      }
+      nodes.push(this.buildTownRail(snap));
+      nodes.push(this.buildTownHint(snap, route));
+      if (snap.waitState.boxWaiting || (!snap.menu.open && !snap.waitState.townFree && snap.dialogue.lines.length > 0)) {
+        nodes.push(this.buildDialoguePanel(snap));
+      }
+      this.mountChildren(nodes);
+      this.updateTownLiveElements(snap, route);
       return;
     }
 
     if (isSea && snap.sea) {
-      this.contentEl.appendChild(this.buildSeaHud(snap));
-      if (snap.menu.open && snap.menu.items.length > 0) {
-        this.contentEl.appendChild(this.buildFacilityMenu(snap));
+      nodes.push(this.buildSeaHud(snap));
+      if (snap.menu.open && this.isRenderableMenu(snap)) {
+        if (snap.yesNoPrompt) nodes.push(this.buildYesNoBar(snap));
+        else nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+        nodes.push(this.buildYesNoBar(snap));
       }
-      this.contentEl.appendChild(this.buildSeaCompass(snap));
+      nodes.push(this.buildSeaCompass(snap));
+      this.mountChildren(nodes);
+      this.updateSeaCompassLive(snap);
       return;
     }
 
     if (isBattle && snap.battle) {
-      this.contentEl.appendChild(this.buildBattleHud(snap));
-      if (snap.menu.open && snap.menu.count <= 20 && snap.menu.items.length > 0) {
-        this.contentEl.appendChild(this.buildFacilityMenu(snap));
+      nodes.push(this.buildBattleHud(snap));
+      if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.count <= 20 && snap.menu.kind !== 'yesno') {
+        nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+        nodes.push(this.buildYesNoBar(snap));
       }
-      this.contentEl.appendChild(this.buildBattlePrompt(snap));
+      nodes.push(this.buildBattlePrompt(snap));
+      this.mountChildren(nodes);
+      this.updateBattlePromptLive(snap);
       return;
     }
 
     if (isDuel && snap.duel) {
-      this.contentEl.appendChild(this.buildDuelHud(snap));
-      this.contentEl.appendChild(this.buildDuelFooter(snap));
+      nodes.push(this.buildDuelHud(snap));
+      nodes.push(this.buildDuelFooter(snap));
+      this.mountChildren(nodes);
       return;
     }
 
+    // Facilities, story, encounter text pages, game_over text pages
     if (snap.scene !== 'story' && snap.scene !== 'encounter' && snap.scene !== 'game_over') {
-      const hdr = document.createElement('div');
-      hdr.id = 'facility-header';
-      hdr.className = 'brass-panel';
-      hdr.innerHTML = `<span class="fac-title">${escHtml(facilityLabel(snap.scene))}</span><span class="fac-sub">${escHtml(snap.hud.portName || '')}</span>`;
-      this.contentEl.appendChild(hdr);
-
-      if (snap.menu.open && snap.menu.items.length > 0) {
-        this.contentEl.appendChild(this.buildFacilityMenu(snap));
+      nodes.push(this.section('facilityHeader', snap.scene + '|' + snap.hud.portName, () => {
+        const hdr = document.createElement('div');
+        hdr.id = 'facility-header';
+        hdr.dataset.secId = 'facilityHeader';
+        hdr.className = 'brass-panel';
+        hdr.innerHTML = `<span class="fac-title">${escHtml(facilityLabel(snap.scene))}</span><span class="fac-sub">${escHtml(snap.hud.portName || '')}</span>`;
+        return hdr;
+      }));
+    }
+    if (snap.scene === 'story') {
+      if (snap.menu.open && this.isRenderableMenu(snap) && !snap.yesNoPrompt && snap.menu.kind !== 'yesno') {
+        nodes.push(this.buildStoryPromptBar(snap));
+        nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+        nodes.push(this.buildYesNoBar(snap));
+      } else {
+        nodes.push(this.buildDialoguePanel(snap));
       }
-    } else if (snap.menu.open && snap.menu.items.length > 0) {
-      this.contentEl.appendChild(this.buildFacilityMenu(snap));
+      this.mountChildren(nodes);
+      return;
     }
+    if (snap.menu.open && this.isRenderableMenu(snap) && !snap.yesNoPrompt && snap.menu.kind !== 'yesno') {
+      nodes.push(this.buildFacilityMenu(snap));
+    } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+      nodes.push(this.buildYesNoBar(snap));
+    }
+    if (snap.waitState.boxWaiting || (!snap.menu.open && (snap.dialogue.lines.length > 0 || snap.portraits.left || snap.portraits.right))) {
+      nodes.push(this.buildDialoguePanel(snap));
+    }
+    this.mountChildren(nodes);
+  }
 
-    if (snap.dialogue.lines.length > 0 || snap.portraits.left || snap.portraits.right) {
-      this.contentEl.appendChild(this.buildDialoguePanel(snap));
-    }
+  private buildStoryPromptBar(snap: ModelSnapshot): HTMLElement {
+    const text = snap.dialogue.lines.slice(-2).join(' ') || '請選擇';
+    const key = `storyPrompt|${text}`;
+    return this.section('storyPrompt', key, () => {
+      const bar = document.createElement('div');
+      bar.id = 'story-prompt-bar';
+      bar.dataset.secId = 'storyPrompt';
+      bar.className = 'brass-panel';
+      bar.style.pointerEvents = 'auto';
+      bar.textContent = text;
+      bar.onclick = () => { void this.input.advanceDialogue(); };
+      return bar;
+    });
+  }
+
+  private isRenderableMenu(snap: ModelSnapshot): boolean {
+    const m = snap.menu;
+    if (!m.open) return false;
+    if (m.kind === 'yesno') return m.items.length === 2 && m.count === 2;
+    if (m.count < 1 || m.count > 20 || m.count === 0x75) return false;
+    if (!m.verified || m.items.length !== m.count) return false;
+    return true;
+  }
+
+  private updateMenuButtonStates(box: HTMLElement, snap: ModelSnapshot): void {
+    const btns = Array.from(box.querySelectorAll<HTMLButtonElement>('.menu-item'));
+    btns.forEach((btn, idx) => {
+      const selected = idx === snap.menu.cursor;
+      btn.classList.toggle('selected', selected);
+      const dis = (snap.menu.disabledMask & (1 << idx)) !== 0;
+      if (btn.disabled !== dis) btn.disabled = dis;
+      const arrow = btn.querySelector('.cursor-arrow') as HTMLElement | null;
+      if (arrow) {
+        const want = selected ? '▸' : '';
+        if (arrow.textContent !== want) arrow.textContent = want;
+      }
+    });
   }
 
   private renderInfoDrawer(snap: ModelSnapshot): void {
@@ -360,15 +475,13 @@ export class UIOverlay {
     }
     const key = JSON.stringify({
       tab: this.drawerTab,
-      pm: this.portraitMode,
       hud: [snap.hud.portName, snap.hud.timeText, snap.hud.money, snap.hud.fame],
       eco: snap.economy,
       fleet: snap.fleet,
       party: snap.party,
       doors: snap.town?.doors.map((d) => [d.doorId, d.isOpen]),
     });
-    if (key === this.lastDrawerKey && this.drawerEl) return;
-    this.lastDrawerKey = key;
+    if (this.drawerEl && this.drawerEl.dataset.drawerKey === key) return;
 
     if (!this.drawerEl) {
       this.drawerEl = document.createElement('div');
@@ -376,15 +489,14 @@ export class UIOverlay {
       this.drawerEl.onclick = (e) => {
         if (e.target === this.drawerEl) this.toggleDrawer();
       };
-      // Mount on #stage (sibling of #ui-layer / #control-strip) so it covers #control-strip and isn't clipped in Split View
       (this.controlStrip.parentElement ?? this.root).appendChild(this.drawerEl);
     }
+    this.drawerEl.dataset.drawerKey = key;
 
     const panel = document.createElement('div');
     panel.id = 'info-drawer';
     panel.className = 'brass-panel';
 
-    // Header + tabs
     const hdr = document.createElement('div');
     hdr.className = 'drawer-header';
     const tabs = document.createElement('div');
@@ -403,7 +515,6 @@ export class UIOverlay {
     hdr.append(tabs, closeBtn);
     panel.appendChild(hdr);
 
-    // Body
     const body = document.createElement('div');
     body.className = 'drawer-body';
 
@@ -468,7 +579,6 @@ export class UIOverlay {
     } else {
       const grid = document.createElement('div');
       grid.className = 'port-eco-grid';
-
       const ecoCard = document.createElement('div');
       ecoCard.className = 'info-card';
       const eco = snap.economy;
@@ -501,11 +611,10 @@ export class UIOverlay {
 
       const navCard = document.createElement('div');
       navCard.className = 'info-card';
-      navCard.innerHTML = `<div class="info-card-head"><span class="info-card-title">城內設施快速導覽</span><span class="info-card-meta">點擊直達</span></div>`;
+      navCard.innerHTML = `<div class="info-card-head"><span class="info-card-title">城內設施快速導覽</span><span class="info-card-meta">真實步行前往</span></div>`;
       const doorList = document.createElement('div');
       doorList.className = 'port-door-list';
-      const sortedDoors = this.sortDoors(snap.town?.doors ?? []);
-      for (const d of sortedDoors) {
+      for (const d of this.sortDoors(snap.town?.doors ?? [])) {
         const row = document.createElement('div');
         row.className = 'port-door-row';
         const statusTxt = d.isSecretHour ? '密商' : d.isOpen ? '營業中' : '打烊';
@@ -529,17 +638,12 @@ export class UIOverlay {
     }
 
     panel.appendChild(body);
-
     const note = document.createElement('div');
     note.className = 'drawer-note';
-    const scrollHint = this.drawerTab === 'party' && snap.party.length > 4
-      ? ` · 向下捲動檢視全部 ${snap.party.length} 人`
-      : '';
-    note.innerHTML = `<span>唯讀情報總覽（不修改原版邏輯與存檔） · 變更編制或交易請透過原版選單操作${scrollHint}</span><span>${escHtml(snap.hud.year + '年' + snap.hud.month + '月' + snap.hud.day + '日 ' + snap.hud.timeText)} · 金幣 ${formatMoney(snap.hud.money)}</span>`;
+    note.innerHTML = `<span>唯讀情報總覽（不修改原版邏輯與存檔） · 變更編制或交易請透過原版選單操作</span><span>${escHtml(snap.hud.year + '年' + snap.hud.month + '月' + snap.hud.day + '日 ' + snap.hud.timeText)} · 金幣 ${formatMoney(snap.hud.money)}</span>`;
     panel.appendChild(note);
 
-    this.drawerEl.innerHTML = '';
-    this.drawerEl.appendChild(panel);
+    this.drawerEl.replaceChildren(panel);
   }
 
   private sortDoors(doors: TownDoor[]): TownDoor[] {
@@ -548,336 +652,470 @@ export class UIOverlay {
 
   private buildTopHud(snap: ModelSnapshot): HTMLElement {
     const h = snap.hud;
-    const bar = document.createElement('div');
-    bar.id = 'top-hud';
-    bar.className = 'brass-panel';
     const culture = h.portIndex === 0xff ? '海域' : (h.areaName || CULTURE_NAMES[h.cultureRegion] || '歐洲');
-    bar.innerHTML = [
-      `<div class="hud-item hud-date"><span class="hud-label">日期</span><span class="hud-value">${h.year}/${h.month}/${h.day} ${h.timeText}</span></div>`,
-      `<div class="hud-sep"></div>`,
-      `<div class="hud-item"><span class="culture-chip">${culture}</span><span class="hud-value">${escHtml(h.portName || '—')}</span></div>`,
-      `<div class="hud-sep"></div>`,
-      `<div class="hud-item hud-hero"><span class="hud-label">提督</span><span class="hud-value">${escHtml(h.heroName || `#${h.heroIndex + 1}`)}</span></div>`,
-      `<div class="hud-sep"></div>`,
-      `<div class="hud-item"><span class="hud-label">金幣</span><span class="hud-value">${formatMoney(h.money)}</span></div>`,
-      `<div class="hud-sep"></div>`,
-    ].join('');
-
-    const fameItem = document.createElement('button');
-    fameItem.className = 'hud-item hud-fame-btn';
-    fameItem.title = `冒險 ${h.fameAdv} · 海盜 ${h.famePir} · 交易 ${h.fameTrd}（點擊展開）`;
-    fameItem.innerHTML = `<span class="hud-label">聲望</span><span class="hud-value">${h.fame}</span><span class="hud-fame-caret">${this.fameExpanded ? '▴' : '▾'}</span>`;
-    fameItem.onclick = () => {
-      this.fameExpanded = !this.fameExpanded;
-      this.lastKey = '';
+    const key = `topHud|${culture}|${h.portName}|${this.fameExpanded}`;
+    const el = this.section('topHud', key, () => {
+      const bar = document.createElement('div');
+      bar.id = 'top-hud';
+      bar.dataset.secId = 'topHud';
+      bar.className = 'brass-panel';
+      bar.style.pointerEvents = 'auto';
+      bar.innerHTML = [
+        `<div class="hud-item hud-date"><span class="hud-label">日期</span><span class="hud-value" data-h="date"></span></div>`,
+        `<div class="hud-sep"></div>`,
+        `<div class="hud-item"><span class="culture-chip">${escHtml(culture)}</span><span class="hud-value" data-h="port">${escHtml(h.portName || '—')}</span></div>`,
+        `<div class="hud-sep"></div>`,
+        `<div class="hud-item hud-hero"><span class="hud-label">提督</span><span class="hud-value" data-h="hero"></span></div>`,
+        `<div class="hud-sep"></div>`,
+        `<div class="hud-item"><span class="hud-label">金幣</span><span class="hud-value" data-h="money"></span></div>`,
+        `<div class="hud-sep"></div>`,
+      ].join('');
+      const fameItem = document.createElement('button');
+      fameItem.className = 'hud-item hud-fame-btn';
+      fameItem.innerHTML = `<span class="hud-label">聲望</span><span class="hud-value" data-h="fame"></span><span class="hud-fame-caret">${this.fameExpanded ? '▴' : '▾'}</span>`;
+      fameItem.onclick = () => {
+        this.fameExpanded = !this.fameExpanded;
+      };
+      bar.appendChild(fameItem);
+      if (this.fameExpanded) {
+        const pop = document.createElement('div');
+        pop.className = 'fame-popover brass-panel';
+        pop.innerHTML = `<span>冒險 <strong data-h="fa"></strong></span><span>海盜 <strong data-h="fp"></strong></span><span>交易 <strong data-h="ft"></strong></span>`;
+        bar.appendChild(pop);
+      }
+      return bar;
+    });
+    const setTxt = (sel: string, val: string) => {
+      const n = el.querySelector<HTMLElement>(sel);
+      if (n && n.textContent !== val) n.textContent = val;
     };
-    bar.appendChild(fameItem);
-
-    if (this.fameExpanded) {
-      const pop = document.createElement('div');
-      pop.className = 'fame-popover brass-panel';
-      pop.innerHTML = `<span>冒險 <strong>${h.fameAdv}</strong></span><span>海盜 <strong>${h.famePir}</strong></span><span>交易 <strong>${h.fameTrd}</strong></span>`;
-      bar.appendChild(pop);
-    }
-    return bar;
+    setTxt('[data-h="date"]', `${h.year}/${h.month}/${h.day} ${h.timeText}`);
+    setTxt('[data-h="port"]', h.portName || '—');
+    setTxt('[data-h="hero"]', h.heroName || `#${h.heroIndex + 1}`);
+    setTxt('[data-h="money"]', formatMoney(h.money));
+    setTxt('[data-h="fame"]', String(h.fame));
+    setTxt('[data-h="fa"]', String(h.fameAdv));
+    setTxt('[data-h="fp"]', String(h.famePir));
+    setTxt('[data-h="ft"]', String(h.fameTrd));
+    const fameBtn = el.querySelector<HTMLElement>('.hud-fame-btn');
+    if (fameBtn) fameBtn.title = `冒險 ${h.fameAdv} · 海盜 ${h.famePir} · 交易 ${h.fameTrd}（點擊展開）`;
+    return el;
   }
 
-  /** Always-visible compact port economy card matching original 1994 right-side panel. */
   private buildTownEcoCard(snap: ModelSnapshot): HTMLElement {
     const eco = snap.economy!;
-    const card = document.createElement('button');
-    card.id = 'town-eco-card';
-    card.className = 'brass-panel';
-    card.title = '點擊展開完整各國支持度與港口詳情 [Tab]';
-    const priceCls = eco.avgPricePct > 110 ? 'high' : eco.avgPricePct < 90 ? 'low' : '';
-    card.innerHTML = `
-      <div class="eco-head">
-        <span class="eco-owner">${escHtml(eco.ownerName)}${eco.ownerNation < 6 ? '同盟' : '港'}</span>
-        <span class="eco-price ${priceCls}">物價 ${eco.avgPricePct}%</span>
-      </div>
-      <div class="eco-grid">
-        <div class="eco-cell"><span class="eco-lbl">商業</span><span class="eco-val">${eco.commercialValue}</span><span class="eco-inv">投${eco.commercialInvest}</span></div>
-        <div class="eco-cell"><span class="eco-lbl">工業</span><span class="eco-val">${eco.industrialValue}</span><span class="eco-inv">投${eco.industrialInvest}</span></div>
-      </div>
-    `;
-    card.onclick = () => this.toggleDrawer('port');
-    return card;
+    const key = `townEco|${snap.hud.portIndex}|${eco.commercialValue}|${eco.commercialInvest}|${eco.industrialValue}|${eco.industrialInvest}|${eco.avgPricePct}|${eco.ownerNation}`;
+    return this.section('townEco', key, () => {
+      const card = document.createElement('button');
+      card.id = 'town-eco-card';
+      card.dataset.secId = 'townEco';
+      card.className = 'brass-panel';
+      card.style.pointerEvents = 'auto';
+      card.title = '點擊展開完整各國支持度與港口詳情 [Tab]';
+      const priceCls = eco.avgPricePct > 110 ? 'high' : eco.avgPricePct < 90 ? 'low' : '';
+      card.innerHTML = `
+        <div class="eco-head">
+          <span class="eco-owner">${escHtml(eco.ownerName)}${eco.ownerNation < 6 ? '同盟' : '港'}</span>
+          <span class="eco-price ${priceCls}">物價 ${eco.avgPricePct}%</span>
+        </div>
+        <div class="eco-grid">
+          <div class="eco-cell"><span class="eco-lbl">商業</span><span class="eco-val">${eco.commercialValue}</span><span class="eco-inv">投${eco.commercialInvest}</span></div>
+          <div class="eco-cell"><span class="eco-lbl">工業</span><span class="eco-val">${eco.industrialValue}</span><span class="eco-inv">投${eco.industrialInvest}</span></div>
+        </div>
+      `;
+      card.onclick = () => this.toggleDrawer('port');
+      return card;
+    });
   }
 
   private buildSaveLoadScreen(snap: ModelSnapshot): HTMLElement {
     const sl = snap.saveLoad!;
-    const wrap = document.createElement('div');
-    wrap.id = 'saveload-screen';
+    const key = JSON.stringify([
+      'saveLoad', sl.mode, sl.stage, sl.slots.map((s) => [s.empty, s.dateText, s.portName, s.heroName, s.money]),
+    ]);
+    const el = this.section('saveLoad', key, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'saveload-screen';
+      wrap.dataset.secId = 'saveLoad';
+      wrap.style.pointerEvents = 'auto';
 
-    const hdr = document.createElement('div');
-    hdr.className = 'setup-header';
-    const title = document.createElement('div');
-    title.className = 'setup-title';
-    title.innerHTML = sl.mode === 'load'
-      ? `<span>選擇航海進度 · 讀取存檔</span><span class="setup-sub">共 10 個存檔槽 · 點擊欄位直接載入</span>`
-      : `<span>航海日誌 · 儲存目前進度</span><span class="setup-sub">選擇要寫入或覆蓋的欄位</span>`;
-    const back = document.createElement('button');
-    back.className = 'setup-back-btn';
-    back.textContent = '返回 [ESC]';
-    back.onclick = () => this.input.cancel();
-    hdr.append(title, back);
-    wrap.appendChild(hdr);
+      const hdr = document.createElement('div');
+      hdr.className = 'setup-header';
+      const title = document.createElement('div');
+      title.className = 'setup-title';
+      title.innerHTML = sl.mode === 'load'
+        ? `<span>選擇航海進度 · 讀取存檔</span><span class="setup-sub">共 10 個存檔槽 · 點擊欄位直接選擇</span>`
+        : `<span>航海日誌 · 儲存目前進度</span><span class="setup-sub">選擇要寫入或覆蓋的欄位</span>`;
+      const back = document.createElement('button');
+      back.className = 'setup-back-btn';
+      back.textContent = '返回 [ESC]';
+      back.onclick = () => this.input.cancel();
+      hdr.append(title, back);
+      wrap.appendChild(hdr);
 
-    const grid = document.createElement('div');
-    grid.className = 'slot-grid';
-    for (const s of sl.slots) {
-      const card = document.createElement('button');
-      const active = sl.stage === 'list' && sl.cursor === s.index;
-      card.className = 'slot-card' + (s.empty ? ' empty' : '') + (active ? ' selected' : '');
-      const numStr = String(s.index + 1).padStart(2, '0');
-      if (s.empty) {
-        card.innerHTML = `
-          <span class="slot-num">#${numStr}</span>
-          <div class="slot-empty-text">${sl.mode === 'save' ? '空白欄位 · 點擊儲存' : '空存檔槽'}</div>
-        `;
-      } else {
-        const pSrc = resolvePortraitAsset(Math.max(0, Math.min(5, s.heroIndex)), 'hd').src;
-        card.innerHTML = `
-          <span class="slot-num">#${numStr}</span>
-          <img class="slot-avatar" src="${pSrc}" alt="${escHtml(s.heroName)}" />
-          <div class="slot-body">
-            <div class="slot-row-top">
-              <span class="slot-hero">${escHtml(s.heroName)}</span>
-              <span class="slot-port">${escHtml(s.portName)}</span>
-            </div>
-            <div class="slot-row-bot">
-              <span class="slot-date">${escHtml(s.dateText)}</span>
-              <span class="slot-gold">金幣 ${formatMoney(s.money)}</span>
-            </div>
-          </div>
-        `;
-      }
-      card.onclick = () => {
-        if (sl.stage !== 'list') return;
-        void this.input.selectMenuItem(s.index, 10);
-      };
-      grid.appendChild(card);
-    }
-    wrap.appendChild(grid);
-
-    if (sl.stage === 'confirm') {
-      const modal = document.createElement('div');
-      modal.className = 'setup-modal-backdrop';
-      const box = document.createElement('div');
-      box.className = 'brass-panel setup-modal';
-      const curSlot = sl.slots[sl.cursor];
-      const msg = sl.mode === 'load'
-        ? `確定要載入 #${String(sl.cursor + 1).padStart(2, '0')}「${curSlot?.heroName || ''} · ${curSlot?.portName || ''}」的進度嗎？`
-        : `確定要將目前進度${curSlot && !curSlot.empty ? '覆蓋' : ''}儲存到 #${String(sl.cursor + 1).padStart(2, '0')} 欄位嗎？`;
-      box.innerHTML = `<div class="setup-modal-title">${sl.mode === 'load' ? '確認讀取' : '確認儲存'}</div><div class="setup-modal-msg">${escHtml(msg)}</div>`;
-      const row = document.createElement('div');
-      row.className = 'setup-modal-actions';
-      const yes = document.createElement('button');
-      yes.className = 'setup-btn primary';
-      yes.textContent = '確認';
-      yes.onclick = () => void this.input.selectMenuItem(0, 2);
-      const no = document.createElement('button');
-      no.className = 'setup-btn';
-      no.textContent = '取消';
-      no.onclick = () => void this.input.selectMenuItem(1, 2);
-      row.append(yes, no);
-      box.appendChild(row);
-      modal.appendChild(box);
-      wrap.appendChild(modal);
-    } else if (sl.stage === 'empty_notice') {
-      const modal = document.createElement('div');
-      modal.className = 'setup-modal-backdrop';
-      const box = document.createElement('div');
-      box.className = 'brass-panel setup-modal';
-      box.innerHTML = `<div class="setup-modal-title">尚無資料</div><div class="setup-modal-msg">此存檔欄位為空，請選擇其他有紀錄的存檔槽。</div>`;
-      const row = document.createElement('div');
-      row.className = 'setup-modal-actions';
-      const ok = document.createElement('button');
-      ok.className = 'setup-btn primary';
-      ok.textContent = '確定';
-      ok.onclick = () => void this.input.tapKey(Key.ENTER);
-      row.appendChild(ok);
-      box.appendChild(row);
-      modal.appendChild(box);
-      wrap.appendChild(modal);
-    }
-    return wrap;
-  }
-
-  private buildNewGameScreen(snap: ModelSnapshot): HTMLElement {
-    const ng = snap.newGame!;
-    const wrap = document.createElement('div');
-    wrap.id = 'newgame-screen';
-
-    const hdr = document.createElement('div');
-    hdr.className = 'setup-header';
-    const title = document.createElement('div');
-    title.className = 'setup-title';
-    title.innerHTML = ng.stage === 'pick_hero'
-      ? `<span>選擇主角 · 開啟全新航海篇章</span><span class="setup-sub">六位傳奇提督 · 各自擁有獨立主線劇情</span>`
-      : ng.stage === 'name_entry'
-        ? `<span>確認提督姓名</span><span class="setup-sub">可直接使用經典原名，或切換原版字表自訂</span>`
-        : `<span>提督履歷確認</span><span class="setup-sub">${ng.stage === 'confirm_final' ? '一切就緒，準備揚帆起航' : '確定以此提督身分開啟航程嗎？'}</span>`;
-    const back = document.createElement('button');
-    back.className = 'setup-back-btn';
-    back.textContent = ng.stage === 'pick_hero' ? '返回標題 [ESC]' : '返回 [ESC]';
-    back.onclick = () => this.input.cancel();
-    hdr.append(title, back);
-    wrap.appendChild(hdr);
-
-    if (ng.stage === 'pick_hero') {
       const grid = document.createElement('div');
-      grid.className = 'hero-grid';
-      for (const h of ng.heroes) {
+      grid.className = 'slot-grid';
+      for (const s of sl.slots) {
         const card = document.createElement('button');
-        const active = ng.cursor === h.index;
-        card.className = 'hero-card' + (active ? ' selected' : '');
-        const pSrc = resolvePortraitAsset(h.index, 'hd').src;
-        card.innerHTML = `
-          <img class="hero-card-img" src="${pSrc}" alt="${escHtml(h.name)}" />
-          <div class="hero-card-meta">
-            <div class="hero-card-name">${escHtml(h.name)}</div>
-            <div class="hero-card-tags"><span>${escHtml(h.nationality)}</span><span>${h.age}歲</span></div>
-            <div class="hero-card-bio">${escHtml(h.bio)}</div>
-          </div>
-        `;
-        card.onclick = () => void this.input.selectMenuItem(h.index, 6);
+        card.dataset.slotIndex = String(s.index);
+        card.className = 'slot-card' + (s.empty ? ' empty' : '');
+        const numStr = String(s.index + 1).padStart(2, '0');
+        if (s.empty) {
+          card.innerHTML = `
+            <span class="slot-num">#${numStr}</span>
+            <div class="slot-empty-text">${sl.mode === 'save' ? '空白欄位 · 點擊儲存' : '空存檔槽'}</div>
+          `;
+        } else {
+          const pSrc = resolvePortraitAsset(Math.max(0, Math.min(5, s.heroIndex)), 'hd').src;
+          card.innerHTML = `
+            <span class="slot-num">#${numStr}</span>
+            <img class="slot-avatar" src="${pSrc}" alt="${escHtml(s.heroName)}" />
+            <div class="slot-body">
+              <div class="slot-row-top">
+                <span class="slot-hero">${escHtml(s.heroName)}</span>
+                <span class="slot-port">${escHtml(s.portName)}</span>
+              </div>
+              <div class="slot-row-bot">
+                <span class="slot-date">${escHtml(s.dateText)}</span>
+                <span class="slot-gold">金幣 ${formatMoney(s.money)}</span>
+              </div>
+            </div>
+          `;
+        }
+        card.onclick = () => {
+          const cur = this.lastSnap;
+          if (!cur || !cur.saveLoad || cur.saveLoad.stage !== 'list' || !cur.saveLoad.ready || !cur.menuHandlerOnStack) return;
+          void this.input.selectMenuItem(s.index, 10);
+        };
         grid.appendChild(card);
       }
       wrap.appendChild(grid);
 
-      const sel = ng.heroes[Math.max(0, Math.min(5, ng.cursor))] ?? ng.heroes[0];
-      if (sel) {
-        const foot = document.createElement('div');
-        foot.className = 'brass-panel hero-detail-bar';
-        const statsHtml = STAT_LABELS.map((lbl, i) => `
-          <div class="hd-stat"><span class="hd-lbl">${lbl}</span><span class="hd-val">${sel.stats7[i] ?? 0}</span></div>
-        `).join('');
-        foot.innerHTML = `<div class="hd-name">${escHtml(sel.name)}</div><div class="hd-stats">${statsHtml}</div>`;
-        const goBtn = document.createElement('button');
-        goBtn.className = 'setup-btn primary';
-        goBtn.textContent = '選擇這位提督';
-        goBtn.onclick = () => void this.input.selectMenuItem(sel.index, 6);
-        foot.appendChild(goBtn);
-        wrap.appendChild(foot);
+      if (sl.stage === 'confirm') {
+        const modal = document.createElement('div');
+        modal.className = 'setup-modal-backdrop';
+        const box = document.createElement('div');
+        box.className = 'brass-panel setup-modal';
+        box.id = 'saveload-confirm-modal';
+        const curSlot = sl.slots[sl.cursor];
+        const msg = sl.mode === 'load'
+          ? `確定要載入 #${String(sl.cursor + 1).padStart(2, '0')}「${curSlot?.heroName || ''} · ${curSlot?.portName || ''}」的進度嗎？`
+          : `將目前進度（${snap.hud.heroName || curSlot?.heroName || '提督'}）儲存到 #${String(sl.cursor + 1).padStart(2, '0')} 欄位${curSlot && !curSlot.empty ? `，覆蓋原存檔（${curSlot.heroName}）` : ''}，可以嗎？`;
+        box.innerHTML = `<div class="setup-modal-title">${sl.mode === 'load' ? '確認讀取' : '確認儲存'}</div><div class="setup-modal-msg">${escHtml(msg)}</div>`;
+        const row = document.createElement('div');
+        row.className = 'setup-modal-actions';
+        const yes = document.createElement('button');
+        yes.className = 'setup-btn primary';
+        yes.id = 'saveload-confirm-yes';
+        yes.textContent = '確認';
+        yes.onclick = () => void this.input.selectMenuItem(0, 2);
+        const no = document.createElement('button');
+        no.className = 'setup-btn';
+        no.id = 'saveload-confirm-no';
+        no.textContent = '取消';
+        no.onclick = () => void this.input.selectMenuItem(1, 2);
+        row.append(yes, no);
+        box.appendChild(row);
+        modal.appendChild(box);
+        wrap.appendChild(modal);
+      } else if (sl.stage === 'empty_notice') {
+        const modal = document.createElement('div');
+        modal.className = 'setup-modal-backdrop';
+        const box = document.createElement('div');
+        box.className = 'brass-panel setup-modal';
+        box.innerHTML = `<div class="setup-modal-title">尚無資料</div><div class="setup-modal-msg">此存檔欄位為空，請選擇其他有紀錄的存檔槽。</div>`;
+        const row = document.createElement('div');
+        row.className = 'setup-modal-actions';
+        const ok = document.createElement('button');
+        ok.className = 'setup-btn primary';
+        ok.id = 'saveload-empty-ok';
+        ok.textContent = '確定';
+        ok.onclick = () => void this.input.tapKey(Key.ENTER);
+        row.appendChild(ok);
+        box.appendChild(row);
+        modal.appendChild(box);
+        wrap.appendChild(modal);
       }
       return wrap;
-    }
+    });
+    // Update selected highlight in place on persistent cards
+    const cards = Array.from(el.querySelectorAll<HTMLButtonElement>('.slot-card'));
+    cards.forEach((c) => {
+      const idx = Number(c.dataset.slotIndex);
+      c.classList.toggle('selected', sl.stage === 'list' && idx === sl.cursor);
+      const dis = !(sl.stage === 'list' && sl.ready);
+      if (c.disabled !== dis) c.disabled = dis;
+    });
+    return el;
+  }
 
-    const h = ng.heroes[ng.selectedHero] ?? ng.heroes[0];
-    const pSrc = resolvePortraitAsset(h.index, 'hd').src;
-    const panel = document.createElement('div');
-    panel.className = 'brass-panel hero-confirm-panel';
-    const statBars = STAT_LABELS.map((lbl, i) => {
-      const val = h.stats7[i] ?? 0;
-      return `
-        <div class="stat-bar-row">
-          <span class="stat-name">${lbl}</span>
-          <div class="stat-bar-track"><div class="stat-bar-fill" style="width:${Math.min(100, val)}%"></div></div>
-          <span class="stat-val">${val}</span>
+  private buildNewGameScreen(snap: ModelSnapshot): HTMLElement {
+    const ng = snap.newGame!;
+    const key = JSON.stringify([
+      'newGame', ng.stage, ng.heroes.map((h) => h.name), ng.selectedHero,
+    ]);
+    const el = this.section('newGame', key, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'newgame-screen';
+      wrap.dataset.secId = 'newGame';
+      wrap.style.pointerEvents = 'auto';
+
+      const hdr = document.createElement('div');
+      hdr.className = 'setup-header';
+      const title = document.createElement('div');
+      title.className = 'setup-title';
+      title.innerHTML = ng.stage === 'pick_hero'
+        ? `<span>選擇主角 · 開啟全新航海篇章</span><span class="setup-sub">六位傳奇提督 · 各自擁有獨立主線劇情</span>`
+        : ng.stage === 'name_entry'
+          ? `<span>確認提督姓名</span><span class="setup-sub">可直接使用經典原名，或切換原版字表自訂</span>`
+          : `<span>提督履歷確認</span><span class="setup-sub">${ng.stage === 'confirm_final' ? '一切就緒，準備揚帆起航' : '確定以此提督身分開啟航程嗎？'}</span>`;
+      const back = document.createElement('button');
+      back.className = 'setup-back-btn';
+      back.textContent = ng.stage === 'pick_hero' ? '返回標題 [ESC]' : '返回 [ESC]';
+      back.onclick = () => this.input.cancel();
+      hdr.append(title, back);
+      wrap.appendChild(hdr);
+
+      if (ng.stage === 'pick_hero') {
+        const grid = document.createElement('div');
+        grid.className = 'hero-grid';
+        for (const h of ng.heroes) {
+          const card = document.createElement('button');
+          card.className = 'hero-card' + (ng.cursor === h.index ? ' selected' : '');
+          card.dataset.heroIndex = String(h.index);
+          const pSrc = resolvePortraitAsset(h.index, 'hd').src;
+          card.innerHTML = `
+            <img class="hero-card-img" src="${pSrc}" alt="${escHtml(h.name)}" />
+            <div class="hero-card-meta">
+              <div class="hero-card-name">${escHtml(h.name)}</div>
+              <div class="hero-card-tags"><span>${escHtml(h.nationality)}</span><span>${h.age}歲</span></div>
+              <div class="hero-card-bio">${escHtml(h.bio)}</div>
+            </div>
+          `;
+          card.onclick = () => {
+            const s = this.lastSnap;
+            if (!s || !s.newGame || s.newGame.stage !== 'pick_hero' || !s.newGame.ready || !s.menuHandlerOnStack || s.menu.count !== 6) return;
+            void this.input.selectMenuItem(h.index, 6, Key.RIGHT);
+          };
+          grid.appendChild(card);
+        }
+        wrap.appendChild(grid);
+
+        const sel = ng.heroes[Math.max(0, Math.min(5, ng.cursor))] ?? ng.heroes[0];
+        if (sel) {
+          const foot = document.createElement('div');
+          foot.className = 'brass-panel hero-detail-bar';
+          const statsHtml = STAT_LABELS.map((lbl, i) => `
+            <div class="hd-stat"><span class="hd-lbl">${lbl}</span><span class="hd-val" data-stat="${i}">${sel.stats7[i] ?? 0}</span></div>
+          `).join('');
+          foot.innerHTML = `<div class="hd-name" data-hero-detail-name>${escHtml(sel.name)}</div><div class="hd-stats">${statsHtml}</div>`;
+          const goBtn = document.createElement('button');
+          goBtn.className = 'setup-btn primary';
+          goBtn.textContent = '選擇這位提督';
+          goBtn.onclick = () => {
+            const s = this.lastSnap;
+            if (!s || !s.newGame || !s.newGame.ready || !s.menuHandlerOnStack) return;
+            void this.input.selectMenuItem(sel.index, 6, Key.RIGHT);
+          };
+          foot.appendChild(goBtn);
+          wrap.appendChild(foot);
+        }
+        return wrap;
+      }
+
+      const h = ng.heroes[ng.selectedHero] ?? ng.heroes[0];
+      const pSrc = resolvePortraitAsset(h.index, 'hd').src;
+      const panel = document.createElement('div');
+      panel.className = 'brass-panel hero-confirm-panel';
+      const statBars = STAT_LABELS.map((lbl, i) => {
+        const val = h.stats7[i] ?? 0;
+        return `
+          <div class="stat-bar-row">
+            <span class="stat-name">${lbl}</span>
+            <div class="stat-bar-track"><div class="stat-bar-fill" style="width:${Math.min(100, val)}%"></div></div>
+            <span class="stat-val">${val}</span>
+          </div>
+        `;
+      }).join('');
+      panel.innerHTML = `
+        <div class="hc-main">
+          <img class="hc-portrait" src="${pSrc}" alt="${escHtml(h.name)}" />
+          <div class="hc-info">
+            <div class="hc-head">
+              <span class="hc-name">${escHtml(h.name)}</span>
+              <span class="hc-badge">${escHtml(h.nationality)} · ${h.age}歲</span>
+            </div>
+            <div class="hc-bio">${escHtml(h.bio)}</div>
+            <div class="hc-stats">${statBars}</div>
+          </div>
         </div>
       `;
-    }).join('');
-    panel.innerHTML = `
-      <div class="hc-main">
-        <img class="hc-portrait" src="${pSrc}" alt="${escHtml(h.name)}" />
-        <div class="hc-info">
-          <div class="hc-head">
-            <span class="hc-name">${escHtml(h.name)}</span>
-            <span class="hc-badge">${escHtml(h.nationality)} · ${h.age}歲</span>
-          </div>
-          <div class="hc-bio">${escHtml(h.bio)}</div>
-          <div class="hc-stats">${statBars}</div>
-        </div>
-      </div>
-    `;
-    const actions = document.createElement('div');
-    actions.className = 'setup-modal-actions';
+      const actions = document.createElement('div');
+      actions.className = 'setup-modal-actions';
 
-    if (ng.stage === 'name_entry') {
-      const keepBtn = document.createElement('button');
-      keepBtn.className = 'setup-btn primary';
-      keepBtn.textContent = '使用預設姓名・繼續';
-      keepBtn.onclick = () => {
-        void this.input.finishNameGridWithDefault();
-      };
-      const customBtn = document.createElement('button');
-      customBtn.className = 'setup-btn';
-      customBtn.textContent = '使用原版字表自訂姓名';
-      customBtn.onclick = () => this.cb.onUseDosNameGrid?.(true);
-      actions.append(keepBtn, customBtn);
-    } else {
-      const yes = document.createElement('button');
-      yes.className = 'setup-btn primary';
-      yes.textContent = ng.stage === 'confirm_final' ? '正式啟航！' : '確認選擇';
-      yes.onclick = () => void this.input.selectMenuItem(0, 2);
-      const no = document.createElement('button');
-      no.className = 'setup-btn';
-      no.textContent = ng.stage === 'confirm_final' ? '返回修改' : '重新挑選';
-      no.onclick = () => void this.input.selectMenuItem(1, 2);
-      actions.append(yes, no);
+      if (ng.stage === 'name_entry') {
+        const keepBtn = document.createElement('button');
+        keepBtn.className = 'setup-btn primary';
+        keepBtn.id = 'btn-keep-default-name';
+        keepBtn.textContent = '使用預設姓名・繼續';
+        keepBtn.onclick = () => {
+          void this.input.finishNameGridWithDefault();
+        };
+        const customBtn = document.createElement('button');
+        customBtn.className = 'setup-btn';
+        customBtn.id = 'btn-custom-name-dos';
+        customBtn.textContent = '使用原版字表自訂姓名';
+        customBtn.onclick = () => this.cb.onUseDosNameGrid?.(true);
+        actions.append(keepBtn, customBtn);
+      } else {
+        const yes = document.createElement('button');
+        yes.className = 'setup-btn primary';
+        yes.id = 'btn-ng-confirm-yes';
+        yes.textContent = ng.stage === 'confirm_final' ? '正式啟航！' : '確認選擇';
+        yes.onclick = () => void this.input.selectMenuItem(0, 2);
+        const no = document.createElement('button');
+        no.className = 'setup-btn';
+        no.id = 'btn-ng-confirm-no';
+        no.textContent = ng.stage === 'confirm_final' ? '返回修改' : '重新挑選';
+        no.onclick = () => void this.input.selectMenuItem(1, 2);
+        actions.append(yes, no);
+      }
+
+      panel.appendChild(actions);
+      wrap.appendChild(panel);
+      return wrap;
+    });
+
+    // Persistent hero cards: update selected class + detail bar in place on cursor moves
+    if (ng.stage === 'pick_hero') {
+      const sel = ng.heroes[Math.max(0, Math.min(5, ng.cursor))] ?? ng.heroes[0];
+      el.querySelectorAll<HTMLButtonElement>('.hero-card').forEach((c) => {
+        c.classList.toggle('selected', Number(c.dataset.heroIndex) === ng.cursor);
+        const dis = !(ng.ready);
+        if (c.disabled !== dis) c.disabled = dis;
+      });
+      if (sel) {
+        const nameEl = el.querySelector('[data-hero-detail-name]');
+        if (nameEl && nameEl.textContent !== sel.name) nameEl.textContent = sel.name;
+        sel.stats7.forEach((v, i) => {
+          const n = el.querySelector(`[data-stat="${i}"]`);
+          if (n && n.textContent !== String(v)) n.textContent = String(v);
+        });
+      }
     }
-
-    panel.appendChild(actions);
-    wrap.appendChild(panel);
-    return wrap;
+    return el;
   }
 
   private buildTitleScreen(snap: ModelSnapshot): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.id = 'title-ui';
-    const crest = document.createElement('div');
-    crest.className = 'title-crest';
-    crest.innerHTML = `
-      <div class="title-eyebrow">UNCHARTED WATERS II · NEW HORIZONS</div>
-      <div class="title-heading">大航海時代 II</div>
-      <div class="title-sub">1994 原版核心 · 文藝復興油畫 2.5D 重製</div>
-    `;
-    wrap.appendChild(crest);
-    const box = document.createElement('div');
-    box.className = 'brass-panel title-menu-box';
-    box.appendChild(this.buildMenuButtons(snap));
-    wrap.appendChild(box);
-    return wrap;
+    const itemKey = JSON.stringify(snap.menu.items);
+    const boxWrap = this.section('titleMenuBox', itemKey, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'title-ui';
+      wrap.dataset.secId = 'title';
+      wrap.style.pointerEvents = 'auto';
+      const crest = document.createElement('div');
+      crest.className = 'title-crest';
+      crest.innerHTML = `
+        <div class="title-eyebrow">UNCHARTED WATERS II · NEW HORIZONS</div>
+        <div class="title-heading">大航海時代 II</div>
+        <div class="title-sub">1994 原版核心 · 文藝復興油畫 2.5D 重製</div>
+      `;
+      wrap.appendChild(crest);
+      const box = document.createElement('div');
+      box.className = 'brass-panel title-menu-box';
+      box.id = 'title-menu-box';
+      box.appendChild(this.buildMenuListElement(snap));
+      wrap.appendChild(box);
+      return wrap;
+    });
+    const box = boxWrap.querySelector('#title-menu-box') as HTMLElement;
+    this.updateMenuButtonStates(box, snap);
+    return boxWrap;
   }
 
-  private buildFacilityMenu(snap: ModelSnapshot): HTMLElement {
-    const box = document.createElement('div');
-    box.id = 'facility-menu';
-    box.className = 'brass-panel';
-    const title = document.createElement('div');
-    title.className = 'menu-box-title';
-    const label = document.createElement('span');
-    label.textContent = '指令';
-    const esc = document.createElement('button');
-    esc.className = 'menu-esc-btn';
-    esc.textContent = '離開 ESC';
-    esc.onclick = () => this.input.cancel();
-    title.append(label, esc);
-    box.appendChild(title);
-    box.appendChild(this.buildMenuButtons(snap));
-    return box;
-  }
-
-  private buildMenuButtons(snap: ModelSnapshot): HTMLElement {
+  private buildMenuListElement(snap: ModelSnapshot): HTMLElement {
     const list = document.createElement('div');
     list.className = 'menu-list';
+    const expectedCount = snap.menu.count;
     snap.menu.items.forEach((text, idx) => {
       const btn = document.createElement('button');
-      const selected = idx === snap.menu.cursor;
+      btn.type = 'button';
+      btn.className = 'menu-item';
+      btn.dataset.menuIndex = String(idx);
       const disabled = (snap.menu.disabledMask & (1 << idx)) !== 0;
-      btn.className = 'menu-item' + (selected ? ' selected' : '');
       btn.disabled = disabled;
       const arrow = document.createElement('span');
-      arrow.className = 'cursor-arrow' + (selected && this.blinkFrame ? ' blink-shift' : '');
-      arrow.textContent = selected ? '▸' : '';
+      arrow.className = 'cursor-arrow';
+      arrow.textContent = idx === snap.menu.cursor ? '▸' : '';
       const span = document.createElement('span');
       span.textContent = compactMenuLabel(text);
       btn.append(arrow, span);
-      btn.onclick = () => this.input.selectMenuItem(idx);
+      btn.onclick = () => {
+        const s = this.lastSnap;
+        if (!s || !s.menuHandlerOnStack || !s.menu.verified || s.menu.items.length !== expectedCount) return;
+        this.input.cancelMacro();
+        void this.input.selectMenuItem(idx, expectedCount);
+      };
       list.appendChild(btn);
     });
     return list;
+  }
+
+  private buildFacilityMenu(snap: ModelSnapshot): HTMLElement {
+    if (snap.menu.kind === 'yesno' || snap.yesNoPrompt) return this.buildYesNoBar(snap);
+    const key = JSON.stringify(['facMenu', snap.scene, snap.menu.recordId, snap.menu.items, snap.menu.count]);
+    const el = this.section('facilityMenu', key, () => {
+      const box = document.createElement('div');
+      box.id = 'facility-menu';
+      box.dataset.secId = 'facilityMenu';
+      box.className = 'brass-panel';
+      box.style.pointerEvents = 'auto';
+      const title = document.createElement('div');
+      title.className = 'menu-box-title';
+      const label = document.createElement('span');
+      label.textContent = snap.scene === 'title' ? '主選單' : facilityLabel(snap.scene);
+      const esc = document.createElement('button');
+      esc.className = 'menu-esc-btn';
+      esc.textContent = '離開 ESC';
+      esc.onclick = () => this.input.cancel();
+      title.append(label, esc);
+      box.appendChild(title);
+      box.appendChild(this.buildMenuListElement(snap));
+      return box;
+    });
+    this.updateMenuButtonStates(el, snap);
+    return el;
+  }
+
+  /** Standalone Yes/No bar for covered yes_no_prompt screens (items fixed ['是', '否']). */
+  private buildYesNoBar(snap: ModelSnapshot): HTMLElement {
+    const text = snap.dialogue.lines.slice(-2).join(' ') || '請確認選擇';
+    const key = `yesNo|${text}`;
+    return this.section('yesNoBar', key, () => {
+      const bar = document.createElement('div');
+      bar.id = 'yesno-bar';
+      bar.dataset.secId = 'yesNoBar';
+      bar.className = 'brass-panel';
+      bar.style.pointerEvents = 'auto';
+      const prompt = document.createElement('div');
+      prompt.className = 'yesno-prompt';
+      prompt.textContent = text;
+      const row = document.createElement('div');
+      row.className = 'yesno-buttons';
+      const yes = document.createElement('button');
+      yes.className = 'setup-btn primary yesno-btn';
+      yes.id = 'btn-yesno-yes';
+      yes.textContent = '是';
+      yes.onclick = () => void this.input.selectMenuItem(0, 2);
+      const no = document.createElement('button');
+      no.className = 'setup-btn yesno-btn';
+      no.id = 'btn-yesno-no';
+      no.textContent = '否';
+      no.onclick = () => void this.input.selectMenuItem(1, 2);
+      row.append(yes, no);
+      bar.append(prompt, row);
+      return bar;
+    });
   }
 
   private buildPortraitSlot(p: PortraitState, active: boolean, dialogueText: string): HTMLElement {
@@ -887,6 +1125,7 @@ export class UIOverlay {
     const img = document.createElement('img');
     img.src = info.src;
     img.alt = p.charName || `portrait_${p.id}`;
+    img.onerror = () => { img.style.visibility = 'hidden'; };
     if (info.isDos) img.classList.add('dos-fallback-kao');
     else if (info.isOil) img.classList.add('oil-portrait');
     slot.appendChild(img);
@@ -897,402 +1136,653 @@ export class UIOverlay {
     if (speaker) {
       badge.textContent = speaker;
       slot.appendChild(badge);
-    } else if (info.isDos) {
-      badge.textContent = `DOS #${p.id}`;
-      slot.appendChild(badge);
     }
     return slot;
   }
 
   private buildDialoguePanel(snap: ModelSnapshot): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.id = 'dialogue-wrap';
-    const dText = snap.dialogue.lines.join(' ');
-    if (snap.portraits.left) wrap.appendChild(this.buildPortraitSlot(snap.portraits.left, snap.activeSpeakerSlot !== 'right', dText));
-    const box = document.createElement('div');
-    box.id = 'dialogue-box';
-    box.className = 'brass-panel';
-    box.onclick = () => this.input.advanceDialogue();
-    const text = document.createElement('div');
-    text.className = 'dialogue-text';
-    text.textContent = snap.dialogue.lines.length > 0 ? snap.dialogue.lines.join('\n') : '……';
-    box.appendChild(text);
-    const footer = document.createElement('div');
-    footer.className = 'dialogue-footer';
-    const leftMeta = document.createElement('span');
-    leftMeta.textContent = snap.scene === 'story' ? '劇情對話' : snap.scene === 'encounter' ? '海戰交涉' : snap.scene === 'game_over' ? '航海終章' : facilityLabel(snap.scene);
-    const rightMeta = document.createElement('span');
-    rightMeta.className = snap.dialogue.waiting ? 'continue-indicator' : '';
-    rightMeta.textContent = snap.dialogue.waiting ? '點擊 / Enter 繼續 ▼' : 'Enter 推進';
-    footer.append(leftMeta, rightMeta);
-    box.appendChild(footer);
-    wrap.appendChild(box);
-    if (snap.portraits.right) wrap.appendChild(this.buildPortraitSlot(snap.portraits.right, snap.activeSpeakerSlot === 'right', dText));
-    return wrap;
+    const key = JSON.stringify([
+      'dlg', snap.scene, snap.dialogue.lines, snap.dialogue.waiting,
+      snap.portraits.left?.id ?? -1, snap.portraits.right?.id ?? -1, snap.activeSpeakerSlot,
+    ]);
+    return this.section('dialogue', key, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'dialogue-wrap';
+      wrap.dataset.secId = 'dialogue';
+      wrap.style.pointerEvents = 'auto';
+      const dText = snap.dialogue.lines.join(' ');
+      if (snap.portraits.left) wrap.appendChild(this.buildPortraitSlot(snap.portraits.left, snap.activeSpeakerSlot !== 'right', dText));
+      const box = document.createElement('div');
+      box.id = 'dialogue-box';
+      box.className = 'brass-panel';
+      box.onclick = () => this.input.advanceDialogue();
+      const text = document.createElement('div');
+      text.className = 'dialogue-text';
+      text.textContent = snap.dialogue.lines.length > 0 ? snap.dialogue.lines.join('\n') : '……';
+      box.appendChild(text);
+      const footer = document.createElement('div');
+      footer.className = 'dialogue-footer';
+      const leftMeta = document.createElement('span');
+      leftMeta.textContent = snap.scene === 'story' ? '劇情對話' : snap.scene === 'encounter' ? '海戰交涉' : snap.scene === 'game_over' ? '航海終章' : facilityLabel(snap.scene);
+      const rightMeta = document.createElement('span');
+      rightMeta.className = snap.dialogue.waiting ? 'continue-indicator' : '';
+      rightMeta.textContent = snap.dialogue.waiting ? '點擊 / Enter 繼續 ▼' : 'Enter 推進';
+      footer.append(leftMeta, rightMeta);
+      box.appendChild(footer);
+      wrap.appendChild(box);
+      if (snap.portraits.right) wrap.appendChild(this.buildPortraitSlot(snap.portraits.right, snap.activeSpeakerSlot === 'right', dText));
+      return wrap;
+    });
   }
 
   private buildTownRail(snap: ModelSnapshot): HTMLElement {
-    const rail = document.createElement('div');
-    rail.id = 'town-cmd-rail';
-    rail.className = 'brass-panel';
+    const key = `townRail|${snap.hud.portIndex}`;
+    const el = this.section('townRail', key, () => {
+      const rail = document.createElement('div');
+      rail.id = 'town-cmd-rail';
+      rail.dataset.secId = 'townRail';
+      rail.className = 'brass-panel';
+      rail.style.pointerEvents = 'auto';
 
-    const title = document.createElement('div');
-    title.className = 'town-panel-title';
-    title.innerHTML = `<span>城內導覽</span><span style="font-size:10px;color:#9e9182;">點擊直達</span>`;
-    rail.appendChild(title);
+      const title = document.createElement('div');
+      title.className = 'town-panel-title';
+      title.innerHTML = `<span>城內導覽</span><span style="font-size:10px;color:#9e9182;">真實步行至門口</span>`;
+      rail.appendChild(title);
 
-    const grid = document.createElement('div');
-    grid.className = 'town-nav-grid';
-    for (const d of this.sortDoors(snap.town?.doors ?? [])) {
-      const btn = document.createElement('button');
-      btn.className = 'town-nav-btn' + (d.isSecretHour ? ' secret' : !d.isOpen ? ' closed' : '');
-      const dotCls = d.isSecretHour ? 'door-dot secret' : d.isOpen ? 'door-dot' : 'door-dot closed';
-      btn.innerHTML = `<span>${escHtml(d.name.slice(0, 3))}</span><span class="${dotCls}"></span>`;
-      btn.title = `${d.name} (${d.x},${d.y}) ${d.isSecretHour ? '密商營業' : d.isOpen ? '營業中' : '打烊'}`;
-      btn.onclick = () => this.cb.onQuickNavDoor(d);
-      grid.appendChild(btn);
-    }
-    rail.appendChild(grid);
+      const grid = document.createElement('div');
+      grid.className = 'town-nav-grid';
+      for (const d of this.sortDoors(snap.town?.doors ?? [])) {
+        const btn = document.createElement('button');
+        btn.className = 'town-nav-btn';
+        btn.dataset.doorId = String(d.doorId);
+        btn.innerHTML = `<span>${escHtml(d.name.slice(0, 3))}</span><span class="door-dot"></span>`;
+        btn.onclick = () => {
+          const cur = (this.lastTownDoors ?? []).find((x) => x.doorId === d.doorId) ?? d;
+          this.cb.onQuickNavDoor(cur);
+        };
+        grid.appendChild(btn);
+        this.doorRailBtns.set(d.doorId, btn);
+      }
+      rail.appendChild(grid);
 
-    const drawerBtn = document.createElement('button');
-    drawerBtn.className = 'town-drawer-btn';
-    drawerBtn.textContent = '艦隊・人物 [Tab]';
-    drawerBtn.onclick = () => this.toggleDrawer('fleet');
-    rail.appendChild(drawerBtn);
+      const drawerBtn = document.createElement('button');
+      drawerBtn.className = 'town-drawer-btn';
+      drawerBtn.textContent = '艦隊・人物 [Tab]';
+      drawerBtn.onclick = () => this.toggleDrawer('fleet');
+      rail.appendChild(drawerBtn);
 
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'town-save-btn';
-    saveBtn.textContent = '系統 / 存檔 [F4]';
-    saveBtn.onclick = () => {
-      this.cb.onCancelAutoWalk();
-      this.input.cancelMacro();
-      void this.input.tapKey(Key.F4);
-    };
-    rail.appendChild(saveBtn);
-
-    const fnRow = document.createElement('div');
-    fnRow.className = 'town-fn-row';
-    for (const [label, code] of [['F1', Key.F1], ['F2', Key.F2], ['F3', Key.F3], ['F4', Key.F4]] as Array<[string, number]>) {
-      const fb = document.createElement('button');
-      fb.className = 'town-fn-btn';
-      fb.textContent = label;
-      fb.onclick = () => {
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'town-save-btn';
+      saveBtn.id = 'town-save-btn';
+      saveBtn.textContent = '系統 / 存檔 [F4]';
+      saveBtn.onclick = () => {
         this.cb.onCancelAutoWalk();
         this.input.cancelMacro();
-        this.input.tapKey(code);
+        void this.input.tapKey(Key.F4);
       };
-      fnRow.appendChild(fb);
-    }
-    rail.appendChild(fnRow);
-    return rail;
+      rail.appendChild(saveBtn);
+
+      const fnRow = document.createElement('div');
+      fnRow.className = 'town-fn-row';
+      for (const [label, code] of [['F1', Key.F1], ['F2', Key.F2], ['F3', Key.F3], ['F4', Key.F4]] as Array<[string, number]>) {
+        const fb = document.createElement('button');
+        fb.className = 'town-fn-btn';
+        fb.textContent = label;
+        fb.onclick = () => {
+          this.cb.onCancelAutoWalk();
+          this.input.cancelMacro();
+          void this.input.tapKey(code);
+        };
+        fnRow.appendChild(fb);
+      }
+      rail.appendChild(fnRow);
+      return rail;
+    });
+    this.doorRailBtns.clear();
+    el.querySelectorAll<HTMLButtonElement>('.town-nav-btn').forEach((b) => {
+      const id = Number(b.dataset.doorId);
+      this.doorRailBtns.set(id, b);
+    });
+    return el;
+  }
+
+  private lastTownDoors: TownDoor[] | null = null;
+
+  private buildTownPinsAndMarker(snap: ModelSnapshot, _route: ActiveRoute | null): HTMLElement {
+    const key = `townPins|${snap.hud.portIndex}`;
+    const el = this.section('townPins', key, () => {
+      const layer = document.createElement('div');
+      layer.id = 'lisbon-hub-pins';
+      layer.dataset.secId = 'townPins';
+      for (const d of snap.town?.doors ?? []) {
+        const spot = TOWN_HOTSPOTS[d.doorId];
+        if (!spot) continue;
+        const btn = document.createElement('button');
+        btn.className = 'hub-pin';
+        btn.dataset.door = String(d.doorId);
+        btn.style.left = `${spot.leftPct}%`;
+        btn.style.top = `${spot.topPct}%`;
+        btn.innerHTML = `<span class="door-dot"></span><span class="hub-pin-text">${escHtml(spot.label ?? d.name)}</span>`;
+        btn.onclick = () => {
+          const cur = (this.lastTownDoors ?? []).find((x) => x.doorId === d.doorId) ?? d;
+          this.cb.onQuickNavDoor(cur);
+        };
+        layer.appendChild(btn);
+      }
+      const marker = document.createElement('div');
+      marker.id = 'town-player-marker';
+      marker.innerHTML = `<div class="tpm-ring"></div><div class="tpm-label">提督位置</div>`;
+      layer.appendChild(marker);
+      return layer;
+    });
+    this.doorPinEls.clear();
+    el.querySelectorAll<HTMLButtonElement>('.hub-pin').forEach((b) => {
+      this.doorPinEls.set(Number(b.dataset.door), b);
+    });
+    this.playerMarkerEl = el.querySelector('#town-player-marker') as HTMLElement | null;
+    this.playerMarkerLabel = markerLabelOf(this.playerMarkerEl);
+    return el;
   }
 
   private buildTownHint(snap: ModelSnapshot, route: ActiveRoute | null): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.id = 'town-hint-wrap';
-    if (route) {
-      const pill = document.createElement('div');
-      pill.id = 'town-autowalk-pill';
-      pill.className = 'brass-panel';
-      const txt = document.createElement('span');
-      txt.textContent = `自動導航 → ${route.label} (剩餘 ${route.path.length} 步)`;
-      const cancel = document.createElement('button');
-      cancel.id = 'town-autowalk-cancel';
-      cancel.textContent = '取消';
-      cancel.onclick = () => this.cb.onCancelAutoWalk();
-      pill.append(txt, cancel);
-      wrap.appendChild(pill);
-    } else if (snap.town?.nearDoor) {
-      const badge = document.createElement('div');
-      badge.id = 'town-door-badge';
-      badge.className = 'brass-panel';
-      const status = snap.town.nearDoor.isSecretHour ? '（密商營業）' : snap.town.nearDoor.isOpen ? '' : '（已打烊）';
-      badge.textContent = `走入門口 · ${snap.town.nearDoor.name}${status}`;
-      wrap.appendChild(badge);
+    const hasRoute = !!route;
+    const nearId = snap.town?.nearDoor?.doorId ?? -1;
+    const key = `townHint|${hasRoute}|${nearId}|${route?.label ?? ''}`;
+    const el = this.section('townHint', key, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'town-hint-wrap';
+      wrap.dataset.secId = 'townHint';
+      if (hasRoute) {
+        const pill = document.createElement('div');
+        pill.id = 'town-autowalk-pill';
+        pill.className = 'brass-panel';
+        pill.style.pointerEvents = 'auto';
+        const txt = document.createElement('span');
+        txt.dataset.routeText = '1';
+        const cancel = document.createElement('button');
+        cancel.id = 'town-autowalk-cancel';
+        cancel.textContent = '取消';
+        cancel.onclick = () => this.cb.onCancelAutoWalk();
+        pill.append(txt, cancel);
+        wrap.appendChild(pill);
+      } else if (snap.town?.nearDoor) {
+        const badge = document.createElement('div');
+        badge.id = 'town-door-badge';
+        badge.className = 'brass-panel';
+        wrap.appendChild(badge);
+      }
+      const hint = document.createElement('div');
+      hint.id = 'town-keys-hint';
+      hint.textContent = '點建築標牌或右側按鈕自動步行進門 · 方向鍵/WASD 步行 · Tab 總覽';
+      wrap.appendChild(hint);
+      return wrap;
+    });
+    const txt = el.querySelector('[data-route-text]');
+    if (txt && route) txt.textContent = `步行前往 → ${route.label} (剩餘約 ${route.path.length} 步)`;
+    const badge = el.querySelector('#town-door-badge');
+    if (badge && snap.town?.nearDoor) {
+      const nd = snap.town.nearDoor;
+      badge.textContent = `走入門口 · ${nd.name}${nd.isSecretHour ? '（密商營業）' : nd.isOpen ? '' : '（已打烊）'}`;
     }
-    const hint = document.createElement('div');
-    hint.id = 'town-keys-hint';
-    hint.textContent = '點擊畫面中的建築標牌或右側按鈕立即進入 · Tab 艦隊人物總覽';
-    wrap.appendChild(hint);
-    return wrap;
+    return el;
   }
 
-  /** 解法 A: Interactive landmark hotspot pins directly over ANY Renaissance oil town panorama. */
-  private buildTownHubPins(snap: ModelSnapshot, route: ActiveRoute | null): HTMLElement {
-    const layer = document.createElement('div');
-    layer.id = 'lisbon-hub-pins';
-    const doors = snap.town?.doors ?? [];
-    for (const d of doors) {
-      const spot = TOWN_HOTSPOTS[d.doorId];
-      if (!spot) continue;
-      const isNavTarget = route?.door?.doorId === d.doorId;
-      const btn = document.createElement('button');
-      btn.className = 'hub-pin'
-        + (d.isSecretHour ? ' secret' : !d.isOpen ? ' closed' : '')
-        + (isNavTarget ? ' navigating' : '');
-      btn.dataset.door = String(d.doorId);
-      btn.style.left = `${spot.leftPct}%`;
-      btn.style.top = `${spot.topPct}%`;
-      const dotCls = d.isSecretHour ? 'door-dot secret' : d.isOpen ? 'door-dot' : 'door-dot closed';
-      btn.innerHTML = `<span class="${dotCls}"></span><span class="hub-pin-text">${escHtml(spot.label ?? d.name)}</span>`;
-      btn.title = `${d.name} · 點擊立即進入（${d.isSecretHour ? '密商營業' : d.isOpen ? '營業中' : '已打烊'}）`;
-      btn.onclick = () => this.cb.onQuickNavDoor(d);
-      layer.appendChild(btn);
-    }
-    return layer;
+  private buildTownMinimapWrap(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('townMinimap', `minimap|${snap.hud.portIndex}`, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'town-minimap-wrap';
+      wrap.dataset.secId = 'townMinimap';
+      wrap.className = 'brass-panel';
+      const c = document.createElement('canvas');
+      c.id = 'town-minimap';
+      c.width = 144;
+      c.height = 144;
+      wrap.appendChild(c);
+      const cap = document.createElement('div');
+      cap.className = 'town-minimap-cap';
+      wrap.appendChild(cap);
+      return wrap;
+    });
+    this.minimapCanvas = el.querySelector('#town-minimap') as HTMLCanvasElement;
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+    return el;
   }
 
-  private buildTownMinimap(snap: ModelSnapshot): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.id = 'town-minimap-wrap';
-    wrap.className = 'brass-panel';
-    const c = document.createElement('canvas');
-    c.id = 'town-minimap';
-    c.width = 144;
-    c.height = 144;
-    this.minimapCanvas = c;
-    wrap.appendChild(c);
-    const cap = document.createElement('div');
-    cap.className = 'town-minimap-cap';
-    cap.textContent = `(${snap.town?.playerX ?? 0}, ${snap.town?.playerY ?? 0})`;
-    wrap.appendChild(cap);
-    return wrap;
+  private updateTownLiveElements(snap: ModelSnapshot, route: ActiveRoute | null): void {
+    const town = snap.town;
+    if (!town) return;
+    this.lastTownDoors = town.doors;
+
+    for (const d of town.doors) {
+      const cls = d.isSecretHour ? 'door-dot secret' : d.isOpen ? 'door-dot' : 'door-dot closed';
+      const status = d.isSecretHour ? '密商營業' : d.isOpen ? '營業中' : '打烊（仍會依原版規則處理）';
+      const pin = this.doorPinEls.get(d.doorId);
+      if (pin) {
+        pin.classList.toggle('closed', !d.isOpen && !d.isSecretHour);
+        pin.classList.toggle('secret', !!d.isSecretHour);
+        const routeTarget = route?.door?.doorId === d.doorId;
+        pin.classList.toggle('navigating', !!routeTarget);
+        pin.title = `${d.name} (${d.x},${d.y}) · ${status} · 點擊自動步行前往`;
+        const dot = pin.querySelector('.door-dot') as HTMLElement | null;
+        if (dot && dot.className !== cls) dot.className = cls;
+      }
+      const rb = this.doorRailBtns.get(d.doorId);
+      if (rb) {
+        rb.classList.toggle('closed', !d.isOpen && !d.isSecretHour);
+        rb.classList.toggle('secret', !!d.isSecretHour);
+        rb.title = `${d.name} (${d.x},${d.y}) ${status}`;
+        const dot = rb.querySelector('.door-dot') as HTMLElement | null;
+        if (dot && dot.className !== cls) dot.className = cls;
+      }
+    }
+
+    // Panorama player position beacon via least-squares projection from real door grid coords
+    if (this.playerMarkerEl) {
+      const proj = fitTownProjection(town.doors);
+      if (proj) {
+        const [lx, ly] = proj(town.playerX, town.playerY);
+        this.playerMarkerEl.style.left = `${lx.toFixed(2)}%`;
+        this.playerMarkerEl.style.top = `${ly.toFixed(2)}%`;
+        this.playerMarkerEl.style.display = 'block';
+      } else {
+        this.playerMarkerEl.style.display = 'none';
+      }
+      if (this.playerMarkerLabel) {
+        const label = route ? `步行中 (${town.playerX},${town.playerY})` : `(${town.playerX},${town.playerY})`;
+        if (this.playerMarkerLabel.textContent !== label) this.playerMarkerLabel.textContent = label;
+      }
+    }
+
+    // Minimap at ~12 Hz (canvas draw, zero DOM churn)
+    const now = performance.now();
+    if (this.minimapCtx && this.minimapCanvas && now - this.lastMinimapDrawAt > 80) {
+      this.lastMinimapDrawAt = now;
+      const ctx = this.minimapCtx;
+      const W = 144, scale = W / 96;
+      ctx.fillStyle = '#15121a';
+      ctx.fillRect(0, 0, W, W);
+      const pm = this.portMaps;
+      const off = snap.hud.portIndex * 96 * 96;
+      if (pm && off + 96 * 96 <= pm.length) {
+        for (let y = 0; y < 96; y += 1) {
+          for (let x = 0; x < 96; x += 1) {
+            const t = pm[off + y * 96 + x];
+            // distinguish open ground vs obstacles coarsely with thresholds
+            const walk = t < 22 || t >= 120;
+            ctx.fillStyle = walk ? '#2d3b3a' : '#1b2129';
+            ctx.fillRect(x * scale, y * scale, scale, scale);
+          }
+        }
+      }
+      if (route && route.path.length > 0) {
+        ctx.strokeStyle = 'rgba(242, 207, 126, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(town.playerX * scale + 1, town.playerY * scale + 1);
+        for (const [rx, ry] of route.path) ctx.lineTo(rx * scale + 1, ry * scale + 1);
+        ctx.stroke();
+      }
+      for (const d of town.doors) {
+        ctx.fillStyle = d.isSecretHour ? '#d987ff' : d.isOpen ? '#f2cf7e' : '#7b6c5a';
+        ctx.fillRect(d.x * scale - 1, d.y * scale - 1, 3.5, 3.5);
+      }
+      ctx.fillStyle = '#5ee8ff';
+      ctx.beginPath();
+      ctx.arc(town.playerX * scale + 1, town.playerY * scale + 1, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#141016';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const cap = this.minimapCanvas.parentElement?.querySelector('.town-minimap-cap');
+      if (cap) {
+        const txt = `城內位置 (${town.playerX}, ${town.playerY})`;
+        if (cap.textContent !== txt) cap.textContent = txt;
+      }
+    }
   }
 
   private buildSeaHud(snap: ModelSnapshot): HTMLElement {
     const sea = snap.sea!;
     const wind = this.cb.sampleWind ? this.cb.sampleWind(sea.playerX, sea.playerY) : null;
-    const headingNames = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
-    const wrap = document.createElement('div');
-    wrap.id = 'sea-wind-chip';
-    wrap.className = 'brass-panel';
-    const row1 = [
-      `<span><span class="hud-label">位置</span> ${sea.latText} ${sea.lonText}</span>`,
-      `<span><span class="hud-label">航向</span> ${headingNames[sea.heading & 7]}</span>`,
-      `<span><span class="hud-label">航速</span> <strong>${sea.speedKnots}</strong> 節</span>`,
-      `<span><span class="hud-label">航行</span> ${sea.daysAtSea} 日</span>`,
-    ];
-    if (wind) {
-      row1.push(`<span><span class="hud-label">風流</span> ${wind.windName}(${wind.windSpd}) / ${wind.curName}</span>`);
-    }
-    if (sea.autoSail) {
-      row1.push(`<span class="sea-auto-tag">自動航行</span>`);
-    }
-    const warnLow = sea.supplyDaysEst <= 7 ? ' low-supply' : '';
-    const row2 = [
-      `<span><span class="hud-label">艦隊</span> ${sea.shipCount}艦 · 水手 ${sea.totalCrew}</span>`,
-      `<span><span class="hud-label">水/糧</span> ${sea.totalWater}/${sea.totalFood} <em class="sea-days${warnLow}">(約${sea.supplyDaysEst}日)</em></span>`,
-      `<span><span class="hud-label">資材/砲彈</span> ${sea.totalLumber}/${sea.totalShot}</span>`,
-    ];
-    wrap.innerHTML = `<div class="sea-hud-row">${row1.join('<span class="sea-dot">·</span>')}</div><div class="sea-hud-row sub">${row2.join('<span class="sea-dot">·</span>')}</div>`;
-    return wrap;
+    const key = JSON.stringify([
+      'seaHud', sea.latText, sea.lonText, sea.heading, sea.speedKnots, sea.daysAtSea,
+      wind ? [wind.windName, wind.windSpd, wind.curName] : null, sea.autoSail,
+      sea.shipCount, sea.totalCrew, sea.totalWater, sea.totalFood, sea.supplyDaysEst, sea.totalLumber, sea.totalShot,
+    ]);
+    return this.section('seaHud', key, () => {
+      const headingNames = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+      const wrap = document.createElement('div');
+      wrap.id = 'sea-wind-chip';
+      wrap.dataset.secId = 'seaHud';
+      wrap.className = 'brass-panel';
+      const row1 = [
+        `<span><span class="hud-label">位置</span> ${sea.latText} ${sea.lonText}</span>`,
+        `<span><span class="hud-label">航向</span> ${headingNames[sea.heading & 7]}</span>`,
+        `<span><span class="hud-label">航速</span> <strong>${sea.speedKnots}</strong> 節</span>`,
+        `<span><span class="hud-label">航行</span> ${sea.daysAtSea} 日</span>`,
+      ];
+      if (wind) row1.push(`<span><span class="hud-label">風流</span> ${wind.windName}(${wind.windSpd}) / ${wind.curName}</span>`);
+      if (sea.autoSail) row1.push(`<span class="sea-auto-tag">自動航行</span>`);
+      const warnLow = sea.supplyDaysEst <= 7 ? ' low-supply' : '';
+      const row2 = [
+        `<span><span class="hud-label">艦隊</span> ${sea.shipCount}艦 · 水手 ${sea.totalCrew}</span>`,
+        `<span><span class="hud-label">水/糧</span> ${sea.totalWater}/${sea.totalFood} <em class="sea-days${warnLow}">(約${sea.supplyDaysEst}日)</em></span>`,
+        `<span><span class="hud-label">資材/砲彈</span> ${sea.totalLumber}/${sea.totalShot}</span>`,
+      ];
+      wrap.innerHTML = `<div class="sea-hud-row">${row1.join('<span class="sea-dot">·</span>')}</div><div class="sea-hud-row sub">${row2.join('<span class="sea-dot">·</span>')}</div>`;
+      return wrap;
+    });
   }
 
   private buildSeaCompass(snap: ModelSnapshot): HTMLElement {
     const sea = snap.sea!;
-    const wrap = document.createElement('div');
-    wrap.id = 'sea-compass-wrap';
-    wrap.className = 'brass-panel';
+    const nearPort = !!sea.canDockNow;
+    const key = `seaCompass|${nearPort}`;
+    const el = this.section('seaCompass', key, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'sea-compass-wrap';
+      wrap.dataset.secId = 'seaCompass';
+      wrap.className = 'brass-panel';
+      wrap.style.pointerEvents = 'auto';
 
-    const title = document.createElement('div');
-    title.className = 'town-panel-title';
-    title.innerHTML = `<span>羅盤航向</span><span style="font-size:10px;color:#9e9182;">附近艦隊 ${sea.npcFleets.length}</span>`;
-    wrap.appendChild(title);
+      const title = document.createElement('div');
+      title.className = 'town-panel-title';
+      title.innerHTML = `<span>羅盤航向</span><span class="sea-npc-count" style="font-size:10px;color:#9e9182;"></span>`;
+      wrap.appendChild(title);
 
-    const grid = document.createElement('div');
-    grid.className = 'compass-grid';
-    // Maps directly to MAIN.EXE DG+0xA9D8 keycodes ('1'..'9')
-    const dirs: Array<[string, string, number, number]> = [
-      ['西北', '7', Key['7'], 7], ['北', '8', Key['8'], 0], ['東北', '9', Key['9'], 1],
-      ['西', '4', Key['4'], 6], ['定點', '5', Key.ENTER, -1], ['東', '6', Key['6'], 2],
-      ['西南', '1', Key['1'], 5], ['南', '2', Key['2'], 4], ['東南', '3', Key['3'], 3],
-    ];
-    for (const [label, hk, keyCode, headingIdx] of dirs) {
-      const b = document.createElement('button');
-      b.className = 'compass-btn' + (headingIdx === sea.heading ? ' active' : '') + (headingIdx === -1 ? ' center' : '');
-      b.innerHTML = `<span class="compass-hk">${hk}</span>${label}`;
-      b.title = headingIdx === -1 ? '指定目的地航行 (Enter)' : `航向${label} (${hk})`;
-      b.onclick = () => { void this.input.tapKey(keyCode); };
-      grid.appendChild(b);
+      const grid = document.createElement('div');
+      grid.className = 'compass-grid';
+      const dirs: Array<[string, string, number, number]> = [
+        ['西北', '7', Key['7'], 7], ['北', '8', Key['8'], 0], ['東北', '9', Key['9'], 1],
+        ['西', '4', Key['4'], 6], ['定點', '5', Key.ENTER, -1], ['東', '6', Key['6'], 2],
+        ['西南', '1', Key['1'], 5], ['南', '2', Key['2'], 4], ['東南', '3', Key['3'], 3],
+      ];
+      for (const [label, hk, keyCode, headingIdx] of dirs) {
+        const b = document.createElement('button');
+        b.dataset.hidx = String(headingIdx);
+        b.className = 'compass-btn' + (headingIdx === sea.heading ? ' active' : '') + (headingIdx === -1 ? ' center' : '');
+        b.innerHTML = `<span class="compass-hk">${hk}</span>${label}`;
+        b.title = headingIdx === -1 ? '指定目的地航行 (Enter)' : `航向${label} (${hk})`;
+        b.onclick = () => {
+          this.cb.onCancelAutoWalk();
+          void this.input.tapKey(keyCode);
+        };
+        grid.appendChild(b);
+      }
+      wrap.appendChild(grid);
+
+      if (nearPort) {
+        const dockBtn = document.createElement('button');
+        dockBtn.className = 'town-dock-btn';
+        dockBtn.id = 'btn-dock-port';
+        dockBtn.textContent = '可靠港 · 立即靠岸';
+        dockBtn.onclick = () => { void this.input.dockAtPort(); };
+        wrap.appendChild(dockBtn);
+      } else {
+        const hint = document.createElement('div');
+        hint.className = 'sea-dock-hint';
+        hint.style.cssText = 'font-size:11px;color:#b8a88e;text-align:center;padding:2px 0;';
+        hint.textContent = '駛近港口碼頭後即可靠港';
+        wrap.appendChild(hint);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'compass-actions';
+      const cmdBtn = document.createElement('button');
+      cmdBtn.className = 'town-drawer-btn';
+      cmdBtn.id = 'sea-cmd-btn';
+      cmdBtn.textContent = '指令 [F4]';
+      cmdBtn.onclick = () => { void this.input.tapKey(Key.F4, 90); };
+      const drawerBtn = document.createElement('button');
+      drawerBtn.className = 'town-drawer-btn';
+      drawerBtn.textContent = '艦隊・人物 [Tab]';
+      drawerBtn.onclick = () => this.toggleDrawer('fleet');
+      actions.append(cmdBtn, drawerBtn);
+      wrap.appendChild(actions);
+
+      const fnRow = document.createElement('div');
+      fnRow.className = 'town-fn-row';
+      for (const [label, code] of [['F1', Key.F1], ['F2', Key.F2], ['F3', Key.F3], ['F4', Key.F4]] as Array<[string, number]>) {
+        const fb = document.createElement('button');
+        fb.className = 'town-fn-btn';
+        fb.textContent = label;
+        fb.onclick = () => { void this.input.tapKey(code); };
+        fnRow.appendChild(fb);
+      }
+      wrap.appendChild(fnRow);
+      return wrap;
+    });
+    return el;
+  }
+
+  private updateSeaCompassLive(snap: ModelSnapshot): void {
+    const sea = snap.sea;
+    if (!sea) return;
+    const wrap = this.contentEl.querySelector<HTMLElement>('#sea-compass-wrap');
+    if (!wrap) return;
+    wrap.querySelectorAll<HTMLButtonElement>('.compass-btn').forEach((b) => {
+      const hidx = Number(b.dataset.hidx ?? -99);
+      b.classList.toggle('active', hidx === sea.heading);
+    });
+    const cnt = wrap.querySelector<HTMLElement>('.sea-npc-count');
+    if (cnt) {
+      const t = `附近艦隊 ${sea.npcFleets.length}`;
+      if (cnt.textContent !== t) cnt.textContent = t;
     }
-    wrap.appendChild(grid);
-
-    const nearPort = sea.nearbyPorts.some((p) => Math.hypot(p.x - sea.playerX, p.y - sea.playerY) <= 5);
-    if (nearPort) {
-      const dockBtn = document.createElement('button');
-      dockBtn.className = 'town-dock-btn';
-      dockBtn.textContent = '靠近港口 · 一鍵靠港';
-      dockBtn.onclick = () => { void this.input.dockAtPort(); };
-      wrap.appendChild(dockBtn);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'compass-actions';
-    const cmdBtn = document.createElement('button');
-    cmdBtn.className = 'town-drawer-btn';
-    cmdBtn.textContent = '指令 [ESC]';
-    cmdBtn.onclick = () => { void this.input.tapKey(Key.ESC); };
-    const drawerBtn = document.createElement('button');
-    drawerBtn.className = 'town-drawer-btn';
-    drawerBtn.textContent = '艦隊・人物 [Tab]';
-    drawerBtn.onclick = () => this.toggleDrawer('fleet');
-    actions.append(cmdBtn, drawerBtn);
-    wrap.appendChild(actions);
-
-    const fnRow = document.createElement('div');
-    fnRow.className = 'town-fn-row';
-    for (const [label, code] of [['F1', Key.F1], ['F2', Key.F2], ['F3', Key.F3], ['F4', Key.F4]] as Array<[string, number]>) {
-      const fb = document.createElement('button');
-      fb.className = 'town-fn-btn';
-      fb.textContent = label;
-      fb.onclick = () => { void this.input.tapKey(code); };
-      fnRow.appendChild(fb);
-    }
-    wrap.appendChild(fnRow);
-
-    return wrap;
+    // While a menu is open on sea, arrow number keys / F keys belong to the menu: guard compass & F1-F4 buttons
+    const menuBusy = snap.menu.open || snap.menuHandlerOnStack;
+    wrap.querySelectorAll<HTMLButtonElement>('.compass-btn').forEach((b) => {
+      const want = menuBusy && !(b as HTMLButtonElement & { __force?: boolean }).__force;
+      if (b.disabled !== want) b.disabled = want;
+    });
+    wrap.querySelectorAll<HTMLButtonElement>('.town-fn-btn').forEach((b) => {
+      if (b.disabled !== menuBusy) b.disabled = menuBusy;
+    });
   }
 
   private buildBattleHud(snap: ModelSnapshot): HTMLElement {
     const b = snap.battle!;
-    let allyShips = 0;
-    let allyCrew = 0;
-    let enemyShips = 0;
-    let enemyCrew = 0;
+    let allyShips = 0, allyCrew = 0, enemyShips = 0, enemyCrew = 0;
     for (const fl of b.fleets) {
-      if (fl.isEnemy) {
-        enemyShips += fl.aliveCount;
-        enemyCrew += fl.totalCrew;
-      } else {
-        allyShips += fl.aliveCount;
-        allyCrew += fl.totalCrew;
-      }
+      if (fl.isEnemy) { enemyShips += fl.aliveCount; enemyCrew += fl.totalCrew; }
+      else { allyShips += fl.aliveCount; allyCrew += fl.totalCrew; }
     }
-    const bar = document.createElement('div');
-    bar.id = 'battle-hud-bar';
-    bar.className = 'brass-panel';
-    bar.innerHTML = `
-      <span class="btl-ally">我方艦隊 <strong>${allyShips}</strong> 艦 · 水手 <strong>${allyCrew}</strong></span>
-      <span class="btl-vs">VS</span>
-      <span class="btl-enemy">敵方艦隊 <strong>${enemyShips}</strong> 艦 · 水手 <strong>${enemyCrew}</strong></span>
-      <span class="btl-legend">
-        <span class="lg-dot move"></span>移動
-        <span class="lg-dot cannon"></span>砲擊
-        <span class="lg-dot melee"></span>接舷
-      </span>
-    `;
-    return bar;
+    const key = `battleHud|${allyShips}|${allyCrew}|${enemyShips}|${enemyCrew}`;
+    return this.section('battleHud', key, () => {
+      const bar = document.createElement('div');
+      bar.id = 'battle-hud-bar';
+      bar.dataset.secId = 'battleHud';
+      bar.className = 'brass-panel';
+      bar.innerHTML = `
+        <span class="btl-ally">我方艦隊 <strong>${allyShips}</strong> 艦 · 水手 <strong>${allyCrew}</strong></span>
+        <span class="btl-vs">VS</span>
+        <span class="btl-enemy">敵方艦隊 <strong>${enemyShips}</strong> 艦 · 水手 <strong>${enemyCrew}</strong></span>
+        <span class="btl-legend">
+          <span class="lg-dot move"></span>移動
+          <span class="lg-dot cannon"></span>砲擊
+          <span class="lg-dot melee"></span>接舷
+        </span>
+      `;
+      return bar;
+    });
   }
 
   private buildBattlePrompt(snap: ModelSnapshot): HTMLElement {
     const b = snap.battle!;
-    const box = document.createElement('div');
-    box.id = 'battle-prompt';
-    box.className = 'brass-panel';
-    const text = b.promptText
-      || (b.selectingGrid ? '請以方向鍵移動六角格游標，Enter 確認，ESC 取消。' : snap.menu.open ? '請選擇海戰指令。' : '海戰進行中……');
-    const txtEl = document.createElement('span');
-    txtEl.className = 'btl-prompt-text';
-    txtEl.textContent = text;
-    txtEl.onclick = () => { void this.input.advanceDialogue(); };
-    box.appendChild(txtEl);
+    const key = `battlePrompt|${b.selectingGrid}`;
+    return this.section('battlePrompt', key, () => {
+      const box = document.createElement('div');
+      box.id = 'battle-prompt';
+      box.dataset.secId = 'battlePrompt';
+      box.className = 'brass-panel';
+      box.style.pointerEvents = 'auto';
+      const txtEl = document.createElement('span');
+      txtEl.className = 'btl-prompt-text';
+      txtEl.onclick = () => { void this.input.advanceDialogue(); };
+      box.appendChild(txtEl);
 
-    const actions = document.createElement('span');
-    actions.className = 'btl-prompt-actions';
-    if (b.selectingGrid) {
-      const coord = document.createElement('span');
-      coord.className = 'btl-prompt-hint';
-      coord.textContent = `(${b.cursorCol},${b.cursorRow})`;
-      const ok = document.createElement('button');
-      ok.className = 'btl-action-btn ok';
-      ok.textContent = '確認 Enter';
-      ok.onclick = () => { void this.input.tapKey(Key.ENTER); };
-      const cancel = document.createElement('button');
-      cancel.className = 'btl-action-btn';
-      cancel.textContent = '取消 ESC';
-      cancel.onclick = () => { void this.input.cancel(); };
-      actions.append(coord, ok, cancel);
-    } else {
-      const hint = document.createElement('span');
-      hint.className = 'btl-prompt-hint';
-      hint.textContent = 'Enter 推進 / Tab 總覽';
-      hint.onclick = () => { void this.input.advanceDialogue(); };
-      actions.appendChild(hint);
+      const actions = document.createElement('span');
+      actions.className = 'btl-prompt-actions';
+      if (b.selectingGrid) {
+        const coord = document.createElement('span');
+        coord.className = 'btl-prompt-hint btl-prompt-coord';
+        const ok = document.createElement('button');
+        ok.className = 'btl-action-btn ok';
+        ok.id = 'battle-confirm-enter';
+        ok.textContent = '確認 Enter';
+        ok.onclick = () => { void this.input.tapKey(Key.ENTER, 85); };
+        const cancel = document.createElement('button');
+        cancel.className = 'btl-action-btn';
+        cancel.id = 'battle-cancel-esc';
+        cancel.textContent = '取消 ESC';
+        cancel.onclick = () => { void this.input.cancel(); };
+        actions.append(coord, ok, cancel);
+      } else {
+        const hint = document.createElement('span');
+        hint.className = 'btl-prompt-hint';
+        hint.textContent = 'Enter 推進 / Tab 總覽';
+        hint.onclick = () => { void this.input.advanceDialogue(); };
+        actions.appendChild(hint);
+      }
+      box.appendChild(actions);
+      this.updateBattlePromptLive(snap, box);
+      return box;
+    });
+  }
+
+  private updateBattlePromptLive(snap: ModelSnapshot, root?: HTMLElement): void {
+    const b = snap.battle;
+    const box = root ?? this.contentEl.querySelector<HTMLElement>('#battle-prompt');
+    if (!b || !box) return;
+    const text = b.promptText
+      || (b.selectingGrid ? '請以方向鍵選擇高亮格，Enter 確認，ESC 取消。' : snap.menu.open ? '請選擇海戰指令。' : '海戰進行中……');
+    const txtEl = box.querySelector<HTMLElement>('.btl-prompt-text');
+    if (txtEl && txtEl.textContent !== text) txtEl.textContent = text;
+    const coord = box.querySelector<HTMLElement>('.btl-prompt-coord');
+    if (coord) {
+      const ct = `(${b.cursorCol},${b.cursorRow})`;
+      if (coord.textContent !== ct) coord.textContent = ct;
     }
-    box.appendChild(actions);
-    return box;
   }
 
   private buildDuelHud(snap: ModelSnapshot): HTMLElement {
     const d = snap.duel!;
-    const pPort = resolvePortraitAsset(Math.max(0, d.playerCharId), this.portraitMode, '', d.isPlayerAttacking);
-    const ePort = d.enemyCharId >= 0
-      ? resolvePortraitAsset(d.enemyCharId, this.portraitMode, '', !d.isPlayerAttacking)
-      : { src: '../assets/renaissance/portraits/kao_24.webp', isDos: false, isOil: true };
+    const key = JSON.stringify([
+      'duelHud', d.playerName, d.enemyName, d.playerWeapon, d.playerArmor, d.enemyWeapon, d.enemyArmor,
+      d.playerHp, d.enemyHp, d.lastDmgPlayer, d.lastDmgEnemy, d.isPlayerAttacking, d.finished,
+    ]);
+    return this.section('duelHud', key, () => {
+      const pPort = resolvePortraitAsset(Math.max(0, d.playerCharId), this.portraitMode, '', d.isPlayerAttacking);
+      const ePort = d.enemyCharId >= 0
+        ? resolvePortraitAsset(d.enemyCharId, this.portraitMode, '', !d.isPlayerAttacking)
+        : { src: '../assets/renaissance/portraits/kao_24.webp', isDos: false, isOil: true };
 
-    const bar = document.createElement('div');
-    bar.id = 'duel-vs-bar';
-    bar.className = 'brass-panel';
-    const pPct = Math.max(0, Math.min(100, Math.round((d.playerHp / 200) * 100)));
-    const ePct = Math.max(0, Math.min(100, Math.round((d.enemyHp / 200) * 100)));
-    const phaseTxt = d.finished ? '勝負已分' : d.isPlayerAttacking ? '進攻回合' : '防禦回合';
-    const phaseCls = d.finished ? 'done' : d.isPlayerAttacking ? 'atk' : 'def';
+      const bar = document.createElement('div');
+      bar.id = 'duel-vs-bar';
+      bar.dataset.secId = 'duelHud';
+      bar.className = 'brass-panel';
+      const pPct = Math.max(0, Math.min(100, Math.round((d.playerHp / 200) * 100)));
+      const ePct = Math.max(0, Math.min(100, Math.round((d.enemyHp / 200) * 100)));
+      const phaseTxt = d.finished ? '勝負已分' : d.isPlayerAttacking ? '進攻回合' : '防禦回合';
+      const phaseCls = d.finished ? 'done' : d.isPlayerAttacking ? 'atk' : 'def';
 
-    const pGear = [d.playerWeapon, d.playerArmor].filter(Boolean).join(' / ');
-    const eGear = [d.enemyWeapon, d.enemyArmor].filter(Boolean).join(' / ');
-    const pDmgHtml = d.lastDmgPlayer > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgPlayer}</span>` : '';
-    const eDmgHtml = d.lastDmgEnemy > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgEnemy}</span>` : '';
+      const pGear = [d.playerWeapon, d.playerArmor].filter(Boolean).join(' / ');
+      const eGear = [d.enemyWeapon, d.enemyArmor].filter(Boolean).join(' / ');
+      const pDmgHtml = d.lastDmgPlayer > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgPlayer}</span>` : '';
+      const eDmgHtml = d.lastDmgEnemy > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgEnemy}</span>` : '';
 
-    bar.innerHTML = `
-      <div class="duel-side player">
-        <img class="duel-avatar${pPort.isOil ? ' oil' : ''}" src="${pPort.src}" alt="${escHtml(d.playerName)}" />
-        <div class="duel-meta">
-          <div class="duel-name-row"><span class="duel-name">${escHtml(d.playerName)}</span><span class="duel-hp-num">${pDmgHtml}${d.playerHp} / 200</span></div>
-          <div class="duel-hp-track"><div class="duel-hp-fill player" style="width:${pPct}%"></div></div>
-          ${pGear ? `<div class="duel-gear-row">${escHtml(pGear)}</div>` : ''}
+      bar.innerHTML = `
+        <div class="duel-side player">
+          <img class="duel-avatar${pPort.isOil ? ' oil' : ''}" src="${pPort.src}" alt="${escHtml(d.playerName)}" />
+          <div class="duel-meta">
+            <div class="duel-name-row"><span class="duel-name">${escHtml(d.playerName)}</span><span class="duel-hp-num" data-hp="p">${pDmgHtml}${d.playerHp} / 200</span></div>
+            <div class="duel-hp-track"><div class="duel-hp-fill player" style="width:${pPct}%"></div></div>
+            ${pGear ? `<div class="duel-gear-row">${escHtml(pGear)}</div>` : ''}
+          </div>
         </div>
-      </div>
-      <div class="duel-phase-pill ${phaseCls}">${phaseTxt}</div>
-      <div class="duel-side enemy">
-        <div class="duel-meta right">
-          <div class="duel-name-row"><span class="duel-hp-num">${d.enemyHp} / 200${eDmgHtml}</span><span class="duel-name">${escHtml(d.enemyName)}</span></div>
-          <div class="duel-hp-track"><div class="duel-hp-fill enemy" style="width:${ePct}%"></div></div>
-          ${eGear ? `<div class="duel-gear-row right">${escHtml(eGear)}</div>` : ''}
+        <div class="duel-phase-pill ${phaseCls}">${phaseTxt}</div>
+        <div class="duel-side enemy">
+          <div class="duel-meta right">
+            <div class="duel-name-row"><span class="duel-hp-num" data-hp="e">${d.enemyHp} / 200${eDmgHtml}</span><span class="duel-name">${escHtml(d.enemyName)}</span></div>
+            <div class="duel-hp-track"><div class="duel-hp-fill enemy" style="width:${ePct}%"></div></div>
+            ${eGear ? `<div class="duel-gear-row right">${escHtml(eGear)}</div>` : ''}
+          </div>
+          <img class="duel-avatar${ePort.isOil ? ' oil' : ''}" src="${ePort.src}" alt="${escHtml(d.enemyName)}" />
         </div>
-        <img class="duel-avatar${ePort.isOil ? ' oil' : ''}" src="${ePort.src}" alt="${escHtml(d.enemyName)}" />
-      </div>
-    `;
-    return bar;
+      `;
+      return bar;
+    });
   }
 
   private buildDuelFooter(snap: ModelSnapshot): HTMLElement {
-    const d = snap.duel!;
-    const wrap = document.createElement('div');
-    wrap.id = 'duel-footer';
+    const wrap = this.section('duelFooterWrap', 'duelFooterWrap', () => {
+      const el = document.createElement('div');
+      el.id = 'duel-footer';
+      el.dataset.secId = 'duelFooter';
+      el.style.pointerEvents = 'auto';
+      const host = document.createElement('div');
+      host.className = 'duel-deck-host';
+      const log = document.createElement('div');
+      log.id = 'duel-log';
+      log.className = 'brass-panel';
+      log.onclick = () => { void this.input.advanceDialogue(); };
+      const lt = document.createElement('span');
+      lt.className = 'duel-log-text';
+      const lh = document.createElement('span');
+      lh.className = 'duel-log-hint';
+      lh.textContent = '點擊 / Enter 推進';
+      log.append(lt, lh);
+      el.append(host, log);
+      return el;
+    });
 
-    if (snap.menu.open && snap.menu.items.length > 0) {
-      const deck = document.createElement('div');
-      deck.id = 'duel-move-deck';
-      snap.menu.items.forEach((txt, idx) => {
-        const card = document.createElement('button');
-        const selected = idx === snap.menu.cursor;
-        const disabled = (snap.menu.disabledMask & (1 << idx)) !== 0;
-        card.className = 'duel-move-card' + (selected ? ' selected' : '') + (d.isPlayerAttacking ? ' atk' : ' def');
-        card.disabled = disabled;
-        card.innerHTML = `<span class="duel-move-key">${idx + 1}</span><span class="duel-move-label">${escHtml(compactMenuLabel(txt))}</span>`;
-        card.onclick = () => { void this.input.selectMenuItem(idx); };
-        deck.appendChild(card);
+    const host = wrap.querySelector<HTMLElement>('.duel-deck-host')!;
+    let deck: HTMLElement | null = null;
+    if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.items.length > 0 && snap.menu.kind !== 'yesno') {
+      const key = JSON.stringify(['duelDeck', snap.menu.items, snap.menu.count]);
+      const dEl = this.section('duelDeck', key, () => {
+        const deckEl = document.createElement('div');
+        deckEl.id = 'duel-move-deck';
+        const expectedCount = snap.menu.count;
+        snap.menu.items.forEach((txt, idx) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'duel-move-card';
+          card.dataset.duelIdx = String(idx);
+          card.innerHTML = `<span class="duel-move-key">${idx + 1}</span><span class="duel-move-label">${escHtml(compactMenuLabel(txt))}</span>`;
+          card.onclick = () => { void this.input.selectMenuItem(idx, expectedCount); };
+          deckEl.appendChild(card);
+        });
+        return deckEl;
       });
-      wrap.appendChild(deck);
+      dEl.querySelectorAll<HTMLButtonElement>('.duel-move-card').forEach((card, idx) => {
+        card.classList.toggle('selected', idx === snap.menu.cursor);
+        card.classList.toggle('atk', !!snap.duel?.isPlayerAttacking);
+        card.classList.toggle('def', !snap.duel?.isPlayerAttacking);
+        card.disabled = (snap.menu.disabledMask & (1 << idx)) !== 0;
+      });
+      deck = dEl;
+    }
+    if (deck) {
+      if (host.firstElementChild !== deck || host.childElementCount !== 1) host.replaceChildren(deck);
+    } else if (host.childElementCount > 0) {
+      host.replaceChildren();
     }
 
-    const log = document.createElement('div');
-    log.id = 'duel-log';
-    log.className = 'brass-panel';
-    log.onclick = () => { void this.input.advanceDialogue(); };
-    const text = d.logLines.length > 0 ? d.logLines.join(' · ') : (snap.menu.open ? '請選擇本回合招式' : '單挑進行中……');
-    log.innerHTML = `<span class="duel-log-text">${escHtml(text)}</span><span class="duel-log-hint">點擊 / Enter 推進</span>`;
-    wrap.appendChild(log);
+    const d = snap.duel;
+    const log = wrap.querySelector<HTMLElement>('#duel-log')!;
+    const lt = log.querySelector<HTMLElement>('.duel-log-text')!;
+    const text = d && d.logLines.length > 0 ? d.logLines.join(' · ') : (snap.menu.open ? '請選擇本回合招式' : '單挑進行中……');
+    if (lt.textContent !== text) lt.textContent = text;
     return wrap;
   }
+}
+
+function markerLabelOf(marker: HTMLElement | null): HTMLElement | null {
+  return marker ? (marker.querySelector('.tpm-label') as HTMLElement | null) : null;
+}
+
+function isTownMenu(snap: ModelSnapshot): boolean {
+  return snap.scene === 'command_menu' || snap.scene === 'system_menu' || snap.scene === 'info_menu' || snap.scene === 'fleet_menu'
+    || (snap.menu.open && snap.menu.items.length > 0 && snap.menu.count !== 2);
 }

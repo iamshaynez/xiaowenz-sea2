@@ -1,13 +1,13 @@
 {
-  "name": "uncharted-waters-2-remake",
+  "name": "uncharted-waters-2-renaissance-remaster",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 127.0.0.1 --port 5277 --strictPort",
     "build": "tsc --noEmit && vite build",
     "build:pages": "node scripts/build_pages.mjs",
-    "preview": "vite preview --host 127.0.0.1 --port 4173"
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
   },
   "dependencies": {
     "js-dos": "^8.5.4",

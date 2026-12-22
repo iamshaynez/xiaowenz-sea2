@@ -1,22 +1,24 @@
 /**
- * Remaster entry point (/remaster/):
- * Boots the unmodified 1994 kernel via shared bootKernel(), skips screenshot
- * copies while covered scenes are rendered in WebGL, and drives the native
- * 1280x720 Renaissance Oil + Depth 2.5D + GPU SDF Ocean presentation layer:
- *   - Title Screen: Golden-hour Belém Tower & caravel oil painting
- *   - Lisbon Town (解法 A): Living 2.5D oil panorama + interactive building hotspots
- *     that trigger real BFS Auto-Walk via InputGate key taps (ZERO teleport!)
- *   - Interiors (Harbor/Market/Tavern/Shipyard): Depth-Anything-V2 2.5D POM + dynamic lighting
- *     (Inn/Guild etc. fall back gracefully to legacy 640x360 until oil art lands)
- *   - Sea: Live rolling 128x128 GPU SDF ocean + oil ships & cultural ports
- *   - Battle: Native 1280x720 Renaissance oil ships over exact DG+0x9C06 hex lattice
+ * Remaster entry point (served at both `/` and `/remaster/`):
+ * Boots the unmodified 1994 kernel via shared bootKernel(), observes via observe.ts,
+ * and draws the 1280x720 Renaissance Oil + Depth 2.5D presentation layer.
+ *
+ * Robustness guarantees:
+ *  - Boot curtain lifts ONLY when an interactive model-covered screen is ready, or on
+ *    a generous wall-clock timeout (after which the original DOS screen is revealed).
+ *  - Never lands on a blank/dim screen: any `transition` that persists > 2 seconds is
+ *    revealed on the original DOS framebuffer (with warm pre-captured frames).
+ *  - Physical keys are blocked from entering DOSBox while the boot curtain is up, and
+ *    the auto-booter never types passwords into menus (KOUKAI2.COM -> OPEN.EXE ->
+ *    MAIN.EXE handles password before MAIN.EXE; OPEN.EXE is skipped with ESC only
+ *    until MAIN.EXE appears in guest RAM).
  */
 import { Key, bootKernel, type KernelHandle } from '../kernel/boot';
 import { AutoWalkController } from './autoWalk';
 import { BattleIsoRenderer } from './battleIsoRenderer';
 import { DuelRenderer } from './duelRenderer';
 import { InputGate } from './inputGate';
-import { GameModel } from './model';
+import { GameModel, type ModelSnapshot } from './model';
 import { SceneRenderer } from './sceneRenderer';
 import { SeaRenaissanceRenderer, type PortScreenLabel } from './seaRenaissanceRenderer';
 import { TouchPad } from './touchPad';
@@ -77,22 +79,6 @@ const seaRen = new SeaRenaissanceRenderer();
 const battleIso = new BattleIsoRenderer();
 const duelRen = new DuelRenderer();
 let lastPrefetchedPort = -1;
-const touchPad = new TouchPad(touchPadEl, input, () => overlay.toggleDrawer());
-
-// Direct tap/click on tactical hexes during Naval Battle
-glCanvas.addEventListener('pointerdown', (e) => {
-  const snap = model.snapshot();
-  if (snap.scene !== 'battle' || !snap.battle?.selectingGrid) return;
-  const rect = glCanvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  const cx = ((e.clientX - rect.left) / rect.width) * 1280;
-  const cy = ((e.clientY - rect.top) / rect.height) * 720;
-  const picked = battleIso.pickHexAt(cx, cy);
-  if (picked) {
-    e.preventDefault();
-    void input.stepBattleCursorTo(picked.col, picked.row, () => model.snapshot().battle);
-  }
-});
 
 const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   onQuickNavDoor: (door) => {
@@ -111,18 +97,49 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   sampleWind: (wx, wy) => seaRen.sampleWind(wx, wy),
 });
 
+const touchPad = new TouchPad(touchPadEl, input, () => {
+  if (overlay.isDrawerOpen() || overlay.isDrawerAllowed(model.snapshot())) overlay.toggleDrawer();
+});
+
 input.setDrawerCallbacks(
   () => overlay.isDrawerOpen(),
-  () => overlay.toggleDrawer(),
+  () => {
+    if (overlay.isDrawerOpen() || overlay.isDrawerAllowed(model.snapshot())) return overlay.toggleDrawer();
+    return false;
+  },
 );
+input.setDrawerOpenAllowedProbe(() => overlay.isDrawerAllowed(model.snapshot()));
+
+// Boot completion flag (declared before input probe closure usage)
+let bootCompleted = false;
+let bootTimedOut = false;
+input.setBootingProbe(() => !bootCompleted);
 input.bindKeyboard();
 
+// Direct tap/click on tactical hexes during Naval Battle
+glCanvas.addEventListener('pointerdown', (e) => {
+  if (!bootCompleted || dosOverlayVisible) return;
+  const snap = model.snapshot();
+  if (snap.scene !== 'battle' || !snap.battle?.selectingGrid) return;
+  const rect = glCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const cx = ((e.clientX - rect.left) / rect.width) * 1280;
+  const cy = ((e.clientY - rect.top) / rect.height) * 720;
+  const picked = battleIso.pickHexAt(cx, cy);
+  if (picked) {
+    e.preventDefault();
+    void input.stepBattleCursorTo(picked.col, picked.row, () => {
+      const b = model.snapshot().battle;
+      return b ? { cursorCol: b.cursorCol, cursorRow: b.cursorRow, selectingGrid: b.selectingGrid } : null;
+    });
+  }
+});
+
 let wantDosCapture = false;
-let interactiveDosSince = 0;
-let freshDosFrames = 0;
 let dosOverlayVisible = false;
+let freshDosFrames = 0;
+let uncovSince = 0;
 let lastBackdropKey = 'title';
-let bootCompleted = false;
 let kernel: KernelHandle | null = null;
 const startTime = performance.now();
 let prevFrameTime = startTime;
@@ -156,60 +173,35 @@ function updateSeaLabels(labels: PortScreenLabel[], show: boolean): void {
   }
 }
 
-// Read-only inspection & UI action handle for verification scripts
-(window as any).__REMASTER__ = {
-  getSnapshot: () => model.snapshot(),
-  getAutoWalkRoute: () => autoWalk.getActiveRoute(),
-  navigateToDoor: (doorId: number) => {
-    const d = model.snapshot().town?.doors.find((x) => x.doorId === doorId);
-    if (d) void autoWalk.startToDoor(d);
-    return !!d;
-  },
-  walkToTile: (tx: number, ty: number) => {
-    void autoWalk.startToTile(tx, ty);
-    return true;
-  },
-  cancelAutoWalk: () => autoWalk.cancel(),
-  toggleDrawer: (tab?: DrawerTab) => overlay.toggleDrawer(tab),
-  setDrawerTab: (tab: DrawerTab) => overlay.setDrawerTab(tab),
-  setPreviewTimeSlot: (slot: number | null) => {
-    renderer.setPreviewTimeSlot(slot);
-    seaRen.setPreviewTimeSlot(slot);
-    battleIso.setPreviewTimeSlot(slot);
-  },
-  getViewMode: () => 'remaster',
-  getLayoutMode: () => layoutMode,
-  isFallbackVisible: () => dosOverlayVisible,
-  setTouchPadVisible: (v: boolean | null) => {
-    touchPad.setUserOverride(v);
-    overlay.setTouchPadActive(Boolean(v));
-  },
-  getAssetStats: () => {
-    const s = model.snapshot();
-    return {
-      loadedBundles: renderer.getLoadedKeys(),
-      loadedBundleCount: renderer.getLoadedKeys().length,
-      townBackdropKey: s.townBackdropKey,
-      backdropKey: s.backdropKey,
-      scene: s.scene,
-    };
-  },
-};
-
 function describeFallback(reason: string, scene: string): string {
   switch (reason) {
-    case 'name_entry_dos': return '原版字表 · 請選擇文字輸入姓名（完成後點「結束」）';
+    case 'name_entry_dos': return '原版字表 · 請選擇文字輸入姓名（完成後點「結束」，可用右上角「手柄」）';
+    case 'name_grid': return '原版姓名輸入字表 · 方向鍵選字 + Enter 決定（點「手柄」可用螢幕按鍵）';
+    case 'numeric_pad': return '原版數量鍵盤 · 輸入數字後按 Enter 決定（點「手柄」→「鍵盤」可用螢幕數字鍵）';
     case 'title_subscreen': return '環境設定（ESC 返回）';
     case 'system_options': return '環境設定（ESC 返回）';
+    case 'character_select': return '原版列表選擇畫面 · Enter 選擇 / ESC 返回';
+    case 'list_menu': return '原版列表畫面 · Enter 選擇 / ESC 返回';
     case 'facility_list_subscreen':
-    case 'facility_subscreen': return `原版子畫面 · ${scene || '設施'}（ESC 返回）`;
+    case 'facility_subscreen': return `原版設施子畫面 · ${scene || '設施'}（ESC 返回，點「手柄」可用螢幕按鍵）`;
     case 'fleet_subscreen': return '原版艦隊 / 情報畫面（ESC 返回）';
+    case 'info_subscreen': return '原版情報畫面（ESC 返回）';
     case 'sea_subscreen': return '原版航海子畫面（ESC 返回海圖）';
     case 'battle_subscreen': return '原版海戰子畫面（ESC 返回戰場）';
-    case 'encounter_subscreen': return '原版戰果・命名・積載畫面（Enter / ESC 操作）';
-    case 'story_subscreen': return '原版劇情選項畫面';
-    default: return '原版畫面 · 1994 MAIN.EXE';
+    case 'encounter_subscreen': return '原版戰果・命名・積載畫面（Enter / ESC / 方向鍵操作，可點「手柄」）';
+    case 'story_menu_unverified':
+    case 'story_subscreen': return '原版劇情選項畫面（方向鍵 + Enter 操作）';
+    case 'port_subscreen':
+    case 'menu_subscreen': return '原版子選單畫面（ESC 返回）';
+    default: return `原版畫面 · 1994 MAIN.EXE${scene ? ' · ' + scene : ''}`;
   }
+}
+
+function isBootRevealReady(snap: ModelSnapshot): boolean {
+  if (!snap.covered) return false;
+  if (snap.scene === 'title' && snap.menu.open && snap.menu.count === 4) return true;
+  // Also allow immediate reveal if a legitimate covered gameplay screen is active
+  return (snap.scene === 'port' || snap.scene === 'sea') && !!snap.hud.initialized;
 }
 
 function renderLoop(): void {
@@ -219,29 +211,48 @@ function renderLoop(): void {
   const timeSec = (now - startTime) / 1000;
   const snap = model.snapshot();
 
-  if (!bootCompleted && snap.covered && (snap.scene === 'title' || snap.scene === 'port' || snap.scene === 'sea')) {
+  if (!bootCompleted && isBootRevealReady(snap)) {
     bootCompleted = true;
+    overlay.setBootMessage('準備就緒');
     overlay.setBootCompleted(true);
   }
 
-  // Zero-flash hysteresis gate: NEVER expose DOS during boot or transient gaps!
-  wantDosCapture = bootCompleted && snap.fallbackKind === 'interactive_dos';
-  if (wantDosCapture) {
-    if (interactiveDosSince === 0) interactiveDosSince = now;
-    if (now - interactiveDosSince >= 280 && freshDosFrames >= 2) {
+  // Uncovered tracking for never-dead safety valve
+  if (snap.covered) {
+    uncovSince = 0;
+  } else if (uncovSince === 0 && bootCompleted) {
+    uncovSince = now;
+  }
+
+  // Decide whether original DOS framebuffer should be visible
+  let dosWanted = false;
+  if (bootCompleted) {
+    if (dosOverlayVisible && snap.fallbackKind === 'interactive_dos' && !snap.covered) {
+      dosWanted = true; // already visible on a DOS subscreen: never flicker off between adjacent DOS states
+    } else if (snap.fallbackKind === 'interactive_dos' && !snap.covered) {
+      if (now - uncovSince >= 160) dosWanted = true;
+    } else if (!snap.covered && snap.fallbackKind === 'transition') {
+      // Safety valve: unknown or stuck transition -> reveal DOS after 2s (or immediately on boot timeout)
+      if ((uncovSince > 0 && now - uncovSince >= 2000) || bootTimedOut) dosWanted = true;
+    }
+  }
+
+  wantDosCapture = bootCompleted && (dosWanted || dosOverlayVisible || (!snap.covered && uncovSince > 0 && now - uncovSince > 600));
+  if (dosWanted) {
+    if (freshDosFrames >= 1 || dosOverlayVisible) {
       dosOverlayVisible = true;
     }
   } else {
-    interactiveDosSince = 0;
-    freshDosFrames = 0;
     dosOverlayVisible = false;
   }
 
-  const isTransition = bootCompleted && snap.fallbackKind === 'transition';
+  // Warm up freshDosFrames count while capturing
+  const isTransition = bootCompleted && !dosOverlayVisible && snap.fallbackKind === 'transition';
   const showRemasterBg = !dosOverlayVisible;
 
   const isTown = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered
-    && (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu')
+    && (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu'
+      || snap.scene === 'info_menu' || snap.scene === 'fleet_menu')
     && snap.hud.portIndex < 130 && !!snap.town;
   const isSea = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && !!snap.sea
     && snap.hud.portIndex === 0xff
@@ -290,10 +301,13 @@ function renderLoop(): void {
   } else {
     updateSeaLabels([], false);
   }
+
   overlay.render(snap, timeSec, route, dosOverlayVisible);
 
   const isMobileLayout = layoutMode !== 'desktop';
-  const autoShowPad = isMobileLayout && (dosOverlayVisible || isBattle) && !overlay.isDrawerOpen();
+  // Show virtual gamepad on DOS fallback screens on ALL layouts (corners do not overlap DOS frame on desktop),
+  // plus during mobile battle / mobile DOS fallback. Hidden while drawer or boot curtain is open.
+  const autoShowPad = bootCompleted && !overlay.isDrawerOpen() && (dosOverlayVisible || (isMobileLayout && isBattle));
   touchPad.update(autoShowPad);
   overlay.setTouchPadActive(touchPad.isVisible());
 
@@ -302,58 +316,125 @@ function renderLoop(): void {
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Silently skip DOS boot logo, opening intro & copy-protection prompt behind the oil boot curtain. */
+/**
+ * Auto-skip OPEN.EXE opening animation and land on MAIN.EXE's main menu.
+ *  - Time-budgeted (120s wall clock), not a fixed iteration count.
+ *  - ESC is sent ONLY while MAIN.EXE's image has not yet appeared in conventional RAM.
+ *  - Once MAIN.EXE is present, NO keys are sent; MAIN.EXE reaches its title menu by itself
+ *    (password is handled by OPEN.EXE over int 65h / patched out inside MAIN.EXE).
+ */
 async function runAutoBootToTitle(): Promise<void> {
-  let triedPwdAtHits = -1;
-  await delay(1800);
-  for (let i = 0; i < 65; i++) {
-    if (bootCompleted) return;
-    const obs = kernel?.observer;
-    const snap = model.snapshot();
-    if (snap.covered && (snap.scene === 'title' || snap.scene === 'port' || snap.scene === 'sea')) {
+  const deadline = performance.now() + 120_000;
+  let lastEscAt = 0;
+  let lastPwEnterAt = 0;
+
+  while (!bootCompleted) {
+    const now = performance.now();
+    if (now >= deadline) {
+      bootTimedOut = true;
       bootCompleted = true;
+      overlay.setBootMessage('進入原版畫面（若無重製選單請直接用鍵盤操作）');
       overlay.setBootCompleted(true);
       return;
     }
+
+    const snap = model.snapshot();
+    if (isBootRevealReady(snap)) {
+      bootCompleted = true;
+      overlay.setBootMessage('準備就緒');
+      overlay.setBootCompleted(true);
+      return;
+    }
+
+    const obs = kernel?.observer;
     if (!obs || !obs.armed) {
-      overlay.setBootMessage('正在載入 1994 原版核心並略過開場動畫…');
-      await input.tapKey(Key.ESC, 85);
-      await delay(850);
-      continue;
-    }
-    const wiHits = obs.hookHits('wait_input');
-    if (wiHits > 0 && wiHits !== triedPwdAtHits && snap.scene !== 'title') {
-      triedPwdAtHits = wiHits;
-      overlay.setBootMessage('正在進入航海標題畫面…');
-      for (const code of [Key['1'], Key['2'], Key['3'], Key['4'], Key['5']]) {
-        await input.tapKey(code, 65);
-        await delay(170);
+      const mainInRam = obs ? obs.locateMain() >= 0 : false;
+      if (!mainInRam) {
+        overlay.setBootMessage('正在略過開場動畫並載入原版核心…');
+        if (now - lastEscAt >= 1100) {
+          lastEscAt = now;
+          await input.tapKey(Key.ESC, 80);
+        }
+      } else {
+        overlay.setBootMessage('正在載入港口與航海資料…');
       }
-      await input.tapKey(Key.ENTER, 85);
-      await delay(1100);
-      continue;
+    } else {
+      // MAIN.EXE startup password box (lcall 2E09:7CEC from main; unique return address
+      // 0FEA:635D on stack). Polls BIOS ring buffer directly (no wait_input / print_str).
+      // In this localized build it exits on Enter/ESC and returns 0 unconditionally.
+      const stFrames = obs.stack();
+      if (stFrames.includes('0FEA:635D')) {
+        overlay.setBootMessage('正在通過啟動密碼確認…');
+        if (now - lastPwEnterAt >= 700) {
+          lastPwEnterAt = now;
+          await input.tapKey(Key.ENTER, 85);
+        }
+      } else {
+        overlay.setBootMessage('正在準備標題選單…');
+      }
     }
-    overlay.setBootMessage('正在準備航海日誌與港口名錄…');
-    await delay(400);
+    await delay(220);
   }
-  // Safety valve: reveal after max wait so user is never permanently stuck
-  bootCompleted = true;
-  overlay.setBootCompleted(true);
 }
 
+// Read-only inspection & UI action handle for verification scripts
+(window as any).__REMASTER__ = {
+  getSnapshot: () => model.snapshot(),
+  getAutoWalkRoute: () => autoWalk.getActiveRoute(),
+  navigateToDoor: (doorId: number) => {
+    const d = model.snapshot().town?.doors.find((x) => x.doorId === doorId);
+    if (d) void autoWalk.startToDoor(d);
+    return !!d;
+  },
+  walkToTile: (tx: number, ty: number) => {
+    void autoWalk.startToTile(tx, ty);
+    return true;
+  },
+  cancelAutoWalk: () => autoWalk.cancel(),
+  toggleDrawer: (tab?: DrawerTab) => overlay.toggleDrawer(tab),
+  setDrawerTab: (tab: DrawerTab) => overlay.setDrawerTab(tab),
+  setPreviewTimeSlot: (slot: number | null) => {
+    renderer.setPreviewTimeSlot(slot);
+    seaRen.setPreviewTimeSlot(slot);
+    battleIso.setPreviewTimeSlot(slot);
+  },
+  getViewMode: () => 'remaster',
+  getLayoutMode: () => layoutMode,
+  isFallbackVisible: () => dosOverlayVisible,
+  isBootCompleted: () => bootCompleted,
+  tapKey: (code: number, holdMs = 80) => input.tapKey(code, holdMs),
+  setTouchPadVisible: (v: boolean | null) => {
+    touchPad.setUserOverride(v);
+    overlay.setTouchPadActive(Boolean(v));
+  },
+  getAssetStats: () => {
+    const s = model.snapshot();
+    return {
+      loadedBundles: renderer.getLoadedKeys(),
+      loadedBundleCount: renderer.getLoadedKeys().length,
+      townBackdropKey: s.townBackdropKey,
+      backdropKey: s.backdropKey,
+      scene: s.scene,
+    };
+  },
+};
+
 async function start(): Promise<void> {
-  await Promise.all([
+  // Preload visual bundles in parallel with kernel boot where safe; never let art preload block kernel forever
+  const preloadAll = Promise.allSettled([
     renderer.preload(),
     seaRen.preload(),
     battleIso.preload(),
     duelRen.preload(),
     autoWalk.preload(),
   ]);
+  void preloadAll;
+
   requestAnimationFrame(renderLoop);
 
   kernel = await bootKernel({
     observe: true,
-    useRaf: true,
+    useRaf: false,           // keep observation pump running on timers even in background tabs
     noSave: query.get('nosave') === '1',
     exposeDebugGlobals: true,
     shouldCaptureFrame: () => wantDosCapture,
@@ -363,7 +444,7 @@ async function start(): Promise<void> {
         dosCanvas.height = img.height;
       }
       dosCtx.putImageData(img, 0, 0);
-      if (wantDosCapture) freshDosFrames += 1;
+      freshDosFrames += 1;
     },
     onObserver: (obs) => {
       model.attach(obs);
@@ -379,12 +460,18 @@ async function start(): Promise<void> {
       }
     },
   });
+
   input.attach(kernel);
   model.attachKernel(kernel.ci);
   overlay.setKernelReady(true);
+  // Start skipping OPEN.EXE immediately (art keeps preloading behind the curtain)
   void runAutoBootToTitle();
 }
 
 start().catch((e) => {
   console.error('[remaster] start failed', e);
+  // Last-resort fail safe: lift curtain so user never stares at a stuck loading overlay
+  bootTimedOut = true;
+  bootCompleted = true;
+  overlay.setBootCompleted(true);
 });

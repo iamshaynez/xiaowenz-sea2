@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Export 100% authentic 1994 DOS Uncharted Waters 2 binary databases into game/public/data/dos/:
+Export decoded 1994 DOS data tables for offline research into out/dos_data/ (NOT bundled into the web app):
   - ports_130.json        (100 ports + 30 supply villages from DATA1[15] + CHIP_NO.DAT + ZA_DAT.DAT)
   - items_100.json        (100 items from DATA1[15] @0x75a4 + ITEM.MES 100x145B descriptions)
   - discoveries_100.json  (100 discoveries from COLONY.DAT 100x177B)
@@ -21,15 +21,16 @@ sys.path.insert(0, os.path.dirname(__file__))
 from extract_preview import GAME_DIR, unpack_ls11
 from koei_tw_codec import decode_koei_tw, decode_mes_file
 
-OUT_DIR = "/Volumes/XW2TB/Development/xiaowenz-sea2/game/public/data/dos"
+OUT_DIR = "/Volumes/XW2TB/Development/xiaowenz-sea2/out/dos_data"
 SNR_DIR = os.path.join(OUT_DIR, "scenarios")
-WORLD_BIN = "/Volumes/XW2TB/Development/xiaowenz-sea2/game/public/data/worldmap_1080x540.bin"
+WORLD_BIN = "/Volumes/XW2TB/Development/xiaowenz-sea2/game/public/data/worldmap_2160x1080.bin"
 
 os.makedirs(SNR_DIR, exist_ok=True)
 
 
 def load_worldmap() -> np.ndarray:
-    return np.fromfile(WORLD_BIN, dtype=np.uint8).reshape((540, 1080))
+    full = np.fromfile(WORLD_BIN, dtype=np.uint8).reshape((1080, 2160))
+    return full[::2, ::2].copy()
 
 
 def snap_to_ocean(wm: np.ndarray, wx: int, wy: int, max_r: int = 10) -> tuple[int, int]:

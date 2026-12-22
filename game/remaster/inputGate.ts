@@ -1,18 +1,19 @@
 /**
  * Dual-channel InputGate for the unmodified 1994 kernel.
  *
- * 1. Passthrough channel: physical keyboard events always reach the emulator
- *    during fallback scenes, unknown wait states, and town walking — never locks
- *    out the player.
- * 2. Interruptible Macro channel: UI clicks translate to short 80ms key taps
- *    that verify cursor movement (`DG[0xA160]`) on each step and cancel immediately
- *    on any user input, scene change, or menu closure.
+ * 1. Passthrough channel: physical keyboard reaches the emulator during gameplay,
+ *    never while the boot curtain is up and never while the modal Info Drawer is open
+ *    (Tab / Escape close the drawer). Keys pressed down on our behalf are tracked so a
+ *    matching keyup always reaches DOSBox (no stuck keys).
+ * 2. Interruptible Macro channel: UI clicks translate to short ~80ms key taps that
+ *    verify cursor movement (DG[0xA160]) and expected item count (DG[0xA158]) on every
+ *    step, and cancel immediately on any physical key, scene change, or user cancel.
  */
 import { Key, type KernelHandle } from '../kernel/boot';
 import type { Observer } from '../kernel/observe';
 
 const TAP_MS = 80;
-const STEP_GAP_MS = 65;
+const STEP_GAP_MS = 75;
 
 const KEY_ALIAS: Record<string, number> = {
   Enter: Key.ENTER,
@@ -28,6 +29,12 @@ const KEY_ALIAS: Record<string, number> = {
   F2: Key.F2,
   F3: Key.F3,
   F4: Key.F4,
+  Delete: Key.DELETE,
+  Insert: Key.INSERT,
+  Home: Key.HOME,
+  End: Key.END,
+  PageUp: Key.PAGEUP,
+  PageDown: Key.PAGEDOWN,
 };
 
 const WASD_TO_ARROW: Record<string, number> = {
@@ -65,9 +72,12 @@ export class InputGate {
   private holdCode: number | null = null;
   lastMoveDir: MoveDir = 'down';
   private isMenuOpenFn: () => boolean = () => false;
+  private isBootingFn: () => boolean = () => false;
+  private canOpenDrawerFn: () => boolean = () => true;
   private onUserKeyFn: (() => void) | null = null;
   private onToggleDrawerFn: (() => boolean) | null = null;
   private isDrawerOpenFn: () => boolean = () => false;
+  private downKeys = new Set<number>();
 
   attach(dos: KernelHandle): void {
     this.dos = dos;
@@ -79,6 +89,14 @@ export class InputGate {
 
   setMenuOpenProbe(fn: () => boolean): void {
     this.isMenuOpenFn = fn;
+  }
+
+  setBootingProbe(fn: () => boolean): void {
+    this.isBootingFn = fn;
+  }
+
+  setDrawerOpenAllowedProbe(fn: () => boolean): void {
+    this.canOpenDrawerFn = fn;
   }
 
   setUserKeyCallback(fn: () => void): void {
@@ -94,28 +112,22 @@ export class InputGate {
     this.macroToken += 1;
   }
 
+  private releaseHeldKeys(): void {
+    if (!this.dos) return;
+    for (const code of this.downKeys) {
+      this.dos.ci.sendKeyEvent(code, false);
+    }
+    this.downKeys.clear();
+    this.pressAndHoldStop();
+  }
+
   bindKeyboard(): void {
     const handle = (e: KeyboardEvent, pressed: boolean) => {
       if (!this.dos) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      // Read-only Info Drawer: intercept Tab (toggle) and Escape (close) so DOSBox never sees them
-      if (pressed && e.key === 'Tab' && this.obs?.armed && this.obs.scene !== 'title') {
-        if (this.onToggleDrawerFn && this.onToggleDrawerFn()) {
-          e.preventDefault();
-          this.cancelMacro();
-          this.onUserKeyFn?.();
-          return;
-        }
-      }
-      if (this.isDrawerOpenFn()) {
-        if (pressed && e.key === 'Escape') {
-          this.onToggleDrawerFn?.();
-        }
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'Tab' && this.obs?.armed && this.obs.scene !== 'title') {
+      // While the boot curtain is visible, keep physical keys out of DOSBox (except allow keyup release).
+      if (this.isBootingFn()) {
         e.preventDefault();
         return;
       }
@@ -124,7 +136,33 @@ export class InputGate {
       const inPortFree = this.obs?.scene === 'port' && !this.isMenuOpenFn() && !this.isDrawerOpenFn();
 
       let code: number | undefined;
-      // Optional WASD walking ONLY while freely walking in port (never during name entry / password!)
+      if (pressed && (e.key === 'Tab' || e.code === 'Tab')) {
+        // Tab toggles the info drawer when allowed (or always closes it when already open)
+        if (this.isDrawerOpenFn()) {
+          e.preventDefault();
+          this.onToggleDrawerFn?.();
+          this.cancelMacro();
+          return;
+        }
+        if (this.onToggleDrawerFn && this.canOpenDrawerFn() && this.onToggleDrawerFn()) {
+          e.preventDefault();
+          this.cancelMacro();
+          this.onUserKeyFn?.();
+          return;
+        }
+        // Never forward Tab into DOS when drawer policy disallows it (DOS ignores it or treats oddly)
+        e.preventDefault();
+        return;
+      }
+
+      if (this.isDrawerOpenFn()) {
+        if (pressed && e.key === 'Escape') {
+          this.onToggleDrawerFn?.();
+        }
+        e.preventDefault();
+        return;
+      }
+
       if (inPortFree && lower in WASD_TO_ARROW) {
         code = WASD_TO_ARROW[lower];
       } else if (e.code in NUMPAD_TO_KEY) {
@@ -132,23 +170,28 @@ export class InputGate {
       } else if (e.key in KEY_ALIAS) {
         code = KEY_ALIAS[e.key];
       } else if (e.key.length === 1) {
-        code = (Key as Record<string, number>)[e.key.toUpperCase()];
+        const up = e.key.toUpperCase();
+        if (up in Key) code = (Key as Record<string, number>)[up];
       }
       if (code === undefined) return;
 
       if (pressed) {
-        this.cancelMacro(); // User always wins over an in-flight UI macro
-        this.onUserKeyFn?.(); // Cancel any active Auto-Walk on physical key press
+        this.cancelMacro();
+        this.onUserKeyFn?.();
         if (code === Key.UP) this.lastMoveDir = 'up';
         else if (code === Key.DOWN) this.lastMoveDir = 'down';
         else if (code === Key.LEFT) this.lastMoveDir = 'left';
         else if (code === Key.RIGHT) this.lastMoveDir = 'right';
+        this.downKeys.add(code);
+      } else {
+        this.downKeys.delete(code);
       }
       e.preventDefault();
       this.dos.ci.sendKeyEvent(code, pressed);
     };
     window.addEventListener('keydown', (e) => handle(e, true));
     window.addEventListener('keyup', (e) => handle(e, false));
+    window.addEventListener('blur', () => this.releaseHeldKeys());
   }
 
   async tapKey(code: number, holdMs = TAP_MS): Promise<void> {
@@ -158,56 +201,137 @@ export class InputGate {
     this.dos.ci.sendKeyEvent(code, false);
   }
 
-  /** Step menu cursor via UP/DOWN (with LEFT/RIGHT fallback) until DG[0xA160] == targetIdx, then confirm with Enter. */
-  async selectMenuItem(targetIdx: number, expectedCount?: number): Promise<void> {
-    if (!this.dos || !this.obs || !this.obs.armed) return;
-    const token = ++this.macroToken;
-    let st0 = this.obs.readState();
-    let count = st0.menu_count ?? 0;
-    const needWait = (c: number) => expectedCount !== undefined ? c !== expectedCount : (c <= 0 || targetIdx >= c);
-    // If a sub-screen (e.g. 10-slot ledger or 6-hero gallery) is still fading in / initializing menu_count, wait cleanly
-    for (let w = 0; w < 60 && needWait(count); w++) {
-      await sleep(75);
-      if (token !== this.macroToken) return;
-      st0 = this.obs.readState();
-      count = st0.menu_count ?? 0;
-    }
-    const disabled = st0.menu_disabled ?? 0;
-    if (count <= 0 || targetIdx < 0 || targetIdx >= count) return;
-    if (expectedCount !== undefined && count !== expectedCount) return;
-    if ((disabled & (1 << targetIdx)) !== 0) return;
-
-    for (let attempt = 0; attempt < count + 3; attempt++) {
-      if (token !== this.macroToken) return;
-      const st = this.obs.readState();
-      if ((st.menu_count ?? 0) !== count) return;
-      const cur = st.menu_index ?? 0;
-      if (cur === targetIdx) break;
-      const dir = cur < targetIdx ? Key.DOWN : Key.UP;
-      await this.tapKey(dir);
-      await sleep(STEP_GAP_MS + 35);
-      if (token !== this.macroToken) return;
-      const after = this.obs.readState();
-      if ((after.menu_count ?? 0) !== count) return;
-      if ((after.menu_index ?? 0) === cur) {
-        const hdir = cur < targetIdx ? Key.RIGHT : Key.LEFT;
-        await this.tapKey(hdir);
-        await sleep(STEP_GAP_MS + 35);
+  /** True when a generic menu_handler / menu_loop frame is live on the current stack. */
+  private menuOnStack(): boolean {
+    if (!this.obs || !this.obs.armed) return false;
+    const stack = this.obs.stack();
+    // Cover wait_input (0x3EE0..0x3F50), menu_loop (0x3F50..0x442D), menu_handler (0x442D..0x44C4).
+    // Cursor movement animations push extra draw frames above menu_handler, so search 40 frames deep.
+    for (let i = 0; i < Math.min(stack.length, 40); i++) {
+      const [sStr, oStr] = stack[i].split(':');
+      if (parseInt(sStr, 16) === 0x0fea) {
+        const off = parseInt(oStr, 16);
+        if (off >= 0x3ee0 && off < 0x44c4) return true;
       }
     }
+    return false;
+  }
 
+  private readLiveCursor(): number {
+    const b = this.obs!.readDgroup(0xa160, 2);
+    return b.length === 2 ? b[0] | (b[1] << 8) : -1;
+  }
+
+  private readLiveMenuCount(): number {
+    const b = this.obs!.readDgroup(0xa158, 2);
+    return b.length === 2 ? b[0] | (b[1] << 8) : 0;
+  }
+
+  /** Step menu cursor until live DG[0xA160] == targetIdx. Each key tap is confirmed via key_raw
+   *  hook hits so keys swallowed by animation flush_keys are retried, never misjudged. */
+  async selectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
+    if (!this.dos || !this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+
+    for (let w = 0; w < 40; w++) {
+      if (token !== this.macroToken) return;
+      const c = this.readLiveMenuCount();
+      const okCount = expectedCount !== undefined ? c === expectedCount : (c > 0 && targetIdx >= 0 && targetIdx < c && c !== 0x75);
+      if (okCount && this.menuOnStack()) break;
+      await sleep(75);
+    }
     if (token !== this.macroToken) return;
-    const finalSt = this.obs.readState();
-    if ((finalSt.menu_count ?? 0) !== count) return;
-    const finalIdx = finalSt.menu_index ?? -1;
-    if (finalIdx === targetIdx) {
-      await this.tapKey(Key.ENTER);
+    const count = this.readLiveMenuCount();
+    if (expectedCount !== undefined && count !== expectedCount) return;
+    if (count <= 0 || count > 30 || count === 0x75 || targetIdx < 0 || targetIdx >= count) return;
+
+    const disBuf = this.obs.readDgroup(0xa14c, 2);
+    const disabled = disBuf.length === 2 ? (disBuf[0] | (disBuf[1] << 8)) : (this.obs.readState().menu_disabled ?? 0);
+    if (targetIdx < 16 && (disabled & (1 << targetIdx)) !== 0) return;
+
+    await sleep(300);
+    if (token !== this.macroToken || !this.menuOnStack() || this.readLiveMenuCount() !== count) return;
+
+    const DOWN = Key.DOWN, UP = Key.UP, RIGHT = Key.RIGHT, LEFT = Key.LEFT;
+    let incKey: number | null = preferKey ?? null;
+    let decKey: number | null = preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null;
+
+    for (let step = 0; step < 32; step++) {
+      if (token !== this.macroToken || !this.menuOnStack()) return;
+      if (this.readLiveMenuCount() !== count) return;
+      const cur = this.readLiveCursor();
+      if (cur === targetIdx) {
+        // Use confirmed Enter as well so Enter is guaranteed read by menu_handler
+        await this.tapConfirmed(Key.ENTER, token);
+        return;
+      }
+
+      const wantInc = cur < targetIdx;
+      const orderedPool: number[] = [];
+      const addCand = (k: number | undefined | null) => { if (k !== undefined && k !== null && !orderedPool.includes(k)) orderedPool.push(k); };
+      if (wantInc) {
+        addCand(incKey); addCand(preferKey);
+        addCand(DOWN); addCand(RIGHT);
+      } else {
+        addCand(decKey); addCand(preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null);
+        addCand(UP); addCand(LEFT);
+      }
+
+      // Try candidates in order until one produces a confirmed key that moves cursor in desired direction
+      let moved = false;
+      for (const key of orderedPool) {
+        if (token !== this.macroToken || !this.menuOnStack() || this.readLiveMenuCount() !== count) return;
+        const curNow = this.readLiveCursor();
+        const delivered = await this.tapConfirmed(key, token);
+        if (!delivered) continue;  // delivery itself failed -> retry same candidate via outer loop, don't learn false info
+        if (this.readLiveMenuCount() !== count) return;
+        const after = this.readLiveCursor();
+        if ((wantInc && after > curNow) || (!wantInc && after < curNow && after >= 0)) {
+          if (wantInc) { incKey = key; decKey = decKey ?? (key === DOWN ? UP : key === RIGHT ? LEFT : null); }
+          else { decKey = key; incKey = incKey ?? (key === UP ? DOWN : key === LEFT ? RIGHT : null); }
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) {
+        // One more full attempt cycle; bail out only if still no progress after another pass
+        const bCur = this.readLiveCursor();
+        if (bCur === cur) return;
+      }
     }
   }
 
+  /** Tap a key and verify via TSR key_raw counter that DOS actually read it (never fooled by flush_keys). */
+  private async tapConfirmed(code: number, token: number): Promise<boolean> {
+    if (!this.dos || !this.obs) return false;
+    const obs = this.obs;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (token !== this.macroToken) return false;
+      const before = obs.hookHits('key_raw');
+      await this.tapKey(code, 85);
+      const t0 = performance.now();
+      while (performance.now() - t0 < 800) {
+        if (token !== this.macroToken) return false;
+        if (obs.hookHits('key_raw') !== before) {
+          // Key reached translate_key: now let the menu's cursor move/draw + flush_keys settle
+          await sleep(420);
+          return true;
+        }
+        await sleep(40);
+      }
+      await sleep(220);
+    }
+    return false;
+  }
+
+  private lastAdvanceAt = 0;
+
   async advanceDialogue(): Promise<void> {
+    const now = performance.now();
+    if (now - this.lastAdvanceAt < 260) return;
+    this.lastAdvanceAt = now;
     this.cancelMacro();
-    await this.tapKey(Key.ENTER);
+    await this.tapKey(Key.ENTER, 85);
   }
 
   async cancel(): Promise<void> {
@@ -215,84 +339,109 @@ export class InputGate {
     await this.tapKey(Key.ESC);
   }
 
-  /** Exit name_grid_init (menu_count == 0x75) keeping the hero's default name across 1 or 2 passes. */
+  /** Exit name_grid_init (menu_count == 0x75) keeping the hero's default name (結束 = index 0). */
   async finishNameGridWithDefault(): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
-    for (let w = 0; w < 45; w++) {
+    for (let w = 0; w < 50; w++) {
       if (token !== this.macroToken) return;
-      if ((this.obs.readState().menu_count ?? 0) === 0x75) break;
+      if (this.readLiveMenuCount() === 0x75) break;
       await sleep(80);
     }
-    for (let pass = 0; pass < 2; pass++) {
+    await sleep(150);
+    for (let step = 0; step < 40; step++) {
       if (token !== this.macroToken) return;
-      if ((this.obs.readState().menu_count ?? 0) !== 0x75) return;
-      for (let step = 0; step < 10; step++) {
-        if (token !== this.macroToken) return;
-        const st = this.obs.readState();
-        if ((st.menu_count ?? 0) !== 0x75) break;
-        const cur = st.menu_index ?? 10;
-        if (cur === 0) {
-          await this.tapKey(Key.ENTER, 85);
-          await sleep(450);
-          break;
-        }
-        await this.tapKey(Key.LEFT, 80);
-        await sleep(160);
+      if (this.readLiveMenuCount() !== 0x75) return;
+      const cur = this.readLiveCursor();
+      if (cur === 0) {
+        await this.tapKey(Key.ENTER, 85);
+        await sleep(400);
+        // Should leave name grid (or show confirm prompt); if still in grid, press once more via loop
+        if (this.readLiveMenuCount() !== 0x75) return;
+        break;
       }
-      if ((this.obs.readState().menu_count ?? 0) !== 0x75) return;
+      const key = cur >= 5 ? Key.LEFT : Key.UP;
+      await this.tapKey(key, 80);
+      await sleep(220);
+      if (this.readLiveCursor() === cur) {
+        await this.tapKey(cur >= 5 ? Key.UP : Key.LEFT, 80);
+        await sleep(220);
+      }
+    }
+    // Handle possible extra pass cleanly
+    if (this.readLiveMenuCount() === 0x75) {
+      for (let step = 0; step < 30; step++) {
+        if (token !== this.macroToken || this.readLiveMenuCount() !== 0x75) return;
+        if (this.readLiveCursor() === 0) { await this.tapKey(Key.ENTER, 85); await sleep(300); return; }
+        await this.tapKey(Key.LEFT, 80);
+        await sleep(120);
+      }
     }
   }
 
-  /** One-click Dock macro: opens sea_menu (ESC) and selects 靠港 (index 2). */
+  /** One-click Dock macro: at sea opens sea_menu via F4 (0x19 -> 0x3D, sea_turn item 12) and picks 靠港 (index 2). */
   async dockAtPort(): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
+    if ((this.obs.readDgroup(0xcae, 1)[0] ?? 0xff) !== 0xff) return;
     const token = ++this.macroToken;
     this.onUserKeyFn?.();
-    await this.tapKey(Key.ESC);
-    for (let i = 0; i < 12; i++) {
-      await sleep(80);
+    await this.tapKey(Key.F4, 90);
+    for (let i = 0; i < 40; i++) {
+      await sleep(90);
       if (token !== this.macroToken) return;
-      const st = this.obs.readState();
-      if (st.menu_count === 6) {
-        if (((st.menu_disabled ?? 0) & (1 << 2)) !== 0) return;
-        await this.selectMenuItem(2);
+      if (!this.menuOnStack()) continue;
+      const mc = this.readLiveMenuCount();
+      if (mc === 6) {
+        const disB = this.obs.readDgroup(0xa14c, 2);
+        const dis = disB.length === 2 ? (disB[0] | (disB[1] << 8)) : 0;
+        if ((dis & (1 << 2)) !== 0) return; // 靠港 disabled by kernel
+        await this.selectMenuItem(2, 6);
         return;
       }
     }
   }
 
-  /** Direct tap-to-hex macro in Naval Battle: steps cursor to (col, row), or confirms if already there. */
+  /** Tap-to-hex macro in Naval Battle: moves cursor step-by-step toward (col, row), verifying progress each step. */
   async stepBattleCursorTo(
     targetCol: number,
     targetRow: number,
     getBattle: () => { cursorCol: number; cursorRow: number; selectingGrid: boolean } | null,
+    pressEnter = true,
   ): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
-    const b0 = getBattle();
-    if (!b0 || !b0.selectingGrid) return;
-    if (b0.cursorCol === targetCol && b0.cursorRow === targetRow) {
-      await this.tapKey(Key.ENTER);
-      return;
-    }
     const token = ++this.macroToken;
-    for (let step = 0; step < 26; step++) {
+    for (let step = 0; step < 24; step++) {
       if (token !== this.macroToken) return;
       const cur = getBattle();
       if (!cur || !cur.selectingGrid) return;
+      if (cur.cursorCol === targetCol && cur.cursorRow === targetRow) {
+        if (pressEnter) await this.tapKey(Key.ENTER, 85);
+        return;
+      }
       const dx = targetCol - cur.cursorCol;
       const dy = targetRow - cur.cursorRow;
-      if (dx === 0 && dy === 0) break;
-      const key = Math.abs(dx) >= Math.abs(dy)
-        ? (dx > 0 ? Key.RIGHT : Key.LEFT)
-        : (dy > 0 ? Key.DOWN : Key.UP);
-      await this.tapKey(key, 60);
-      await sleep(55);
+      const key = Math.abs(dx) >= Math.abs(dy) && dx !== 0 ? (dx > 0 ? Key.RIGHT : Key.LEFT) : (dy !== 0 ? (dy > 0 ? Key.DOWN : Key.UP) : Key.RIGHT);
+      const d0 = Math.abs(dx) + Math.abs(dy);
+      await this.tapKey(key, 80);
+      await sleep(240);
+      if (token !== this.macroToken) return;
+      const after = getBattle();
+      if (!after || !after.selectingGrid) return;
+      const d1 = Math.abs(targetCol - after.cursorCol) + Math.abs(targetRow - after.cursorRow);
+      if (d1 >= d0) {
+        const alt = dy !== 0 ? (dy > 0 ? Key.DOWN : Key.UP) : (dx > 0 ? Key.RIGHT : Key.LEFT);
+        await this.tapKey(alt, 80);
+        await sleep(240);
+        const after2 = getBattle();
+        if (!after2 || !after2.selectingGrid) return;
+        const d2 = Math.abs(targetCol - after2.cursorCol) + Math.abs(targetRow - after2.cursorRow);
+        if (d2 >= d1) return; // let user steer manually instead of wandering
+      }
     }
   }
 
   pressAndHoldStart(code: number): void {
-    if (!this.dos) return;
+    if (!this.dos || this.isBootingFn()) return;
     this.pressAndHoldStop();
     this.cancelMacro();
     this.onUserKeyFn?.();
@@ -303,7 +452,7 @@ export class InputGate {
     else if (code === Key.RIGHT) this.lastMoveDir = 'right';
     void this.tapKey(code, 75);
     this.holdTimer = window.setInterval(() => {
-      if (this.holdCode !== null) void this.tapKey(this.holdCode, 75);
+      if (this.holdCode !== null && !this.isBootingFn()) void this.tapKey(this.holdCode, 75);
     }, 150);
   }
 

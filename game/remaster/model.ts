@@ -1,9 +1,22 @@
 /**
  * Pure read-only semantic mirror over the unmodified 1994 kernel's events and
  * DGROUP memory. Contains ZERO game rules, prices, formulas, or story data.
+ *
+ * Design rules:
+ *  - Never writes guest memory (except the observation bridge's own breakpoint bytes,
+ *    which live in kernel/observe.ts and never touch game data).
+ *  - `menu.items` is only trusted (`menu.verified === true`) when it comes from the
+ *    screen's own print_str batch (caller 0FEA:3A6E, emitted by menu_draw_items right
+ *    before menu_open), from yes_no_prompt's fixed ['是', '否'] (caller 0FEA:48EC),
+ *    or from a matching MENU.DAT record for the same item count.
+ *  - Coverage is conservative: complex subscreens (list_menu, character_select,
+ *    numeric pad, name grids outside New Game, unverified menus) are shown on the
+ *    original DOS framebuffer so the player can always operate them.
  */
 import type { KernelEvent, Observer } from '../kernel/observe';
 import { resolveTownBackdropKey } from './assets';
+
+export type MenuKind = 'none' | 'standard' | 'yesno' | 'charselect' | 'grid';
 
 export interface ActiveMenu {
   recordId: number | null;
@@ -12,6 +25,8 @@ export interface ActiveMenu {
   count: number;
   disabledMask: number;
   open: boolean;
+  verified: boolean;
+  kind: MenuKind;
 }
 
 export interface PortraitState {
@@ -37,7 +52,7 @@ export interface HudSnapshot {
   day: number;
   timeSlot: number;
   timeText: string;
-  mood: number; // 0 = bright day, 0.45 = dusk/dawn, 0.88 = night
+  mood: number;
   money: number;
   heroIndex: number;
   heroName: string;
@@ -47,9 +62,9 @@ export interface HudSnapshot {
   fameTrd: number;
   portIndex: number; // 0xFF = at sea
   portName: string;
-  areaId: number; // 0..12 from port_record+0x21 (MESSAGE.DAT 0x181+areaId)
+  areaId: number;
   areaName: string;
-  cultureRegion: number; // 0..6 mapped accurately from areaId
+  cultureRegion: number;
 }
 
 export interface TownDoor {
@@ -65,7 +80,7 @@ export interface TownNpc {
   id: number;
   x: number;
   y: number;
-  dir: number; // 0=up, 1=right, 2=down, 3=left
+  dir: number;
 }
 
 export interface TownSnapshot {
@@ -86,9 +101,9 @@ export interface PortEconomySnapshot {
   industrialInvest: number;
   avgPricePct: number;
   areaId: number;
-  ownerNation: number; // 0..5 nation index, >=6 neutral
+  ownerNation: number;
   ownerName: string;
-  shares: number[]; // 6 nations' exact support shares 0..100 (DG+0x6A80+idx*37+0x08..0x0D)
+  shares: number[];
 }
 
 export interface FleetShipSnapshot {
@@ -113,34 +128,34 @@ export interface PartyMemberSnapshot {
   age: number;
   navLv: number;
   batLv: number;
-  stats7: number[]; // 統率 / 航海 / 知識 / 直覺 / 勇氣 / 劍術 / 魅力
+  stats7: number[];
   skillsMask: number;
   nationality: number;
 }
 
 export interface SeaNpcFleet {
   idx: number;
-  x: number; // in 2160x1080 world units (divide by 2 for worldmap_1080x540)
+  x: number; // 2160x1080 world units
   y: number;
-  heading: number; // 0..7
+  heading: number;
   type: number;
-  shipType: number; // 0..24 from ship_record, or -1 if unknown
+  shipType: number;
   isHostile: boolean;
 }
 
 export interface SeaNearbyPort {
   id: number;
-  x: number; // in 2160x1080 world units
+  x: number; // 2160x1080 world units
   y: number;
   name: string;
   cultureRegion: number;
 }
 
 export interface SeaSnapshot {
-  playerX: number; // in 2160x1080 world units
+  playerX: number;
   playerY: number;
-  heading: number; // 0..7
-  flagshipType: number; // 0..24 or -1
+  heading: number;
+  flagshipType: number;
   autoSail: boolean;
   destPicked: boolean;
   scrollX: number;
@@ -154,6 +169,7 @@ export interface SeaSnapshot {
   totalShot: number;
   supplyDaysEst: number;
   speedKnots: number;
+  canDockNow: boolean;
   daysAtSea: number;
   latText: string;
   lonText: string;
@@ -165,13 +181,13 @@ export interface BattleShip {
   fleetIdx: number;
   isEnemy: boolean;
   isFlagship: boolean;
-  shipType: number; // 0..24 or -1
+  shipType: number;
   col: number;
   row: number;
   pos: number;
-  face: number; // 0..5
+  face: number;
   flags: number;
-  isOut: boolean; // sunk or fled (flags & 0x40)
+  isOut: boolean;
   crew: number;
 }
 
@@ -186,7 +202,7 @@ export interface BattleFleet {
 export interface BattleCellFlag {
   col: number;
   row: number;
-  flag: number; // 0x80 move, 0x42 cannon, 0x41 melee, 0x10 facing
+  flag: number;
 }
 
 export interface BattleSnapshot {
@@ -201,7 +217,7 @@ export interface BattleSnapshot {
   steps: number;
   path: Array<{ col: number; row: number }>;
   cellFlags: BattleCellFlag[];
-  hexDirs: Array<[number, number, number]>; // 6 x [dcol, drowEven, drowOdd]
+  hexDirs: Array<[number, number, number]>;
   outcome: number;
   selectingGrid: boolean;
   promptText: string;
@@ -216,18 +232,18 @@ export interface DuelSnapshot {
   playerArmor: string;
   enemyWeapon: string;
   enemyArmor: string;
-  playerHp: number;       // 0..200
-  enemyHp: number;        // 0..200
+  playerHp: number;       // 0..200 (original HUD tug-of-war value for player's side)
+  enemyHp: number;        // 0..200 (200 - playerHp)
   lastDmgPlayer: number;
   lastDmgEnemy: number;
   isPlayerAttacking: boolean;
-  playerMove: number;     // last low-2-bit move 0..2
-  enemyMove: number;      // last low-2-bit move 0..2
-  playerLunge: number;    // s16 lunge X offset
+  playerMove: number;
+  enemyMove: number;
+  playerLunge: number;
   enemyLunge: number;
-  playerHit: boolean;     // hit offset < 0 (0xFFF8)
+  playerHit: boolean;
   enemyHit: boolean;
-  finished: boolean;      // playerHp === 0 || enemyHp === 0
+  finished: boolean;
   logLines: string[];
 }
 
@@ -248,7 +264,7 @@ export interface SaveLoadSnapshot {
   mode: 'load' | 'save';
   stage: 'list' | 'confirm' | 'empty_notice';
   ready: boolean;
-  cursor: number;
+  cursor: number;      // selected slot index (frozen to last list cursor during confirm)
   slots: SaveSlotEntry[];
 }
 
@@ -287,6 +303,8 @@ export interface ModelSnapshot {
   saveLoad: SaveLoadSnapshot | null;
   newGame: NewGameSnapshot | null;
   menu: ActiveMenu;
+  menuHandlerOnStack: boolean;
+  yesNoPrompt: boolean;
   dialogue: DialogueState;
   portraits: { left: PortraitState | null; right: PortraitState | null };
   activeSpeakerSlot: 'left' | 'right' | null;
@@ -339,6 +357,11 @@ const FACILITY_TITLES: Record<string, string> = {
   church: '教會',
   fortune_teller: '占卜師',
   npc_house: '民宅',
+  command_menu: '航海指令',
+  fleet_menu: '艦隊指令',
+  info_menu: '情報總覽',
+  system_menu: '系統功能',
+  info: '隨身物',
 };
 
 export function facilityLabel(scene: string): string {
@@ -349,57 +372,60 @@ export const CULTURE_NAMES = [
   '歐洲', '中東', '東非', '印度', '東南亞', '東亞', '新大陸',
 ];
 
-// Exact 1994 area names matching MAIN.EXE print_message(port_record[0x21] + 0x181)
 export const AREA_NAMES = [
   '伊比利', '北歐', '地中海', '北非', '伊斯蘭', '西非',
   '亞美利加', '亞美利加', '東非', '中東', '印度', '東南亞', '東亞',
 ];
 
-// Map 1994 areaId (0..12) -> visual cultureRegion (0=Europe, 1=ME, 2=Africa, 3=India, 4=SEAsia, 5=EastAsia, 6=NewWorld)
 export function cultureFromArea(areaId: number): number {
   switch (areaId) {
-    case 0: case 1: case 2: return 0; // Iberia / Northern Europe / Mediterranean
-    case 3: case 4: case 9: return 1; // North Africa / Islamic / Middle East
-    case 5: case 8: return 2;         // West / East Africa
-    case 10: return 3;                // India
-    case 11: return 4;                // SE Asia
-    case 12: return 5;                // East Asia
-    case 6: case 7: return 6;         // Americas
+    case 0: case 1: case 2: return 0;
+    case 3: case 4: case 9: return 1;
+    case 5: case 8: return 2;
+    case 10: return 3;
+    case 11: return 4;
+    case 12: return 5;
+    case 6: case 7: return 6;
     default: return 0;
   }
 }
 
 const CULTURE_ACCENT = [
-  '#3a6fa8', // 0 Europe azulejo blue
-  '#b88936', // 1 Middle East saffron gold
-  '#9c5b3e', // 2 Africa terracotta
-  '#9e4b6c', // 3 India crimson-rose
-  '#3f8772', // 4 SE Asia jade
-  '#a43b3b', // 5 East Asia lacquer red
-  '#4f7f52', // 6 New World emerald
+  '#3a6fa8', '#b88936', '#9c5b3e', '#9e4b6c', '#3f8772', '#a43b3b', '#4f7f52',
 ];
 
 export const STAT_LABELS = ['統率', '航海', '知識', '直覺', '勇氣', '劍術', '魅力'];
 export const SKILL_LABELS = ['測量', '繪圖', '砲術', '劍術', '交涉'];
 export const NATIONALITIES = ['葡萄牙', '西班牙', '奧斯曼', '英國', '義大利', '荷蘭', '其他'];
 
-/** Pure UI business-hour indicator matching MAIN.EXE town_after_step (0FEA:B85C). */
+/**
+ * Pure UI business-hour indicator matching MAIN.EXE town_after_step jump table 0FEA:B85C
+ * (verified instruction-by-instruction from 0FEA:B874..0xB8BC).
+ *   doors 3 (港), 4 (旅店), 7 (非玩家): open all 24 hours (target 0xB8C0).
+ *   door  1 (酒店): 00:00-03:59 and 08:00-23:59 (closed 04:00-07:59).
+ *   door  9 (商店): 08:00-19:59 plus secret 02:00-02:59.
+ *   door 10 (教會): 04:00-23:59.
+ *   door 11 (占卜師): 16:00-23:59.
+ *   doors 0,2,5,6,8 (市集/造船廠/皇宮/事務所/銀行): 04:00-19:59.
+ */
 export function isDoorOpenAtSlot(doorId: number, timeSlot: number): { isOpen: boolean; isSecretHour: boolean } {
-  const h = Math.floor((((timeSlot % 72) + 72) % 72) / 3);
-  if (doorId === 3 || doorId === 5) return { isOpen: true, isSecretHour: false }; // 港 / 皇宮全天
-  if (doorId === 1) return { isOpen: h >= 8, isSecretHour: false }; // 酒店 08-23
-  if (doorId === 7) return { isOpen: h >= 6 && h < 20, isSecretHour: false }; // 非玩家 06-19
-  if (doorId === 8) return { isOpen: h >= 4, isSecretHour: false }; // 銀行 04-23
-  if (doorId === 9) return { isOpen: h >= 4 || h === 2, isSecretHour: h === 2 }; // 商店 04 起 + 02:00 密商
-  if (doorId === 11) return { isOpen: h < 16, isSecretHour: false }; // 占卜師 00-15
-  return { isOpen: h >= 4 && h < 20, isSecretHour: false }; // 市集/造船廠/旅店/事務所/教會 04-19
+  const s = ((timeSlot % 72) + 72) % 72;
+  const h = Math.floor(s / 3);
+  if (doorId === 3 || doorId === 4 || doorId === 7) return { isOpen: true, isSecretHour: false };
+  if (doorId === 1) return { isOpen: h < 4 || h >= 8, isSecretHour: false };
+  if (doorId === 9) {
+    const secret = h === 2;
+    return { isOpen: (h >= 8 && h < 20) || secret, isSecretHour: secret };
+  }
+  if (doorId === 10) return { isOpen: h >= 4, isSecretHour: false };
+  if (doorId === 11) return { isOpen: h >= 16, isSecretHour: false };
+  return { isOpen: h >= 4 && h < 20, isSecretHour: false };
 }
 
 export function cultureAccentColor(region: number): string {
   return CULTURE_ACCENT[region] ?? CULTURE_ACCENT[0];
 }
 
-/** MENU.DAT pads CJK items with ASCII/fullwidth spaces (e.g. "繼  續  航  海  進  度"). */
 export function compactMenuLabel(s: string): string {
   return s.replace(/[\s\u3000]+/g, '');
 }
@@ -419,18 +445,24 @@ function s16(b: Uint8Array, o: number): number {
 
 const HOSTILE_FLEET_TYPES = new Set([4, 5, 6, 7, 8, 9, 10]);
 
-/** Compute time text and 4x4 Bayer mood strictly from the kernel's 20-minute slot (0..71). */
 export function timeFromSlot(slot: number): { text: string; mood: number } {
   const s = ((slot % 72) + 72) % 72;
   const hour24 = Math.floor(s / 3);
   const minute = (s % 3) * 20;
   const text = `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  // Daytime 07:00..16:59 (slots 21..50) = 0.0 pure daylight passthrough (Plan A norm)
   let mood = 0.0;
-  if (s >= 51 && s <= 59) mood = ((s - 50) / 10) * 0.52;        // dusk
-  else if (s >= 60 || s <= 14) mood = 0.85;                      // night
-  else if (s >= 15 && s <= 20) mood = ((21 - s) / 6) * 0.45;     // dawn
+  if (s >= 51 && s <= 59) mood = ((s - 50) / 10) * 0.52;
+  else if (s >= 60 || s <= 14) mood = 0.85;
+  else if (s >= 15 && s <= 20) mood = ((21 - s) / 6) * 0.45;
   return { text, mood };
+}
+
+interface PrintRecord {
+  x: number;
+  y: number;
+  text: string;
+  at: number;
+  caller: string;
 }
 
 export class GameModel {
@@ -441,30 +473,48 @@ export class GameModel {
   private lastFacility = 'harbor';
 
   private menu: ActiveMenu = {
-    recordId: null, items: [], cursor: 0, count: 0, disabledMask: 0, open: false,
+    recordId: null, items: [], cursor: 0, count: 0, disabledMask: 0, open: false, verified: false, kind: 'none',
   };
+  private menuLoadItems: string[] = [];
+  private menuLoadRecordId: number | null = null;
+  private lastMenuLoadAt = 0;
+  private lastMenuOpenAt = 0;
+  private lastMenuResultAt = 0;
+  private menuGoneFrames = 0;
+  private recentPrints: PrintRecord[] = [];
+  private recentGlyphs: Array<{ x: number; y: number; chr: string; at: number }> = [];
+  private boxClearAt = 0;
+  private wasBoxWaiting = false;
+  private lastBoxEndAt = 0;
+  private saveLoadConfirmSince = 0;
+
   private dialogue: DialogueState = {
     open: false, lines: [], rawLines: [], waiting: false, source: 'none',
   };
-  private glyphBuffer = new Map<string, string>(); // "row:col" for current active box
+  private storyLines: string[] = [];
+  private pendingStoryReplace = false;
+  private lastStoryLineAt = 0;
+  private glyphBuffer = new Map<string, string>();
   private glyphDirty = false;
   private lastGlyphAt = 0;
 
   private portraits: { left: PortraitState | null; right: PortraitState | null } = {
     left: null, right: null,
   };
+  private portraitSideTime = { left: -1e9, right: -1e9 };
   private activeSpeakerSlot: 'left' | 'right' | null = null;
-  private popupDepth = 0;
-  private menuOpenDepth = -1;
   private graphicId: number | null = null;
   private musicId: number | null = null;
   private inSubWindow = false;
+  private popupDepth = 0;
   private lastUpdatedAt = 0;
   private backdropProbe: ((key: string) => boolean) | null = null;
+
   private prevDuelPlayerHp = -1;
   private prevDuelEnemyHp = -1;
   private lastDmgPlayer = 0;
   private lastDmgEnemy = 0;
+
   private kernelCi: { fsReadFile(path: string): Promise<Uint8Array> } | null = null;
   private saveSlotsCache: SaveSlotEntry[] = Array.from({ length: 10 }, (_, index) => ({
     index, empty: true, dateText: '', portIndex: 0xff, portName: '', heroIndex: 0, heroName: '', money: 0,
@@ -472,11 +522,17 @@ export class GameModel {
   private lastSaveLoadMode: 'load' | 'save' | null = null;
   private saveSlotsRefreshing = false;
   private lastSaveSlotsFetchAt = 0;
+  private lastSaveListCursor = 0;
+
   private reachedTitleOnce = false;
-  private lastMenuResultAt = 0;
+  private inNewGamePrev = false;
   private seenNameGridInNewGame = false;
   private useDosNameGrid = false;
-  private lastNewGameActive = false;
+  private pickedHero = 0;
+
+  // Sticky DOS fallback inside complex subflows so screens never ping-pong on every click
+  private facilitySubscreen = false;
+  private encounterDosFlow = false;
 
   attach(obs: Observer): void {
     this.obs = obs;
@@ -524,8 +580,8 @@ export class GameModel {
           dateText = `${yr}/${mo}/${dy}`;
           const cOff = base + (0x12b6 - 0xca4) + heroIndex * 50;
           if (this.obs && cOff + 26 <= raw.length) {
-            const first = this.obs.decodeKoeiTw(raw.subarray(cOff, cOff + 13));
-            const last = this.obs.decodeKoeiTw(raw.subarray(cOff + 13, cOff + 26));
+            const first = this.obs.decodeKoeiTw(raw.subarray(cOff, cOff + 13)).trim();
+            const last = this.obs.decodeKoeiTw(raw.subarray(cOff + 13, cOff + 26)).trim();
             heroName = last ? `${first}・${last}` : first;
           }
         }
@@ -549,7 +605,7 @@ export class GameModel {
       }
       this.saveSlotsCache = parsed;
     } catch {
-      // KOUKAI2.DAT not written yet or busy
+      // file not written yet or busy
     } finally {
       this.saveSlotsRefreshing = false;
     }
@@ -563,8 +619,30 @@ export class GameModel {
     for (const e of events) this.handleEvent(e);
   }
 
+  /** Extract the contiguous menu_draw_items print_str batch (caller 0FEA:3A6E) right before menu_open. */
+  private captureDrawnMenuBatch(now: number): string[] {
+    const batch: PrintRecord[] = [];
+    for (let i = this.recentPrints.length - 1; i >= 0; i--) {
+      const p = this.recentPrints[i];
+      if (p.at > now + 5) continue;
+      if (now - p.at > 3500) break;
+      if (p.caller === '0FEA:3A6E') {
+        if (batch.length > 0 && batch[batch.length - 1].at - p.at > 220) break;
+        batch.push(p);
+      }
+    }
+    batch.reverse();
+    return batch.map((p) => p.text).filter((t) => compactMenuLabel(t).length > 0);
+  }
+
   private handleEvent(e: KernelEvent): void {
-    this.lastUpdatedAt = performance.now();
+    const now = performance.now();
+    this.lastUpdatedAt = now;
+
+    if (e.kind === 'text') {
+      this.recentPrints.push({ x: e.x ?? 0, y: e.y ?? 0, text: e.text ?? '', at: now, caller: e.caller ?? '' });
+      if (this.recentPrints.length > 200) this.recentPrints.splice(0, this.recentPrints.length - 200);
+    }
 
     if (e.kind === 'scene') {
       const prev = this.scene;
@@ -573,26 +651,30 @@ export class GameModel {
       this.frames = e.frames ?? [];
       if (COVERED_FACILITIES.has(this.scene)) {
         this.lastFacility = this.scene;
-        this.popupDepth = 0;
-        this.inSubWindow = false;
+        this.facilitySubscreen = false;
+      } else if (prev !== this.scene) {
+        this.facilitySubscreen = false;
+      }
+      if (this.scene !== 'encounter' && !(this.scene === 'battle' && this.frames.includes('encounter'))) {
+        this.encounterDosFlow = false;
+      }
+      if (prev === 'story' && this.scene !== 'story') {
+        this.storyLines = [];
+        this.pendingStoryReplace = false;
       }
       if (this.scene === 'title') {
+        this.storyLines = [];
         this.clearDialogue();
         this.portraits = { left: null, right: null };
         this.activeSpeakerSlot = null;
         this.popupDepth = 0;
         this.inSubWindow = false;
-      } else if (prev === 'story' && this.scene !== 'story') {
-        this.clearDialogue();
+      } else if (prev !== this.scene && !COVERED_FACILITIES.has(this.scene) && this.scene !== 'story') {
+        // Clear portraits on real scene changes, but KEEP dialogue text so 3-frame stack debounce
+        // between port/story never erases an open text box's lines.
         this.portraits = { left: null, right: null };
-        this.activeSpeakerSlot = null;
         this.popupDepth = 0;
-      }
-      if (prev !== this.scene && !COVERED_FACILITIES.has(this.scene) && this.scene !== 'story') {
-        this.clearDialogue();
-        this.portraits = { left: null, right: null };
-        this.menu.open = false;
-        this.popupDepth = 0;
+        this.inSubWindow = false;
       }
       if (this.scene !== 'duel') {
         this.prevDuelPlayerHp = -1;
@@ -612,85 +694,95 @@ export class GameModel {
       return;
     }
 
-    // Capture only inside the main dialogue viewport (exclude left status panel x < 152 and right panel x >= 472)
+    // Capture menu items / dialogue lines from print_str (positions exclude left status x<152 and right panel x>=472)
     if (e.kind === 'text') {
       const txt = (e.text ?? '').trim();
       if (!txt) return;
-      if (this.scene === 'story' || COVERED_FACILITIES.has(this.scene)) {
-        const x = e.x ?? 0;
-        const y = e.y ?? 0;
-        if (x >= 152 && x < 472 && y >= 16 && y < 328) {
-          this.appendDialogueLine(txt, this.scene === 'story' ? 'story' : 'facility');
+      const x = e.x ?? 0;
+      const y = e.y ?? 0;
+      const caller = e.caller ?? '';
+      if (caller !== '0FEA:3A6E') {
+        // story_print_text (2E09:3DA7) carries a full, clean dialogue page straight from DG+0x41E.
+        // Capture it immediately (before 3-frame scene debounce flips this.scene to 'story').
+        const isStoryPrint = caller === '2E09:3DA7';
+        if (isStoryPrint || this.scene === 'story' || this.frames.includes('story')) {
+          if (x >= 100 && x < 510 && y >= 12 && y < 366) {
+            const parts = txt.split(/\n+/).map((t) => t.trim()).filter(Boolean);
+            if (parts.length > 0) {
+              this.storyLines = (isStoryPrint || this.pendingStoryReplace)
+                ? parts.slice(0, 4)
+                : [...this.storyLines, ...parts].slice(-4);
+              this.pendingStoryReplace = false;
+              this.lastStoryLineAt = now;
+              this.dialogue.open = true;
+              this.dialogue.source = 'story';
+              if (isStoryPrint) this.activeSpeakerSlot = y >= 120 ? 'right' : 'left';
+            }
+          }
+          if (isStoryPrint || this.scene === 'story' || this.frames.includes('story')) return;
+        }
+      }
+      if (COVERED_FACILITIES.has(this.scene) || this.scene === 'command_menu' || this.scene === 'system_menu') {
+        if (x >= 80 && x < 476 && y >= 20 && y < 348) {
+          // Do not mix menu item labels (printed by menu_draw_items) into dialogue text
+          if (caller !== '0FEA:3A6E') this.appendDialogueLine(txt, 'facility');
         }
       } else if (this.scene === 'battle') {
-        const x = e.x ?? 0;
-        const y = e.y ?? 0;
         if (x < 472 && (y >= 240 || txt.includes('請選擇') || txt.includes('進攻') || txt.includes('艦隊') || txt.includes('決鬥'))) {
-          this.appendDialogueLine(txt, 'facility');
+          if (e.caller !== '0FEA:3A6E') this.appendDialogueLine(txt, 'facility');
         }
       } else if (this.scene === 'duel' || this.scene === 'encounter' || this.scene === 'game_over') {
-        const x = e.x ?? 0;
-        const y = e.y ?? 0;
-        if (x < 620 && y < 392) {
-          this.appendDialogueLine(txt, this.scene === 'encounter' ? 'story' : 'facility');
+        if (x < 620 && y < 392 && e.caller !== '0FEA:3A6E') {
+          this.appendDialogueLine(txt, this.scene === 'encounter' || this.scene === 'game_over' ? 'story' : 'facility');
         }
       }
       return;
     }
 
     if (e.kind === 'glyph') {
-      // Sub-box dialogue lines (e.g. sub_0FEA_490B) emit glyphs without print_str.
       const y = e.y ?? -1;
       const x = e.x ?? -1;
       const chr = e.chr ?? '';
+      if (!chr) return;
+      this.recentGlyphs.push({ x, y, chr, at: now });
+      if (this.recentGlyphs.length > 1800) this.recentGlyphs.splice(0, 600);
       if (this.scene === 'battle') {
-        if (chr && y >= 288 && y < 392 && x >= 16 && x < 490) {
-          const row = Math.floor(y / 16);
-          const col = Math.floor(x / 8);
-          this.glyphBuffer.set(`${row}:${col}`, chr);
+        if (y >= 280 && y < 396 && x >= 16 && x < 490) {
+          this.glyphBuffer.set(`${Math.round(y / 8)}:${Math.round(x / 8)}`, chr);
           this.glyphDirty = true;
-          this.lastGlyphAt = performance.now();
+          this.lastGlyphAt = now;
           this.dialogue.open = true;
           this.dialogue.source = 'facility';
         }
         return;
       }
       if (this.scene === 'duel') {
-        if (chr && y >= 256 && y < 392 && x >= 16 && x < 620) {
-          const row = Math.floor(y / 16);
-          const col = Math.floor(x / 8);
-          this.glyphBuffer.set(`${row}:${col}`, chr);
+        if (y >= 250 && y < 396 && x >= 16 && x < 620) {
+          this.glyphBuffer.set(`${Math.round(y / 8)}:${Math.round(x / 8)}`, chr);
           this.glyphDirty = true;
-          this.lastGlyphAt = performance.now();
+          this.lastGlyphAt = now;
           this.dialogue.open = true;
           this.dialogue.source = 'facility';
         }
         return;
       }
       if (this.scene === 'encounter' || this.scene === 'game_over') {
-        if (chr && y >= 16 && y < 392 && x >= 16 && x < 620) {
-          const row = Math.floor(y / 16);
-          const col = Math.floor(x / 8);
-          this.glyphBuffer.set(`${row}:${col}`, chr);
+        if (y >= 16 && y < 392 && x >= 16 && x < 620) {
+          this.glyphBuffer.set(`${Math.round(y / 8)}:${Math.round(x / 8)}`, chr);
           this.glyphDirty = true;
-          this.lastGlyphAt = performance.now();
+          this.lastGlyphAt = now;
           this.dialogue.open = true;
           this.dialogue.source = 'story';
         }
         return;
       }
-      // Exclude left status panel (8:40 A.M / 金幣 / 聲望 at x < 152) and right port/menu panel (x >= 472)
-      if (y < 16 || y >= 328 || x < 152 || x >= 472) return;
+      if (y < 16 || y >= 336 || x < 152 || x >= 472) return;
       if (this.scene !== 'story' && !COVERED_FACILITIES.has(this.scene)) return;
-      const row = Math.floor(y / 16);
-      const col = Math.floor(x / 8);
-      if (chr) {
-        this.glyphBuffer.set(`${row}:${col}`, chr);
-        this.glyphDirty = true;
-        this.lastGlyphAt = performance.now();
-        this.dialogue.open = true;
-        this.dialogue.source = this.scene === 'story' ? 'story' : 'facility';
-      }
+      this.glyphBuffer.set(`${Math.round(y / 16)}:${Math.round(x / 8)}`, chr);
+      this.glyphDirty = true;
+      this.lastGlyphAt = now;
+      this.dialogue.open = true;
+      this.dialogue.source = this.scene === 'story' ? 'story' : 'facility';
       return;
     }
 
@@ -699,33 +791,77 @@ export class GameModel {
         case 'menu_load': {
           const rec = e as KernelEvent & { menu?: number; items?: string[] };
           if (Array.isArray(rec.items)) {
+            this.menuLoadRecordId = rec.menu ?? null;
+            this.menuLoadItems = rec.items;
             this.menu.recordId = rec.menu ?? null;
-            this.menu.items = rec.items;
-            this.menu.count = rec.items.length;
+            this.lastMenuLoadAt = now;
           }
           break;
         }
         case 'menu_open': {
-          if (e.fetch) {
-            this.menu.count = e.fetch[0] ?? this.menu.count;
-            this.menu.disabledMask = e.fetch[1] ?? this.menu.disabledMask;
-            this.menu.cursor = e.fetch[2] ?? this.menu.cursor;
-          }
+          const fetch = e.fetch ?? [];
+          const count = fetch[0] ?? (this.obs?.readState().menu_count ?? this.menu.count);
+          const disabledMask = fetch[1] ?? this.menu.disabledMask;
+          const cursor = fetch[2] ?? this.menu.cursor;
+          const st0Off = (e.stack && e.stack.length > 0 ? e.stack[0] : 0) & 0xffff;
+
+          this.menu.count = count;
+          this.menu.disabledMask = disabledMask;
+          this.menu.cursor = cursor;
           this.menu.open = true;
-          this.menuOpenDepth = this.popupDepth;
-          // Facility top-level menu returning clears any previous sub-window state
-          if (COVERED_FACILITIES.has(this.scene) && this.popupDepth <= 1) {
-            this.inSubWindow = false;
+          this.lastMenuOpenAt = now;
+          this.menuGoneFrames = 0;
+
+          if (st0Off === 0x48ec) {
+            // yes_no_prompt (0FEA:47FC -> menu_handler with count=2, ['是', '否'], index 0 = 是)
+            this.menu.kind = 'yesno';
+            this.menu.items = ['是', '否'];
+            this.menu.count = 2;
+            this.menu.verified = count === 2 || count === 0;
+            if (count === 2 || count === 0) this.menu.count = 2;
+            this.menu.recordId = null;
+          } else if (st0Off === 0x46c7) {
+            // character_select wrapper (0FEA:4684): custom drawn item lists, except 13x12 hex grid (count 156)
+            this.menu.kind = count > 20 ? 'grid' : 'charselect';
+            this.menu.items = [];
+            this.menu.verified = false;
+            this.menu.recordId = null;
+          } else {
+            this.menu.items = [];
+            const batch = this.captureDrawnMenuBatch(now);
+            if (count > 20) {
+              this.menu.kind = 'grid';
+              this.menu.verified = false;
+            } else if (count >= 1 && batch.length === count) {
+              this.menu.kind = 'standard';
+              this.menu.items = batch;
+              this.menu.verified = true;
+            } else if (count >= 1 && batch.length >= count && batch.length <= count + 2) {
+              this.menu.kind = 'standard';
+              this.menu.items = batch.slice(batch.length - count);
+              this.menu.verified = true;
+            } else if (count >= 1 && count <= 30 && this.menuLoadItems.length >= count && now - this.lastMenuLoadAt < 2500) {
+              this.menu.kind = 'standard';
+              this.menu.items = this.menuLoadItems.slice(0, count);
+              this.menu.verified = true;
+              if (this.menuLoadRecordId !== null) this.menu.recordId = this.menuLoadRecordId;
+            } else {
+              this.menu.kind = count > 20 ? 'grid' : 'standard';
+              this.menu.verified = false;
+            }
+          }
+          if (COVERED_FACILITIES.has(this.scene) && this.isFacilityTopMenuStack()) {
+            this.facilitySubscreen = false;
           }
           break;
         }
         case 'menu_result': {
           this.menu.open = false;
-          this.menuOpenDepth = -1;
-          this.lastMenuResultAt = performance.now();
-          if (this.scene === 'battle') {
-            this.clearDialogue();
-          }
+          this.menu.verified = false;
+          this.menu.kind = 'none';
+          this.menu.items = [];
+          this.lastMenuResultAt = now;
+          if (this.scene === 'battle') this.clearDialogue();
           break;
         }
         case 'save_game':
@@ -739,23 +875,20 @@ export class GameModel {
           const isStoryWinSetup = caller.startsWith('2E09:3C');
           if (!isTextWinInit && !isStoryWinSetup) {
             this.popupDepth += 1;
-            if (COVERED_FACILITIES.has(this.scene) && (e.w ?? 0) >= 240 && (e.h ?? 0) >= 120) {
+            if ((e.w ?? 0) >= 200 && (e.h ?? 0) >= 50) {
+              this.boxClearAt = now;
+            }
+            if ((COVERED_FACILITIES.has(this.scene) || this.scene === 'encounter') && (e.w ?? 0) >= 220 && (e.h ?? 0) >= 100) {
               this.inSubWindow = true;
+              if (COVERED_FACILITIES.has(this.scene)) this.facilitySubscreen = true;
             }
           }
           break;
         }
         case 'window_pop': {
           if (this.popupDepth > 0) this.popupDepth -= 1;
-          if (this.menu.open && this.menuOpenDepth >= 0 && this.popupDepth < this.menuOpenDepth) {
-            this.menu.open = false;
-            this.menuOpenDepth = -1;
-          }
-          if (this.popupDepth === 0) {
-            this.inSubWindow = false;
-          }
-          // In story mode, clearing back to base window clears stale glyphs for next line
-          if (this.scene === 'story' && this.glyphBuffer.size > 0 && performance.now() - this.lastGlyphAt > 120) {
+          if (this.popupDepth === 0) this.inSubWindow = false;
+          if (this.scene === 'story' && this.glyphBuffer.size > 0 && now - this.lastGlyphAt > 120) {
             this.glyphBuffer.clear();
             this.glyphDirty = false;
           }
@@ -770,17 +903,15 @@ export class GameModel {
           break;
         }
         case 'story_text_clear': {
-          this.clearDialogue();
+          // Text window is being cleared right before story_print_text writes the next page.
+          // Mark replacement pending and keep current lines on screen so the box never blanks out.
+          this.pendingStoryReplace = true;
           this.dialogue.open = true;
           this.dialogue.source = 'story';
           const ptr = e.fetch?.[0] ?? 0;
-          const slot0 = e.fetch?.[2] ?? 0xff;
           const slot1 = e.fetch?.[3] ?? 0xff;
-          if (ptr && slot0 !== 0xff) {
-            // DG[0xB874] = DG[0xB814] + 0x18 * activeSlot
-            this.activeSpeakerSlot = slot1 !== 0xff && ((ptr - 0xb814) % 24 === 0) && Math.floor((ptr - 0xb814) / 24) === slot1
-              ? 'right'
-              : 'left';
+          if (ptr && slot1 !== 0xff) {
+            this.activeSpeakerSlot = ((ptr - 0xb814) % 24 === 0 && Math.floor((ptr - 0xb814) / 24) === slot1) ? 'right' : 'left';
           }
           break;
         }
@@ -794,6 +925,7 @@ export class GameModel {
           const doorId = Math.floor((e.regs?.di ?? 0) / 4);
           const fac = DOOR_TO_FACILITY[doorId];
           if (fac) this.lastFacility = fac;
+          this.facilitySubscreen = false;
           break;
         }
         case 'draw_portrait': {
@@ -802,9 +934,9 @@ export class GameModel {
           const y = e.y ?? 0;
           if (pid >= 0 && pid < 128) {
             const slot: 'left' | 'right' = x < 320 ? 'left' : 'right';
-            // Only map char_record names for the 6 protagonists (0..5); higher KAO indices are shared face IDs!
             const charName = pid <= 5 ? (this.readCharName(pid) || undefined) : undefined;
             this.portraits[slot] = { id: pid, x, y, slot, charName };
+            this.portraitSideTime[slot] = now;
             this.activeSpeakerSlot = slot;
           }
           break;
@@ -828,6 +960,7 @@ export class GameModel {
   }
 
   private clearDialogue(): void {
+    this.boxClearAt = performance.now();
     this.dialogue.open = false;
     this.dialogue.lines = [];
     this.dialogue.rawLines = [];
@@ -836,11 +969,23 @@ export class GameModel {
     this.glyphDirty = false;
   }
 
+  private isHudStatusLine(line: string): boolean {
+    const c = line.replace(/\s/g, '');
+    if (!c) return true;
+    if (/^[\d./-]+$/.test(c)) return true;
+    if (c.includes('駕駛') && c.includes('瞭望')) return true;
+    if (c.includes('積載') && c.includes('食物')) return true;
+    if (c.includes('轉向力') || c.includes('推進力') || c.includes('吃水量') || c.includes('瞭望範圍')) return true;
+    return false;
+  }
+
   private appendDialogueLine(line: string, source: 'story' | 'facility'): void {
     this.dialogue.open = true;
     this.dialogue.source = source;
-    if (this.dialogue.rawLines[this.dialogue.rawLines.length - 1] === line) return;
-    this.dialogue.rawLines.push(line);
+    const clean = line.trim();
+    if (!clean || this.isHudStatusLine(clean)) return;
+    if (this.dialogue.rawLines[this.dialogue.rawLines.length - 1] === clean) return;
+    this.dialogue.rawLines.push(clean);
     if (this.dialogue.rawLines.length > 4) this.dialogue.rawLines.shift();
     this.dialogue.lines = [...this.dialogue.rawLines];
   }
@@ -860,43 +1005,103 @@ export class GameModel {
     const out: string[] = [];
     for (const r of rows) {
       const cols = byRow.get(r)!.sort((a, b) => a[0] - b[0]);
-      const line = cols.map(([, c]) => c).join('').trim();
+      let line = '';
+      let prevCol = -1;
+      for (const [c, ch] of cols) {
+        if (prevCol >= 0 && c > prevCol + 2) line += ' ';
+        line += ch;
+        prevCol = c + (ch.charCodeAt(0) > 255 ? 2 : 1) - 1;
+      }
+      line = line.trim();
       if (line) out.push(line);
     }
     return out.slice(-4);
   }
 
-  /** Read-only wait-state detection ported from tools/dos_re/driver.py. */
-  private detectWaitState(): ModelSnapshot['waitState'] {
+  /** Reconstruct current text-box lines from recent draw_glyph events (all text passes draw_glyph). */
+  private buildBoxLinesFromGlyphs(now: number): string[] {
+    const cutoff = Math.max(this.boxClearAt, now - 3200);
+    const pts = this.recentGlyphs.filter((g) => g.at >= cutoff && g.x >= 152 && g.x < 470 && g.y >= 14 && g.y < 340);
+    if (pts.length === 0) return [];
+    // Cluster by y within 4px
+    const rows: Array<{ y: number; items: Array<{ x: number; chr: string }> }> = [];
+    for (const p of pts.slice().sort((a, b) => a.y - b.y || a.x - b.x)) {
+      let r = rows.find((rr) => Math.abs(rr.y - p.y) <= 4);
+      if (!r) { r = { y: p.y, items: [] }; rows.push(r); }
+      r.items.push({ x: p.x, chr: p.chr });
+    }
+    rows.sort((a, b) => a.y - b.y);
+    const out: string[] = [];
+    for (const r of rows) {
+      r.items.sort((a, b) => a.x - b.x);
+      // Deduplicate overdraw at the same x (cursor redraws / reprints).
+      // CJK glyphs are 16px wide (2 columns of 8px); ASCII glyphs are 8px (1 column).
+      const byCol = new Map<number, string>();
+      for (const it of r.items) byCol.set(Math.round(it.x / 8), it.chr);
+      const cols = [...byCol.keys()].sort((a, b) => a - b);
+      let line = '';
+      let nextCol = -10;
+      for (const c of cols) {
+        const ch = byCol.get(c)!;
+        if (nextCol >= 0 && c > nextCol && c - nextCol <= 8) {
+          const gap = Math.min(4, c - nextCol);
+          line += ' '.repeat(gap);
+        }
+        line += ch;
+        const cp = ch.codePointAt(0) ?? 0;
+        const wide = ch !== ' ' && cp > 0x2e7f;
+        nextCol = c + (wide ? 2 : 1);
+      }
+      line = line.trim();
+      if (line) out.push(line);
+    }
+    return out.slice(-5);
+  }
+
+  /** Stack ranges (file seg:off strings from obs.stack(), innermost return addresses first). */
+  private stackParsed(): Array<[number, number]> {
+    if (!this.obs || !this.obs.armed) return [];
+    return this.obs.stack().map((s) => {
+      const [a, b] = s.split(':');
+      return [parseInt(a, 16), parseInt(b, 16)] as [number, number];
+    });
+  }
+
+  private static inStack(st: Array<[number, number]>, seg: number, lo: number, hi: number, maxDepth = 22): boolean {
+    for (let i = 0; i < Math.min(st.length, maxDepth); i++) {
+      if (st[i][0] === seg && st[i][1] >= lo && st[i][1] < hi) return true;
+    }
+    return false;
+  }
+
+  private isFacilityTopMenuStack(): boolean {
+    const st = this.stackParsed();
+    return GameModel.inStack(st, 0x0fea, 0xb5ce, 0xb5f4) || GameModel.inStack(st, 0x1fd9, 0x0d7c, 0x0dda);
+  }
+
+  /** Read-only wait-state detection matching tools/dos_re/driver.py. */
+  private detectWaitState(st?: Array<[number, number]>): ModelSnapshot['waitState'] {
     if (!this.obs || !this.obs.armed) {
       return { atMenu: false, boxWaiting: false, listWaiting: false, townFree: false, anyKnownWait: false };
     }
-    const stack = this.obs.stack(); // ["0FEA:3EE0", ...]
-    let atMenu = false;
-    let boxWaiting = false;
-    let listWaiting = false;
-    let townFree = false;
+    const stack = st ?? this.stackParsed();
+    const atMenu = stack.some(([seg, off]) => seg === 0x0fea && off >= 0x3ee0 && off < 0x3f70)
+      || stack.slice(0, 8).some(([seg, off]) => seg === 0x0fea && off >= 0x3581 && off < 0x3592);
+    const boxWaiting = stack.slice(0, 8).some(([seg, off]) => seg === 0x0fea && (off === 0x4994 || off === 0x49bf));
+    const listWaiting = stack.slice(0, 10).some(([seg, off]) => seg === 0x0fea && off >= 0x5ac4 && off < 0x5ad0);
 
-    for (let i = 0; i < Math.min(stack.length, 14); i++) {
-      const parts = stack[i].split(':');
-      const seg = parseInt(parts[0], 16);
-      const off = parseInt(parts[1], 16);
-      if (seg === 0x0fea) {
-        if (i < 10 && off >= 0x3ee0 && off < 0x3f70) atMenu = true;
-        if (i < 6 && off >= 0x3581 && off < 0x3592) atMenu = true;
-        if (i < 8 && (off === 0x4994 || off === 0x49bf)) boxWaiting = true;
-        if (i < 10 && off >= 0x5ac4 && off < 0x5ad0) listWaiting = true;
-        if (this.scene === 'port' && i >= 1 && i < 13 && !(off >= 0x3312 && off < 0x3390)) {
-          if (off >= 0xba28 && off < 0xbcab) townFree = true;
-          break;
-        }
+    // driver.py town_free(): check frames past (cs,ip); obs.stack() holds return addresses only -> indices 0..11
+    let townFree = false;
+    if (this.scene === 'port') {
+      for (const [seg, off] of stack.slice(0, 12)) {
+        if (seg !== 0x0fea) continue;
+        if (off >= 0x3312 && off < 0x3390) continue;
+        townFree = off >= 0xba28 && off < 0xbcab;
+        break;
       }
     }
     return {
-      atMenu,
-      boxWaiting,
-      listWaiting,
-      townFree,
+      atMenu, boxWaiting, listWaiting, townFree,
       anyKnownWait: atMenu || boxWaiting || listWaiting || townFree,
     };
   }
@@ -926,9 +1131,10 @@ export class GameModel {
     const fameTrd = heroRec.length >= 6 ? u16(heroRec, 4) : (st.fame_c ?? 0);
     const fame = Math.max(fameAdv, famePir, fameTrd);
 
-    // Character name from char_record (DG+0x12B6, 50B each) - hero 0..5 share index with char_record
-    const charBuf = this.obs.readDgroup(0x12b6 + heroIndex * 50, 18);
-    const heroName = charBuf.length > 0 ? this.obs.decodeKoeiTw(charBuf) : '';
+    const charBuf = this.obs.readDgroup(0x12b6 + heroIndex * 50, 26);
+    const first = charBuf.length > 0 ? this.obs.decodeKoeiTw(charBuf.subarray(0, 13)) : '';
+    const last = charBuf.length >= 26 ? this.obs.decodeKoeiTw(charBuf.subarray(13, 26)) : '';
+    const heroName = last ? `${first}・${last}` : first;
 
     const portIndex = st.port_index ?? 0xff;
     let portName = '';
@@ -937,10 +1143,7 @@ export class GameModel {
     let cultureRegion = 0;
     if (portIndex < 130) {
       const pn = this.obs.readDgroup(0x5f54 + portIndex * 22, 22);
-      if (pn.length === 22) {
-        portName = this.obs.decodeKoeiTw(pn.subarray(4, 19));
-      }
-      // Exact 1994 areaId from port_record DG+0x6A80 + idx*37 + 0x21 (pn[21]&7 is port owner nation!)
+      if (pn.length === 22) portName = this.obs.decodeKoeiTw(pn.subarray(4, 19));
       if (portIndex < 100) {
         const prArea = this.obs.readDgroup(0x6a80 + portIndex * 37 + 0x21, 1);
         if (prArea.length === 1 && prArea[0] < AREA_NAMES.length) {
@@ -970,7 +1173,6 @@ export class GameModel {
     const playerX = scrollX + (st.town_player_x ?? 0);
     const playerY = scrollY + (st.town_player_y ?? 0);
 
-    // Door table DG+0x904: 12 x (u8 x, u8 y) loaded from ZA_DAT.DAT; names in MENU.DAT record 58
     const doorBytes = this.obs.readDgroup(0x904, 24);
     const names58 = this.obs.menuRecord(58)?.items ?? [];
     const doors: TownDoor[] = [];
@@ -989,21 +1191,20 @@ export class GameModel {
       });
     }
 
-    // Patrolling NPC table DG+0xCBC: 4 x (u8 x, u8 y, u8 dir)
-    const npcBytes = this.obs.readDgroup(0xcbc, 12);
+    // NPC table DG+0xCBC: 8 entries x 3 bytes (x, y, dir), loop bound cmp bx,8 in 0000:6172
+    const npcBytes = this.obs.readDgroup(0xcbc, 24);
     const npcs: TownNpc[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 8; i++) {
       const nx = npcBytes[i * 3] ?? 255;
       const ny = npcBytes[i * 3 + 1] ?? 255;
       const nd = (npcBytes[i * 3 + 2] ?? 2) & 3;
-      if (nx < 96 && ny < 96) {
+      if (nx > 0 && ny > 0 && nx < 96 && ny < 96) {
         npcs.push({ id: i, x: nx, y: ny, dir: nd });
       }
     }
 
-    // Walkability thresholds DG+0xBD79..0xBD7B (MAIN.EXE 0000:6116)
     const tb = this.obs.readDgroup(0xbd79, 3);
-    const walkThresholds: [number, number, number] = tb.length === 3 ? [tb[0], tb[1], tb[2]] : [255, 255, 255];
+    const walkThresholds: [number, number, number] = tb.length === 3 ? [tb[0], tb[1], tb[2]] : [21, 22, 27];
 
     let nearDoor: TownDoor | null = null;
     let bestDist = 3;
@@ -1026,6 +1227,7 @@ export class GameModel {
     const ownerNation = pnFlag.length === 1 ? (pnFlag[0] & 7) : 7;
     const ownerName = ownerNation < 6 ? NATIONALITIES[ownerNation] : '中立';
     const shares = [pr[8], pr[9], pr[10], pr[11], pr[12], pr[13]];
+    // 0FEA:B5AA sums pr[0x0E..0x17] / 10, draw_status_panel adds +50 (0x32)
     let priceSum = 0;
     for (let i = 0; i < 10; i++) priceSum += pr[0x0e + i];
     return {
@@ -1042,9 +1244,9 @@ export class GameModel {
   }
 
   private readItemName(itemId: number): string {
-    if (!this.obs || itemId < 0 || itemId >= 120) return '';
-    // Verified from 0000:5CDE: (itemId * 0x14 - 0x7DB8) & 0xFFFF == 0x8248 + itemId * 20
-    const off = (0x8248 + itemId * 20) & 0xffff;
+    if (!this.obs || itemId < 0 || itemId >= 120 || itemId === 0xff) return '';
+    // 0000:5CDE: 0x8248 + itemId * 20 (0x14)
+    const off = 0x8248 + itemId * 20;
     const b = this.obs.readDgroup(off, 14);
     return b.length > 0 ? this.obs.decodeKoeiTw(b).trim() : '';
   }
@@ -1056,9 +1258,9 @@ export class GameModel {
   }
 
   private readCharFullName(ptr: number): string {
-    if (!this.obs || ptr < 0x12b6 || ptr > 0x3000) return '';
+    if (!this.obs || ptr < 0x12b6 || ptr >= 0x12b6 + 120 * 50) return '';
     const firstB = this.obs.readDgroup(ptr, 13);
-    const lastB = this.obs.readDgroup(ptr + 0x0d, 13);
+    const lastB = this.obs.readDgroup(ptr + 13, 13);
     const first = firstB.length > 0 ? this.obs.decodeKoeiTw(firstB).trim() : '';
     const last = lastB.length > 0 ? this.obs.decodeKoeiTw(lastB).trim() : '';
     if (first && last) return `${first}・${last}`;
@@ -1086,26 +1288,33 @@ export class GameModel {
       const sr = this.obs.readDgroup(fleetPtr + 0x2b + i * 9, 9);
       if (sr.length < 9 || (sr[8] & 0x30) !== 0x10) continue;
       const nameIdx = sr[7];
-      const recName = nameIdx < 64 ? this.obs.readDgroup(0x5892 + nameIdx * 22, 16) : new Uint8Array(0);
-      const rawName = recName.length ? this.obs.decodeKoeiTw(recName) : '';
+      const recName = nameIdx < 64 ? this.obs.readDgroup(0x5892 + nameIdx * 22, 22) : new Uint8Array(0);
+      const decodedName = recName.length ? this.obs.decodeKoeiTw(recName.subarray(0, 16)).trim() : '';
       const shipType = this.readShipType(nameIdx);
+      const guns = recName.length > 0x11 ? recName[0x11] : sr[6]; // 武器數 at ship_name_record+0x11 (0FEA:2B7)
       const fl = this.obs.readDgroup(0x52d4 + i * 30, 30);
       const capId = fl.length >= 29 ? fl[0x1b] : heroIndex;
-      const durability = fl.length >= 29 ? fl[0x1c] : sr[2];
-      const capName = this.readCharName(capId) || (capId === heroIndex ? this.readCharName(heroIndex) : `#${capId}`);
+      // 耐久度 = sr[2] / sr[3] (verified in ship card 1FD9:B299/B293 and battle panel 0000:C4E8)
+      const durCur = sr[2];
+      const durMax = Math.max(1, sr[3]);
+      const durability = Math.max(0, Math.min(100, Math.round((durCur / durMax) * 100)));
+      const capName = this.readCharName(capId) || (capId === heroIndex ? this.readCharName(heroIndex) : '');
+      const name = decodedName
+        ? (decodedName.endsWith('號') ? decodedName : `${decodedName}號`)
+        : `艦船${i + 1}`;
       ships.push({
         slot: i,
-        name: rawName || `艦船 ${i + 1}`,
+        name,
         shipType,
         captainId: capId,
-        captainName: capName,
-        durability: Math.min(100, durability),
+        captainName: capName || `#${capId}`,
+        durability,
         crew: u16(sr, 0),
-        water: fl.length >= 4 ? Math.floor(u16(fl, 0) / 10) : sr[2],
-        food: fl.length >= 4 ? Math.floor(u16(fl, 2) / 10) : sr[3],
-        lumber: fl.length >= 6 ? u16(fl, 4) : sr[4],
-        shot: fl.length >= 8 ? u16(fl, 6) : sr[5],
-        guns: sr[6],
+        water: fl.length >= 2 ? Math.floor(u16(fl, 0) / 10) : 0,
+        food: fl.length >= 4 ? Math.floor(u16(fl, 2) / 10) : 0,
+        lumber: fl.length >= 6 ? u16(fl, 4) : 0,
+        shot: fl.length >= 8 ? u16(fl, 6) : 0,
+        guns,
       });
     }
     return ships;
@@ -1116,9 +1325,14 @@ export class GameModel {
     const seen = new Set<number>();
     const ids: number[] = [];
     if (heroIndex >= 0 && heroIndex < 120) { seen.add(heroIndex); ids.push(heroIndex); }
+    // Companion char-id list at DG+0x2E1B (0xFF terminated)
     const mates = this.obs.readDgroup(0x2e1b, 30);
     for (let i = 0; i < mates.length; i++) {
       const cid = mates[i];
+      if (cid === 0xff) {
+        // 0xFF marks empty tail once past the first entry; keep scanning a couple bytes for non-FF in case of holes
+        continue;
+      }
       if (cid !== 0xff && cid < 120 && !seen.has(cid)) {
         seen.add(cid);
         ids.push(cid);
@@ -1128,9 +1342,11 @@ export class GameModel {
     for (const cid of ids) {
       const cr = this.obs.readDgroup(0x12b6 + cid * 50, 50);
       if (cr.length < 50 || cr[0] === 0) continue;
+      const first = this.obs.decodeKoeiTw(cr.subarray(0, 13)).trim();
+      const last = this.obs.decodeKoeiTw(cr.subarray(13, 26)).trim();
       out.push({
         charId: cid,
-        name: this.obs.decodeKoeiTw(cr.subarray(0, 13)),
+        name: last ? `${first}・${last}` : first,
         isHero: cid === heroIndex,
         age: cr[0x2a],
         navLv: cr[0x24],
@@ -1164,7 +1380,6 @@ export class GameModel {
     const scrollX = autoFlags.length >= 3 ? u16(autoFlags, 1) : 0;
     const scrollY = autoFlags.length >= 5 ? u16(autoFlags, 3) : 0;
 
-    // Nearby active NPC fleets (port_ships_record DG+0x2E76, 70 x 133B)
     const npcFleets: SeaNpcFleet[] = [];
     const tbl = this.obs.readDgroup(0x2e76, 70 * 133);
     const wrapDx = (a: number, b: number) => {
@@ -1198,7 +1413,6 @@ export class GameModel {
       }
     }
 
-    // Nearby ports (port_name_record DG+0x5F54, 130 x 22B; true areaId from port_record DG+0x6A80+i*37+0x21)
     const nearbyPorts: SeaNearbyPort[] = [];
     const pn = this.obs.readDgroup(0x5f54, 130 * 22);
     const prAll = this.obs.readDgroup(0x6a80, 100 * 37);
@@ -1221,6 +1435,41 @@ export class GameModel {
       }
     }
 
+    // Exact arrive_port_check (0FEA:C0D9) harbor-tile check: local 96x96 sector map (DG[0x3F4] far ptr)
+    // around ship; checks 12 neighbor offsets (near ptr at DG[0xBB2E], table DG+0xA6E8) for tile 0x74 or 0x78.
+    let canDockNow = false;
+    try {
+      const mp = this.obs.readDgroup(0x3f4, 4);
+      if (mp.length === 4) {
+        const mOff = u16(mp, 0), mSeg = u16(mp, 2);
+        if (mSeg >= 0x50 && mSeg < 0xa000) {
+          const map = this.obs.readPhys(((mSeg << 4) + mOff) & 0xfffff, 96 * 96);
+          if (map.length === 96 * 96) {
+            const diRaw = ((Math.floor(playerX / 24)) % 30) - 1;
+            const bxRaw = ((Math.floor(playerY / 24)) % 45) - 1;
+            const di = Math.max(0, Math.min(0x1b, diRaw));
+            const bx = Math.max(0, Math.min(0x2a, bxRaw));
+            const cCol = (playerX % 720) - 24 * di;
+            const cRow = playerY - 24 * bx;
+            const offs = this.obs.readDgroup(0xa6e8, 24); // fixed 12 pair offsets table (0xBB2E is loop cursor)
+            if (offs.length === 24) {
+              const s8 = (v: number) => (v >= 128 ? v - 256 : v);
+              for (let k = 0; k < 12 && !canDockNow; k++) {
+                const tx = cCol + s8(offs[2 * k]);
+                const ty = cRow + s8(offs[2 * k + 1]);
+                if (tx >= 0 && tx < 96 && ty >= 0 && ty < 96) {
+                  const tile = map[ty * 96 + tx];
+                  if (tile === 0x74 || tile === 0x78) canDockNow = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      canDockNow = false;
+    }
+
     let totalCrew = 0;
     let rawWater10 = 0;
     let rawFood10 = 0;
@@ -1238,9 +1487,10 @@ export class GameModel {
     }
     const totalWater = Math.floor(rawWater10 / 10);
     const totalFood = Math.floor(rawFood10 / 10);
-    const supplyDaysEst = Math.max(0, Math.min(999, Math.floor((Math.min(totalWater, totalFood) * 10) / Math.max(1, totalCrew))));
-    const speedRaw = this.obs.readDgroup(0xbdca, 1);
-    const speedKnots = speedRaw.length === 1 ? Math.min(40, speedRaw[0]) : 0;
+    // depart_confirm 1FD9:7BF9..7C12: days = min(sum raw water, sum raw food) / max(1, total crew)
+    const supplyDaysEst = totalCrew > 0 ? Math.max(0, Math.min(999, Math.floor(Math.min(rawWater10, rawFood10) / Math.max(1, totalCrew)))) : 0;
+    const speedRaw = this.obs.readDgroup(0xbdca, 2);
+    const speedKnots = speedRaw.length === 2 ? u16(speedRaw, 0) : 0;
     const daysBuf = this.obs.readDgroup(0x2e18, 1);
     const daysAtSea = daysBuf.length === 1 ? daysBuf[0] : 0;
     const lonDeg = Math.round(((((playerX - 180) % 2160) + 2160 + 1080) % 2160 - 1080) / 6);
@@ -1249,26 +1499,15 @@ export class GameModel {
     const latText = latDeg >= 0 ? `北緯 ${latDeg}°` : `南緯 ${-latDeg}°`;
 
     return {
-      playerX,
-      playerY,
-      heading,
+      playerX, playerY, heading,
       flagshipType: fleet[0]?.shipType ?? -1,
       autoSail: (autoByte & 0x80) !== 0,
       destPicked: (autoByte & 0x20) !== 0,
-      scrollX,
-      scrollY,
-      npcFleets,
-      nearbyPorts,
-      totalCrew,
-      totalWater,
-      totalFood,
-      totalLumber,
-      totalShot,
-      supplyDaysEst,
-      speedKnots,
-      daysAtSea,
-      latText,
-      lonText,
+      scrollX, scrollY,
+      npcFleets, nearbyPorts,
+      totalCrew, totalWater, totalFood, totalLumber, totalShot,
+      supplyDaysEst, speedKnots, canDockNow, daysAtSea,
+      latText, lonText,
       shipCount: fleet.length,
     };
   }
@@ -1318,15 +1557,14 @@ export class GameModel {
         });
         sPtr = u16(r, 8);
       }
-      if (ships.length > 0) {
-        fleets.push({ fleetIdx: fi, isEnemy, ships, totalCrew, aliveCount });
-      }
+      if (ships.length > 0) fleets.push({ fleetIdx: fi, isEnemy, ships, totalCrew, aliveCount });
     }
 
     const activeSide = this.obs.readDgroup(0x9bc0, 1)[0] ?? 0;
     const activeShipPtr = u16(this.obs.readDgroup(0x9bc2, 2), 0);
+    // DG[0x9BEF] and DG[0x9BF0] are single BYTE variables (0000:A71E / A727 etc.)
     const windowCol = this.obs.readDgroup(0x9bef, 1)[0] ?? 0;
-    const windowRow = u16(this.obs.readDgroup(0x9bf0, 2), 0);
+    const windowRow = this.obs.readDgroup(0x9bf0, 1)[0] ?? 0;
     const cursorIdx = u16(this.obs.readDgroup(0xa160, 2), 0);
     const cursorCol = windowCol + (cursorIdx % 13);
     const cursorRow = windowRow + Math.floor(cursorIdx / 13);
@@ -1339,19 +1577,15 @@ export class GameModel {
       if (p < 52 * 40) path.push({ col: p % 52, row: Math.floor(p / 52) });
     }
 
-    // 6-dir odd/even offset hex table (DG+0x9C06)
     const hb = this.obs.readDgroup(0x9c06, 36);
     const hexDirs: Array<[number, number, number]> = [];
     if (hb.length === 36) {
-      for (let k = 0; k < 6; k++) {
-        hexDirs.push([s16(hb, k * 6), s16(hb, k * 6 + 2), s16(hb, k * 6 + 4)]);
-      }
+      for (let k = 0; k < 6; k++) hexDirs.push([s16(hb, k * 6), s16(hb, k * 6 + 2), s16(hb, k * 6 + 4)]);
     }
 
-    // Read cell flag map from far pointer DG[0x97D4..0x97D7] (only within conventional RAM < 0xA0000!)
     const cellFlags: BattleCellFlag[] = [];
     const fp = this.obs.readDgroup(0x97d4, 4);
-    const exeBase = (this.obs as unknown as { exeBase?: number }).exeBase ?? 0;
+    const exeBase = this.obs.exeBase ?? 0;
     if (fp.length === 4 && exeBase > 0) {
       const farOff = u16(fp, 0);
       const farSeg = u16(fp, 2);
@@ -1361,17 +1595,17 @@ export class GameModel {
       const dsPhys = dsSeg << 4;
       const winStartRow = Math.max(0, windowRow);
       const winEndRow = Math.min(39, windowRow + 11);
-      const firstCell = winStartRow * 52;
-      const readLen = (winEndRow - winStartRow + 1) * 52;
-      const physStart = dsPhys + relBase + firstCell;
-      if (relBase + firstCell >= 0 && physStart >= 0 && physStart + readLen <= 0xa0000) {
-        const flagsBuf = this.obs.readDgroup(relBase + firstCell, readLen);
-        if (flagsBuf.length === readLen) {
-          for (let r = winStartRow; r <= winEndRow; r++) {
-            for (let c = Math.max(0, windowCol); c < Math.min(52, windowCol + 13); c++) {
-              const fl = flagsBuf[(r - winStartRow) * 52 + c];
-              if (fl & 0xd3) { // 0x80 move | 0x40 target | 0x10 facing | 0x02 cannon | 0x01 melee
-                cellFlags.push({ col: c, row: r, flag: fl });
+      if (winEndRow >= winStartRow) {
+        const firstCell = winStartRow * 52;
+        const readLen = (winEndRow - winStartRow + 1) * 52;
+        const physStart = dsPhys + relBase + firstCell;
+        if (relBase + firstCell >= 0 && physStart >= 0 && physStart + readLen <= 0xa0000) {
+          const flagsBuf = this.obs.readDgroup(relBase + firstCell, readLen);
+          if (flagsBuf.length === readLen) {
+            for (let r = winStartRow; r <= winEndRow; r++) {
+              for (let c = Math.max(0, windowCol); c < Math.min(52, windowCol + 13); c++) {
+                const fl = flagsBuf[(r - winStartRow) * 52 + c];
+                if (fl & 0xd3) cellFlags.push({ col: c, row: r, flag: fl });
               }
             }
           }
@@ -1385,46 +1619,34 @@ export class GameModel {
     const selectingGrid = isGridSelector && cellFlags.length > 0;
 
     return {
-      fleets,
-      activeSide,
-      activeShipPtr,
-      windowCol,
-      windowRow,
-      cursorIdx,
-      cursorCol,
-      cursorRow,
-      steps,
-      path,
-      cellFlags,
-      hexDirs,
-      outcome,
-      selectingGrid,
-      promptText,
+      fleets, activeSide, activeShipPtr, windowCol, windowRow,
+      cursorIdx, cursorCol, cursorRow, steps, path, cellFlags, hexDirs,
+      outcome, selectingGrid, promptText,
     };
   }
 
-  private readDuel(heroIndex: number, dialogueCopy: DialogueState): DuelSnapshot | null {
+  private readDuel(heroIndex: number, dialogueCopy: DialogueState, now: number): DuelSnapshot | null {
     if (!this.obs || !this.obs.armed) return null;
     const duelBlock = this.obs.readDgroup(0x9d44, 0x14);
     if (duelBlock.length < 0x14) return null;
-    const ptrA = u16(duelBlock, 0x00); // DG[0x9D44]
-    const ptrB = u16(duelBlock, 0x02); // DG[0x9D46]
-    const playerFirst = u16(duelBlock, 0x04) !== 0; // DG[0x9D48]
-    const histA = duelBlock[0x06] ?? 0; // DG[0x9D4A]
-    const histB = duelBlock[0x07] ?? 0; // DG[0x9D4B]
+    const ptrA = u16(duelBlock, 0x00);      // DG[0x9D44]
+    const ptrB = u16(duelBlock, 0x02);      // DG[0x9D46]
+    const d48 = u16(duelBlock, 0x04);       // DG[0x9D48] (0 or 1 orientation flag)
+    const histA = duelBlock[0x06] ?? 0;     // DG[0x9D4A]
+    const histB = duelBlock[0x07] ?? 0;     // DG[0x9D4B]
     const turnParity = u16(duelBlock, 0x0a); // DG[0x9D4E]
-    const offA = s16(duelBlock, 0x0c); // DG[0x9D50]
-    const hitA = s16(duelBlock, 0x0e); // DG[0x9D52]
-    const offB = s16(duelBlock, 0x10); // DG[0x9D54]
-    const hitB = s16(duelBlock, 0x12); // DG[0x9D56]
-    const hpGauge = this.obs.readDgroup(0x9c2a, 1)[0] ?? 100;
+    const offA = s16(duelBlock, 0x0c);      // DG[0x9D50]
+    const hitA = s16(duelBlock, 0x0e);      // DG[0x9D52]
+    const offB = s16(duelBlock, 0x10);      // DG[0x9D54]
+    const hitB = s16(duelBlock, 0x12);      // DG[0x9D56]
+    const gauge = Math.max(0, Math.min(200, this.obs.readDgroup(0x9c2a, 1)[0] ?? 100));
 
     const heroPtr = 0x12b6 + heroIndex * 50;
-    const isAPlayer = ptrA === heroPtr ? true : ptrB === heroPtr ? false : playerFirst;
+    const isAPlayer = ptrA === heroPtr ? true : ptrB === heroPtr ? false : true;
     const pPtr = isAPlayer ? ptrA : ptrB;
     const ePtr = isAPlayer ? ptrB : ptrA;
     const ptrToCharId = (ptr: number, fallback: number): number => {
-      if (ptr >= 0x12b6 && ptr < 0x12b6 + 128 * 50 && (ptr - 0x12b6) % 50 === 0) {
+      if (ptr >= 0x12b6 && ptr < 0x12b6 + 120 * 50 && (ptr - 0x12b6) % 50 === 0) {
         return Math.floor((ptr - 0x12b6) / 50);
       }
       return fallback;
@@ -1434,20 +1656,31 @@ export class GameModel {
 
     const playerName = this.readCharFullName(pPtr) || this.readCharName(heroIndex) || '提督';
     const enemyName = this.readCharFullName(ePtr) || '敵方船長';
-    const playerHp = Math.max(0, Math.min(200, isAPlayer ? hpGauge : 200 - hpGauge));
-    const enemyHp = Math.max(0, Math.min(200, 200 - playerHp));
-    if (this.prevDuelPlayerHp >= 0 && playerHp < this.prevDuelPlayerHp) {
-      this.lastDmgPlayer = this.prevDuelPlayerHp - playerHp;
+
+    // Original HUD (0FEA:15EA) prints left=(g48==0 ? 200-gauge : gauge), right=(g48==0 ? gauge : 200-gauge).
+    // Determine which screen side the player occupies from recent draw_portrait positions (self-calibrating).
+    let playerOnLeft: boolean | null = null;
+    if (this.portraits.left && now - this.portraitSideTime.left < 20000 && this.portraits.left.id === playerCharId) playerOnLeft = true;
+    if (this.portraits.right && now - this.portraitSideTime.right < 20000 && this.portraits.right.id === playerCharId) playerOnLeft = false;
+    if (playerOnLeft === null) {
+      // Fallback: ptrA side matches g48 orientation (verified for g48==0 where ptrA displayed right = gauge)
+      playerOnLeft = isAPlayer ? d48 !== 0 : d48 === 0;
     }
-    if (this.prevDuelEnemyHp >= 0 && enemyHp < this.prevDuelEnemyHp) {
-      this.lastDmgEnemy = this.prevDuelEnemyHp - enemyHp;
-    }
+    const leftVal = d48 === 0 ? 200 - gauge : gauge;
+    const rightVal = d48 === 0 ? gauge : 200 - gauge;
+    const playerHp = Math.max(0, Math.min(200, playerOnLeft ? leftVal : rightVal));
+    const enemyHp = Math.max(0, Math.min(200, playerOnLeft ? rightVal : leftVal));
+
+    if (this.prevDuelPlayerHp >= 0 && playerHp < this.prevDuelPlayerHp) this.lastDmgPlayer = this.prevDuelPlayerHp - playerHp;
+    else if (playerHp >= this.prevDuelPlayerHp) this.lastDmgPlayer = 0;
+    if (this.prevDuelEnemyHp >= 0 && enemyHp < this.prevDuelEnemyHp) this.lastDmgEnemy = this.prevDuelEnemyHp - enemyHp;
+    else if (enemyHp >= this.prevDuelEnemyHp) this.lastDmgEnemy = 0;
     this.prevDuelPlayerHp = playerHp;
     this.prevDuelEnemyHp = enemyHp;
 
-    // Equipment IDs from 0FEA:25F0: 2 x 7B records at DG[0xA01E..0xA02B]
+    // Equipment (0FEA:25F0 verified): slot 0 = ptrA, slot 1 = ptrB at DG[0xA01E + slot*7]; [0]=weapon ID, [1]=armor ID
     const eqBuf = this.obs.readDgroup(0xa01e, 14);
-    const pSlot = playerFirst ? 1 : 0;
+    const pSlot = isAPlayer ? 0 : 1;
     const eSlot = 1 - pSlot;
     const playerWeapon = eqBuf.length >= 14 ? this.readItemName(eqBuf[pSlot * 7]) : '';
     const playerArmor = eqBuf.length >= 14 ? this.readItemName(eqBuf[pSlot * 7 + 1]) : '';
@@ -1463,26 +1696,13 @@ export class GameModel {
     const enemyHit = (isAPlayer ? hitB : hitA) < 0;
 
     return {
-      playerName,
-      enemyName,
-      playerCharId,
-      enemyCharId,
-      playerWeapon,
-      playerArmor,
-      enemyWeapon,
-      enemyArmor,
-      playerHp,
-      enemyHp,
-      lastDmgPlayer: this.lastDmgPlayer,
-      lastDmgEnemy: this.lastDmgEnemy,
-      isPlayerAttacking,
-      playerMove,
-      enemyMove,
-      playerLunge,
-      enemyLunge,
-      playerHit,
-      enemyHit,
-      finished: playerHp === 0 || enemyHp === 0 || dialogueCopy.lines.some((l) => l.includes('擊敗') || l.includes('平手')),
+      playerName, enemyName, playerCharId, enemyCharId,
+      playerWeapon, playerArmor, enemyWeapon, enemyArmor,
+      playerHp, enemyHp,
+      lastDmgPlayer: this.lastDmgPlayer, lastDmgEnemy: this.lastDmgEnemy,
+      isPlayerAttacking, playerMove, enemyMove,
+      playerLunge, enemyLunge, playerHit, enemyHit,
+      finished: gauge === 0 || gauge >= 200 || dialogueCopy.lines.some((l) => l.includes('擊敗') || l.includes('平手')),
       logLines: dialogueCopy.lines,
     };
   }
@@ -1509,51 +1729,81 @@ export class GameModel {
 
   private resolveBackdropKey(hud: HudSnapshot, lines: string[]): string {
     if (this.scene === 'title') return 'title';
-    if (this.scene === 'port' || ((this.scene === 'command_menu' || this.scene === 'system_menu') && hud.portIndex < 130)) {
+    if (this.scene === 'port' || ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130)) {
       return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion);
     }
     if (COVERED_FACILITIES.has(this.scene)) {
       if (!this.backdropProbe || this.backdropProbe(this.scene)) return this.scene;
       return 'harbor';
     }
-    if (this.scene === 'story') {
-      return this.resolveStoryBackdrop(hud, lines);
-    }
+    if (this.scene === 'story') return this.resolveStoryBackdrop(hud, lines);
     if (this.scene === 'duel') return 'duel_deck';
     if (this.scene === 'encounter') return 'event_ocean';
     if (this.scene === 'game_over') {
       const joined = lines.join(' ');
       return /失敗|溺死|遇難|破產|沉沒/.test(joined) ? 'story_shipwreck' : 'story_ending_voyage';
     }
-    if (this.scene === 'sea') {
-      return hud.portIndex < 130 ? this.resolveStoryBackdrop(hud, lines) : 'event_ocean';
-    }
+    if (this.scene === 'sea') return hud.portIndex < 130 ? this.resolveStoryBackdrop(hud, lines) : 'event_ocean';
     if (this.scene === 'battle') return 'event_ocean';
     return 'harbor';
   }
 
   snapshot(): ModelSnapshot {
+    const now = performance.now();
     const hud = this.readHud();
     const town = this.readTown(hud.portIndex, hud.timeSlot);
     const economy = this.readEconomy(hud.portIndex);
     const fleet = this.readFleet(hud.heroIndex);
     const party = this.readParty(hud.heroIndex);
-    const waitState = this.detectWaitState();
-    const stack = this.obs?.armed ? this.obs.stack() : [];
-    const st = this.obs?.armed ? this.obs.readState() : {};
-    const menuCursor = st.menu_index ?? this.menu.cursor;
-    const now = performance.now();
 
-    if (this.scene === 'title' && this.menu.open && this.menu.count === 4) {
-      this.reachedTitleOnce = true;
+    const stack = this.stackParsed();
+    const waitState = this.detectWaitState(stack);
+    const st = this.obs?.armed ? this.obs.readState() : {};
+    // Read menu variables directly from DGROUP (no polling-frame lag)
+    const mcBuf = this.obs?.armed ? this.obs.readDgroup(0xa158, 2) : new Uint8Array(0);
+    const miBuf = this.obs?.armed ? this.obs.readDgroup(0xa160, 2) : new Uint8Array(0);
+    const mdBuf = this.obs?.armed ? this.obs.readDgroup(0xa14c, 2) : new Uint8Array(0);
+    const liveMenuCount = mcBuf.length === 2 ? u16(mcBuf, 0) : (st.menu_count ?? this.menu.count);
+    const menuCursor = miBuf.length === 2 ? u16(miBuf, 0) : (st.menu_index ?? this.menu.cursor);
+    const menuDisabled = mdBuf.length === 2 ? u16(mdBuf, 0) : (st.menu_disabled ?? this.menu.disabledMask);
+
+    // menu loop / handler liveness on stack: 0FEA:0x3EE0..0x44C4 (40 deep to survive redraw frames)
+    const menuHandlerOnStack = GameModel.inStack(stack, 0x0fea, 0x3ee0, 0x44c4, 40);
+    if (this.menu.open && !menuHandlerOnStack) {
+      this.menuGoneFrames += 1;
+      // Self-heal if menu_result was lost from ring or menu aborted without normal exit
+      if (now - this.lastMenuOpenAt > 400 && this.menuGoneFrames >= 3) {
+        this.menu.open = false;
+        this.menu.verified = false;
+        this.menu.kind = 'none';
+      }
+    } else {
+      this.menuGoneFrames = 0;
+    }
+    if (menuHandlerOnStack && this.menu.open && liveMenuCount !== this.menu.count && this.menu.kind !== 'yesno') {
+      this.menu.count = liveMenuCount;
     }
 
-    // Save / Load 10-slot Ledger detection from stack
+    // Stack signatures for un-representable screens
+    const isTwoYesNoItems = liveMenuCount === 2 && this.menu.items.length >= 2
+      && compactMenuLabel(this.menu.items[0]) === '是' && compactMenuLabel(this.menu.items[1]) === '否';
+    const yesNoPrompt = this.menu.open && liveMenuCount === 2 && (
+      (this.menu.kind === 'yesno' && GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40))
+      || isTwoYesNoItems
+    )
+      || (GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40) && menuHandlerOnStack && liveMenuCount === 2);
+    const numericPad = GameModel.inStack(stack, 0x0000, 0x5597, 0x5950, 10) || GameModel.inStack(stack, 0x0000, 0x5443, 0x55e0, 6);
+    const nameGridOnStack = GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 16)
+      || GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18)
+      || liveMenuCount === 0x75;
+    const captureNaming = GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18);
+    const listMenuActive = waitState.listWaiting || GameModel.inStack(stack, 0x0fea, 0x5a24, 0x5d20, 10);
+    const charSelectActive = GameModel.inStack(stack, 0x0fea, 0x46c7, 0x46d0, 16);
+
+    // Save / Load detection from stack (save_game 0x6E50.., load_game 0x6C9F.., slot_list 0x6B63..)
     let saveLoadMode: 'load' | 'save' | null = null;
-    for (let i = 0; i < Math.min(stack.length, 16); i++) {
-      const [sStr, oStr] = stack[i].split(':');
-      const seg = parseInt(sStr, 16);
-      const off = parseInt(oStr, 16);
+    for (let i = 0; i < Math.min(stack.length, 18); i++) {
+      const [seg, off] = stack[i];
       if (seg === 0x0fea) {
         if (off >= 0x6c9f && off < 0x6e50) { saveLoadMode = 'load'; break; }
         if (off >= 0x6e50 && off < 0x7042) { saveLoadMode = 'save'; break; }
@@ -1563,15 +1813,26 @@ export class GameModel {
       void this.refreshSaveSlots();
     }
     this.lastSaveLoadMode = saveLoadMode;
+
     let saveLoad: SaveLoadSnapshot | null = null;
     if (saveLoadMode) {
-      const liveMenuCount = st.menu_count ?? this.menu.count;
-      const stage: SaveLoadSnapshot['stage'] = waitState.boxWaiting
-        ? 'empty_notice'
-        : (this.menu.open && liveMenuCount === 2) || (liveMenuCount === 2 && waitState.atMenu)
-          ? 'confirm'
+      const isYesNoHere = GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40) && liveMenuCount === 2;
+      let stage: SaveLoadSnapshot['stage'] = isYesNoHere
+        ? 'confirm'
+        : (waitState.boxWaiting && !isYesNoHere)
+          ? 'empty_notice'
           : 'list';
-      // Refresh port names from DGROUP once armed in case cache was parsed early
+      // Hysteresis: once in confirm, hold for >=450ms unless clearly left menu_handler entirely
+      if (stage === 'confirm') this.saveLoadConfirmSince = now;
+      else if (this.saveLoadConfirmSince > 0 && now - this.saveLoadConfirmSince < 450 && liveMenuCount <= 2) {
+        stage = 'confirm';
+      }
+      if (stage !== 'confirm' && stage !== 'empty_notice' && this.lastSaveLoadMode !== saveLoadMode) {
+        this.saveLoadConfirmSince = 0;
+      }
+      if (stage === 'list' && liveMenuCount === 10) {
+        this.lastSaveListCursor = Math.max(0, Math.min(9, menuCursor));
+      }
       const slots = this.saveSlotsCache.map((sl) => {
         if (sl.empty || (sl.portName && !sl.portName.startsWith('港#'))) return sl;
         if (sl.portIndex === 0xff) return { ...sl, portName: '海上' };
@@ -1582,41 +1843,46 @@ export class GameModel {
         }
         return sl;
       });
-      const slReady = stage !== 'list' || liveMenuCount === 10;
-      saveLoad = { mode: saveLoadMode, stage, ready: slReady, cursor: slReady ? menuCursor : 0, slots };
+      const slReady = stage !== 'list' || (liveMenuCount === 10 && (menuHandlerOnStack || this.menu.open || waitState.atMenu));
+      saveLoad = { mode: saveLoadMode, stage, ready: slReady, cursor: this.lastSaveListCursor, slots };
     }
 
-    // New Game (profile_card / name_entry) detection from stack
+    // New Game detection from stack
     let inNewGame = this.scene === 'new_game';
     let inNameGrid = false;
     for (let i = 0; i < Math.min(stack.length, 16); i++) {
-      const [sStr, oStr] = stack[i].split(':');
-      const seg = parseInt(sStr, 16);
-      const off = parseInt(oStr, 16);
-      if (seg === 0x2e09 && off >= 0x26a5 && off < 0x2aa0) { inNameGrid = true; inNewGame = true; }
+      const [seg, off] = stack[i];
+      if (seg === 0x2e09 && off >= 0x26a5 && off < 0x2aa0 && !captureNaming) { inNameGrid = true; inNewGame = true; }
       if (seg === 0x0fea && off >= 0x663a && off < 0x697a) { inNewGame = true; }
+    }
+    // Do not confuse captured-ship naming inside encounter with new-game name entry
+    if (captureNaming || this.scene === 'encounter') inNewGame = false;
+
+    if (inNewGame && !this.inNewGamePrev) {
+      this.seenNameGridInNewGame = false;
+      this.useDosNameGrid = false;
     }
     let newGame: NewGameSnapshot | null = null;
     if (inNewGame && !saveLoad) {
-      const liveMenuCount = st.menu_count ?? this.menu.count;
       if (inNameGrid) this.seenNameGridInNewGame = true;
-      if (liveMenuCount === 6 && !inNameGrid) {
-        this.seenNameGridInNewGame = false;
+      if (liveMenuCount === 6) this.pickedHero = Math.max(0, Math.min(5, menuCursor));
+      if (inNameGrid) {
+        // keep useDosNameGrid as chosen by user
+      } else {
         this.useDosNameGrid = false;
       }
-      if (!inNameGrid) this.useDosNameGrid = false;
       const stage: NewGameSnapshot['stage'] = inNameGrid
         ? 'name_entry'
-        : (liveMenuCount === 6)
+        : liveMenuCount === 6
           ? 'pick_hero'
-          : (liveMenuCount === 2)
+          : liveMenuCount === 2
             ? (this.seenNameGridInNewGame ? 'confirm_final' : 'confirm_hero')
             : (this.seenNameGridInNewGame ? 'confirm_final' : 'pick_hero');
       const heroes: HeroProfileCard[] = [];
       for (let i = 0; i < 6; i++) {
         const cr = this.obs?.armed ? this.obs.readDgroup(0x12b6 + i * 50, 50) : new Uint8Array(0);
-        const first = cr.length >= 13 ? this.obs!.decodeKoeiTw(cr.subarray(0, 13)) : `主角${i + 1}`;
-        const last = cr.length >= 26 ? this.obs!.decodeKoeiTw(cr.subarray(13, 26)) : '';
+        const first = cr.length >= 13 ? this.obs!.decodeKoeiTw(cr.subarray(0, 13)).trim() : `主角${i + 1}`;
+        const last = cr.length >= 26 ? this.obs!.decodeKoeiTw(cr.subarray(13, 26)).trim() : '';
         const age = cr.length > 0x2a ? cr[0x2a] : 18;
         const natIdx = cr.length > 0x31 ? (cr[0x31] & 0x0f) : i;
         const stats7 = cr.length >= 0x23
@@ -1631,52 +1897,103 @@ export class GameModel {
           bio: HERO_BIOS[i] ?? '',
         });
       }
-      const selectedHero = this.obs?.armed ? (this.obs.readDgroup(0x12b5, 1)[0] ?? menuCursor) : 0;
       const ngReady = stage === 'pick_hero'
-        ? liveMenuCount === 6
+        ? (liveMenuCount === 6 && this.menu.open && menuHandlerOnStack)
         : stage === 'name_entry'
           ? true
-          : liveMenuCount === 2;
+          : (liveMenuCount === 2 && menuHandlerOnStack);
       newGame = {
         stage,
         ready: ngReady,
-        cursor: ngReady ? menuCursor : 0,
-        selectedHero: Math.max(0, Math.min(5, selectedHero)),
+        cursor: stage === 'pick_hero' && ngReady ? menuCursor : this.pickedHero,
+        selectedHero: this.pickedHero,
         heroes,
         allowDosNameGrid: this.useDosNameGrid,
       };
-      this.lastNewGameActive = true;
-    } else if (this.lastNewGameActive) {
-      this.seenNameGridInNewGame = false;
-      this.useDosNameGrid = false;
-      this.lastNewGameActive = false;
+      this.inNewGamePrev = true;
+    } else {
+      if (this.inNewGamePrev) {
+        this.seenNameGridInNewGame = false;
+        this.useDosNameGrid = false;
+      }
+      this.inNewGamePrev = false;
     }
 
-    // Merge glyph-only dialogue lines when print_str has not provided them
-    if (this.glyphDirty && this.dialogue.rawLines.length === 0) {
-      this.dialogue.lines = this.rebuildGlyphLines();
-      this.glyphDirty = false;
-    } else if (this.glyphBuffer.size > 0 && this.dialogue.rawLines.length === 0) {
-      this.dialogue.lines = this.rebuildGlyphLines();
+    if (waitState.boxWaiting && !this.wasBoxWaiting && now - this.lastBoxEndAt > 250) {
+      // New text box starting to type: keep only glyphs from the last 120ms (new box border/first chars)
+      this.boxClearAt = now - 120;
     }
+    if (!waitState.boxWaiting) this.lastBoxEndAt = now;
+    this.wasBoxWaiting = waitState.boxWaiting;
 
+    let bestLines = [...this.dialogue.lines];
+    const boxLines = this.buildBoxLinesFromGlyphs(now);
+    const inStory = this.scene === 'story' || this.frames.includes('story');
+    if (yesNoPrompt) {
+      const bl = boxLines.filter((l) => !this.isHudStatusLine(l));
+      const rl = this.dialogue.rawLines.filter((l) => !this.isHudStatusLine(l));
+      bestLines = (bl.length > 0 ? bl : rl).slice(-2);
+    } else if (inStory) {
+      if (this.storyLines.length > 0) bestLines = [...this.storyLines];
+      else if (boxLines.length > 0) bestLines = boxLines;
+    } else if (waitState.boxWaiting) {
+      if (boxLines.length > 0) bestLines = boxLines;
+      else if (this.dialogue.rawLines.length > 0) bestLines = [...this.dialogue.rawLines].slice(-5);
+    } else if (bestLines.length === 0 && boxLines.length > 0 && now - this.lastBoxEndAt < 3000) {
+      bestLines = boxLines;
+    } else if (this.dialogue.rawLines.length === 0 && this.glyphBuffer.size > 0) {
+      const gl = this.rebuildGlyphLines();
+      if (gl.length > 0) bestLines = gl;
+    }
+    const dlgOpen = this.scene === 'story' ? true : waitState.boxWaiting;
+    this.dialogue.lines = bestLines;
+    this.dialogue.open = dlgOpen;
     const dialogueCopy: DialogueState = {
       ...this.dialogue,
-      waiting: this.dialogue.waiting || waitState.boxWaiting,
-      lines: [...this.dialogue.lines],
+      open: dlgOpen,
+      waiting: this.scene === 'story' ? true : waitState.boxWaiting,
+      lines: [...bestLines],
       rawLines: [...this.dialogue.rawLines],
     };
 
     const isSeaScene = hud.portIndex === 0xff
-      && (this.scene === 'sea' || this.scene === 'command_menu' || this.scene === 'fleet_menu');
+      && (this.scene === 'sea' || this.scene === 'command_menu' || this.scene === 'system_menu'
+        || this.scene === 'fleet_menu' || this.scene === 'info_menu');
     const sea = isSeaScene ? this.readSea(hud.heroIndex, fleet) : null;
     const isBattleScene = this.scene === 'battle' && !this.frames.includes('duel');
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
     const isDuelScene = this.scene === 'duel';
-    const duel = isDuelScene ? this.readDuel(hud.heroIndex, dialogueCopy) : null;
+    const duel = isDuelScene ? this.readDuel(hud.heroIndex, dialogueCopy, now) : null;
     const townBackdropKey = resolveTownBackdropKey(hud.portIndex, hud.cultureRegion);
 
-    // Coverage predicate & zero-flash fallback classification
+    const menuView: ActiveMenu = {
+      ...this.menu,
+      count: this.menu.kind === 'yesno' ? 2 : liveMenuCount,
+      cursor: menuCursor,
+      disabledMask: menuDisabled,
+      items: (() => {
+        const cnt = this.menu.kind === 'yesno' ? 2 : liveMenuCount;
+        if (this.menu.items.length >= cnt && cnt > 0) return this.menu.items.slice(0, cnt);
+        return this.menu.items;
+      })(),
+    };
+    // If live count changed away from menu.items length (e.g. name grid 0x75), menu.verified must be false
+    if (menuView.kind !== 'yesno' && menuView.verified && menuView.items.length !== menuView.count) {
+      menuView.verified = false;
+    }
+
+    const topMenuStack = this.isFacilityTopMenuStack();
+    // Track facility subscreens (entered when leaving top menu inside a facility scene)
+    if (COVERED_FACILITIES.has(this.scene)) {
+      if (topMenuStack && this.menu.open && this.menu.verified) this.facilitySubscreen = false;
+      else if (!topMenuStack && (this.menu.open || waitState.listWaiting || listMenuActive || this.inSubWindow || this.facilitySubscreen)) {
+        this.facilitySubscreen = true;
+      }
+    }
+
+    const menuVerifiedOk = menuView.open && menuView.verified && menuView.count >= 1 && menuView.count <= 20;
+    const complexBlocker = numericPad || nameGridOnStack || listMenuActive || charSelectActive;
+
     let covered = false;
     let fallbackKind: FallbackKind = 'transition';
     let fallbackReason = 'scene_transition';
@@ -1685,130 +2002,220 @@ export class GameModel {
       fallbackReason = 'observer_booting';
       fallbackKind = 'transition';
     } else if (saveLoad) {
-      covered = true;
-      fallbackKind = 'none';
-      fallbackReason = '';
+      // Custom 10-slot ledger + confirm modal; only fall back if an unknown sub-window is active
+      if (!numericPad && !listMenuActive) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else {
+        fallbackKind = 'interactive_dos';
+        fallbackReason = 'saveload_subscreen';
+      }
     } else if (newGame) {
-      if (newGame.stage === 'name_entry' && newGame.allowDosNameGrid) {
+      if (nameGridOnStack) {
+        if (newGame.allowDosNameGrid) {
+          covered = false;
+          fallbackKind = 'interactive_dos';
+          fallbackReason = 'name_entry_dos';
+        } else {
+          covered = true;
+          fallbackKind = 'none';
+          fallbackReason = '';
+        }
+      } else if (numericPad || listMenuActive) {
         covered = false;
         fallbackKind = 'interactive_dos';
-        fallbackReason = 'name_entry_dos';
+        fallbackReason = 'newgame_subscreen';
       } else {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
       }
+    } else if (complexBlocker) {
+      // Universal hard rule: name grid (outside NG), numeric pad, list_menu, character_select -> show DOS
+      covered = false;
+      fallbackKind = 'interactive_dos';
+      fallbackReason = numericPad ? 'numeric_pad' : nameGridOnStack ? 'name_grid' : listMenuActive ? 'list_menu' : 'character_select';
     } else if (this.scene === 'title') {
-      const hasMainMenu = this.menu.open && this.menu.count === 4 && this.menu.items.length >= 4
-        && compactMenuLabel(this.menu.items[0]).includes('繼續');
+      const hasMainMenu = menuVerifiedOk && menuView.count === 4
+        && menuView.items.length >= 4 && compactMenuLabel(menuView.items[0]).includes('繼續');
       if (hasMainMenu) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (this.reachedTitleOnce && !this.frames.includes('slot_select') && waitState.atMenu && (now - this.lastMenuResultAt > 350)) {
-        // Environment settings (demo_or_option) inside title menu
+      } else if (yesNoPrompt) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (this.reachedTitleOnce && !this.frames.includes('slot_select') && waitState.atMenu) {
         fallbackReason = 'title_subscreen';
         fallbackKind = 'interactive_dos';
       } else {
         fallbackReason = 'title_transition';
         fallbackKind = 'transition';
       }
+      if (hasMainMenu) this.reachedTitleOnce = true;
     } else if (this.scene === 'port' && hud.portIndex < 130) {
-      if (!this.menu.open && !waitState.listWaiting && !this.inSubWindow) {
+      if (topMenuStack && menuVerifiedOk) {
+        // command menus from hub are command_menu scene; port scene with a menu is usually a prompt
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (waitState.listWaiting || (this.inSubWindow && (waitState.atMenu || waitState.boxWaiting))) {
+      } else if (yesNoPrompt) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (!this.menu.open && !waitState.atMenu && !this.inSubWindow && !this.facilitySubscreen) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (menuVerifiedOk && !topMenuStack && waitState.boxWaiting) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else {
         fallbackReason = 'port_subscreen';
         fallbackKind = 'interactive_dos';
-      } else {
-        fallbackReason = 'port_transition';
-        fallbackKind = 'transition';
       }
-    } else if ((this.scene === 'command_menu' || this.scene === 'system_menu') && hud.portIndex < 130) {
-      if (this.menu.open && !waitState.listWaiting && !this.inSubWindow) {
+    } else if ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130) {
+      if (menuVerifiedOk) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (this.scene === 'system_menu' && !this.menu.open && waitState.atMenu && (now - this.lastMenuResultAt > 350)) {
-        fallbackReason = 'system_options';
-        fallbackKind = 'interactive_dos';
-      } else {
+      } else if (yesNoPrompt) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (!this.menu.open && !waitState.atMenu && !this.inSubWindow) {
+        // Brief moment between choosing an item and sub-screen opening: give DOS fallback after hysteresis
         fallbackReason = 'port_menu_transition';
         fallbackKind = 'transition';
+      } else {
+        fallbackReason = this.scene === 'system_menu' ? 'system_options' : 'menu_subscreen';
+        fallbackKind = 'interactive_dos';
       }
     } else if (isSeaScene && sea) {
-      if (!waitState.listWaiting && !this.inSubWindow) {
+      if (numericPad || nameGridOnStack) {
+        fallbackReason = 'sea_hard_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else if (this.scene === 'sea' && !this.menu.open && !this.inSubWindow && !this.facilitySubscreen) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
+      } else if (menuVerifiedOk || yesNoPrompt) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (!this.menu.open && !this.inSubWindow && !waitState.listWaiting) {
+        fallbackReason = 'sea_transition';
+        fallbackKind = 'transition';
       } else {
         fallbackReason = 'sea_subscreen';
         fallbackKind = 'interactive_dos';
       }
     } else if (isDuelScene && duel) {
-      covered = true;
-      fallbackKind = 'none';
-      fallbackReason = '';
-    } else if (isBattleScene && battle && battle.fleets.length > 0) {
-      if (!waitState.listWaiting && !this.inSubWindow) {
+      if (menuView.open && !menuView.verified && menuView.count <= 20 && menuView.count > 0 && !yesNoPrompt) {
+        fallbackReason = 'duel_menu_unverified';
+        fallbackKind = 'interactive_dos';
+      } else if (numericPad) {
+        fallbackReason = 'duel_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
+      }
+    } else if (isBattleScene && battle && battle.fleets.length > 0) {
+      if (battle.selectingGrid || (this.scene === 'battle' && !this.menu.open && menuView.count > 20 && menuHandlerOnStack)) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (menuVerifiedOk || yesNoPrompt || waitState.boxWaiting) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (!this.menu.open && !this.inSubWindow) {
+        fallbackReason = 'battle_active';
+        fallbackKind = 'transition';
       } else {
         fallbackReason = 'battle_subscreen';
         fallbackKind = 'interactive_dos';
       }
-    } else if (this.scene === 'encounter') {
-      if (!waitState.listWaiting && !this.inSubWindow && (this.menu.open || dialogueCopy.open)) {
-        covered = true;
-        fallbackKind = 'none';
-        fallbackReason = '';
-      } else if (waitState.listWaiting || (this.inSubWindow && waitState.atMenu)) {
+    } else if (this.scene === 'encounter' || this.scene === 'game_over') {
+      // Once inside an interactive spoils/game-over sequence that isn't a plain text box, stay on DOS
+      // until a pure boxWaiting text page or scene exit. Plain text boxes render nicely in oil dialogue UI.
+      const plainTextPage = waitState.boxWaiting && !menuHandlerOnStack && !this.menu.open;
+      if (this.encounterDosFlow && this.scene === 'encounter') {
         fallbackReason = 'encounter_subscreen';
         fallbackKind = 'interactive_dos';
-      } else {
+      } else if (plainTextPage) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (menuVerifiedOk && this.scene === 'game_over') {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else if (!this.menu.open && !waitState.atMenu && !this.inSubWindow && !this.dialogue.open) {
         fallbackReason = 'encounter_transition';
         fallbackKind = 'transition';
-      }
-    } else if (this.scene === 'game_over') {
-      if (!waitState.listWaiting && !this.inSubWindow && (this.menu.open || dialogueCopy.open)) {
-        covered = true;
-        fallbackKind = 'none';
-        fallbackReason = '';
       } else {
-        fallbackReason = 'game_over_transition';
-        fallbackKind = 'transition';
+        this.encounterDosFlow = true;
+        fallbackReason = 'encounter_subscreen';
+        fallbackKind = 'interactive_dos';
       }
     } else if (this.scene === 'story') {
-      if (!waitState.listWaiting && !this.inSubWindow) {
+      if (menuVerifiedOk || yesNoPrompt || !this.menu.open) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
       } else {
-        fallbackReason = 'story_subscreen';
+        fallbackReason = 'story_menu_unverified';
         fallbackKind = 'interactive_dos';
       }
     } else if (COVERED_FACILITIES.has(this.scene)) {
       if (this.backdropProbe && !this.backdropProbe(this.scene)) {
         fallbackReason = 'missing_backdrop';
-        fallbackKind = 'transition';
-      } else if (!waitState.listWaiting && !this.inSubWindow) {
-        // Keep the Renaissance oil facility backdrop steady during top-level menu, dialogue, and exit transitions!
+        fallbackKind = 'interactive_dos';
+      } else if (this.facilitySubscreen || (!topMenuStack && (this.menu.open || this.inSubWindow))) {
+        // Inside a facility sub-screen (buy/sell/shipyard/inn sleep prompt etc.): keep DOS until back at top menu
+        if (yesNoPrompt && !topMenuStack) {
+          // During a facility sub-screen, keep context on DOS unless it's a lone prompt with no other window
+          covered = false;
+          fallbackKind = 'interactive_dos';
+          fallbackReason = 'facility_subscreen';
+        } else if (!this.menu.open && !waitState.atMenu && !waitState.boxWaiting && !this.inSubWindow && !topMenuStack) {
+          // Command handler running animation/message before returning to top menu; brief transition
+          fallbackReason = 'facility_transition';
+          fallbackKind = 'transition';
+        } else {
+          covered = false;
+          fallbackKind = 'interactive_dos';
+          fallbackReason = 'facility_subscreen';
+        }
+      } else if (menuVerifiedOk || yesNoPrompt) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (waitState.listWaiting || (this.inSubWindow && (waitState.atMenu || waitState.boxWaiting))) {
-        fallbackReason = waitState.listWaiting ? 'facility_list_subscreen' : 'facility_subscreen';
-        fallbackKind = 'interactive_dos';
+      } else if (!this.menu.open && !waitState.atMenu && !this.inSubWindow) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
       } else {
         fallbackReason = 'facility_transition';
-        fallbackKind = 'transition';
+        fallbackKind = 'interactive_dos';
       }
-    } else if (this.scene === 'info_menu' || this.scene === 'fleet_menu') {
-      fallbackReason = 'fleet_subscreen';
-      fallbackKind = 'interactive_dos';
+    } else if (this.scene === 'info' || this.scene === 'info_menu' || this.scene === 'fleet_menu') {
+      if (menuVerifiedOk && this.scene !== 'info') {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      } else {
+        fallbackReason = 'info_subscreen';
+        fallbackKind = 'interactive_dos';
+      }
     } else {
+      // Unknown or transitional scene: let the transition safety valve reveal DOS if it persists
       fallbackReason = 'scene_transition';
       fallbackKind = 'transition';
     }
@@ -1829,10 +2236,9 @@ export class GameModel {
       party,
       saveLoad,
       newGame,
-      menu: {
-        ...this.menu,
-        items: this.menu.count > 0 ? this.menu.items.slice(0, this.menu.count) : [...this.menu.items],
-      },
+      menu: menuView,
+      menuHandlerOnStack,
+      yesNoPrompt,
       dialogue: dialogueCopy,
       portraits: {
         left: this.portraits.left ? { ...this.portraits.left } : null,

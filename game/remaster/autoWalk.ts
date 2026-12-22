@@ -1,24 +1,27 @@
 /**
- * Zero-risk BFS Auto-Walk controller for any 96x96 port map (portmaps.bin).
+ * Faithful BFS Auto-Walk controller for the 96x96 port towns.
  *
- * Safety guarantees:
- *  - NEVER modifies guest RAM (no teleporting!). Sends ONLY real 80ms keyboard
- *    Arrow taps through InputGate so collision, NPC blocks, business hours,
- *    street story events, and clock ticks run 100% inside 1994 MAIN.EXE.
- *  - Immediately cancels when the user presses ANY physical key, presses ESC,
- *    leaves `port` scene (entered door / story triggered), or clicks cancel.
- *  - Uses TTL-based temporary edge blacklisting + single retry before marking
- *    an edge temporarily blocked so a single flushed key never permanently
- *    poisons narrow 1-tile alleys.
+ * Safety / fidelity guarantees:
+ *  - NEVER writes a single byte of guest memory (no teleporting, no position poking).
+ *    Every movement is a real ~80ms arrow-key tap sent to MAIN.EXE through InputGate,
+ *    so collision, lateral slide, NPC blocking, clock ticks, door business hours,
+ *    and door story events all run 100% inside the original 1994 code.
+ *  - Walkability rule matches MAIN.EXE 0000:6076 verbatim: standing on tile (x, y)
+ *    checks map[(y+1)*96 + x] and map[(y+1)*96 + x + 1] against the three threshold
+ *    bytes DG[0xBD79..0xBD7B] (read live; thresholds [21,22,27] when not yet populated).
+ *  - Routes NEVER step onto non-target door tiles (which would enter the wrong facility).
+ *  - Immediately cancels on any physical key, ESC, scene change (door / story entered),
+ *    unexpected dialogue/menu opening on the street, cancel button, or timeout.
  */
 import { Key } from '../kernel/boot';
 import type { Observer } from '../kernel/observe';
 import type { InputGate } from './inputGate';
-import type { ModelSnapshot, TownDoor } from './model';
+import { COVERED_FACILITIES, type ModelSnapshot, type TownDoor } from './model';
 
 const MAP_SIZE = 96;
 const PORT_BYTES = MAP_SIZE * MAP_SIZE;
-const EDGE_BLOCK_TTL = 22;
+const EDGE_BLOCK_TTL = 18;
+const ROUTE_TIMEOUT_MS = 120_000;
 
 export interface ActiveRoute {
   label: string;
@@ -59,7 +62,8 @@ export class AutoWalkController {
   async preload(): Promise<void> {
     try {
       const buf = await fetch('../data/portmaps.bin').then((r) => (r.ok ? r.arrayBuffer() : null));
-      if (buf) this.portMaps = new Uint8Array(buf);
+      if (buf && buf.byteLength >= 101 * PORT_BYTES) this.portMaps = new Uint8Array(buf);
+      else if (buf && buf.byteLength >= PORT_BYTES) this.portMaps = new Uint8Array(buf);
     } catch {
       this.portMaps = null;
     }
@@ -74,21 +78,43 @@ export class AutoWalkController {
     this.activeRoute = null;
   }
 
-  private getPortSlice(portIndex: number): Uint8Array | null {
+  /** Prefer the live 96x96 collision map in guest RAM (identical to portmaps.bin when loaded). */
+  private getPortMap(portIndex: number): Uint8Array | null {
+    const obs = this.obs;
+    if (obs && obs.armed && obs.exeBase > 0) {
+      try {
+        const ptr = obs.readDgroup(0x3f4, 4);
+        if (ptr.length === 4) {
+          const mOff = ptr[0] | (ptr[1] << 8);
+          const mSeg = ptr[2] | (ptr[3] << 8);
+          if (mSeg >= 0x50 && mSeg < 0xa000) {
+            // physical = mSeg*16 + mOff = dsPhys + relOff  (pure read via readDgroup's conventional-RAM path)
+            const relOff = (mSeg - (obs.exeBase + 0x3815)) * 16 + mOff;
+            if (relOff >= -(0x10000 * 40) && relOff < 0x90000) {
+              const live = obs.readDgroup(relOff, PORT_BYTES);
+              if (live.length === PORT_BYTES && live.some((b) => b !== 0)) return live;
+            }
+          }
+        }
+      } catch {
+        // fall through to cached portmaps.bin
+      }
+    }
     if (!this.portMaps || portIndex < 0) return null;
     const off = portIndex * PORT_BYTES;
     if (off + PORT_BYTES > this.portMaps.byteLength) return null;
     return this.portMaps.subarray(off, off + PORT_BYTES);
   }
 
-  /** Verbatim walkability check matching MAIN.EXE 0000:6116 (town_tile_occupied). */
+  /** Verbatim MAIN.EXE 0000:6076 terrain predicate for standing on (tx, ty). */
   private isTileWalkable(map: Uint8Array, tx: number, ty: number, thresh: [number, number, number]): boolean {
-    if (tx < 0 || ty < 0 || tx >= MAP_SIZE || ty >= MAP_SIZE) return false;
+    if (tx < 0 || ty < 0 || tx >= MAP_SIZE - 1 || ty >= MAP_SIZE - 1) return false;
     const [t79, t7A, t7B] = thresh;
-    const tid = map[ty * MAP_SIZE + tx];
-    const tidR = tx + 1 < MAP_SIZE ? map[ty * MAP_SIZE + tx + 1] : 255;
-    if (t7A === 0 && t7B === 0) return true; // thresholds not yet loaded
-    return tid < t7A && (tidR < t79 || tidR >= t7A) && tidR < t7B;
+    if (t7A === 0 && t7B === 0) return true;
+    const rowBelow = (ty + 1) * MAP_SIZE;
+    const a = map[rowBelow + tx];
+    const b = map[rowBelow + tx + 1];
+    return a < t7A && (b < t79 || b >= t7A) && b < t7B;
   }
 
   computePath(
@@ -100,15 +126,14 @@ export class AutoWalkController {
     thresh: [number, number, number],
     tempBlocked: Map<string, number>,
     stepIndex: number,
-    npcTiles: Set<string>,
+    avoidTiles: Set<string>,
   ): Array<[number, number]> | null {
-    const map = this.getPortSlice(portIndex);
+    const map = this.getPortMap(portIndex);
     if (!map) return null;
+    if (startX === goalX && startY === goalY) return [];
 
     const startKey = startY * MAP_SIZE + startX;
     const goalKey = goalY * MAP_SIZE + goalX;
-    if (startKey === goalKey) return [[goalX, goalY]];
-
     const prev = new Int32Array(MAP_SIZE * MAP_SIZE);
     prev.fill(-1);
     prev[startKey] = startKey;
@@ -124,7 +149,7 @@ export class AutoWalkController {
       for (const [dx, dy] of DIRS) {
         const nx = cx + dx;
         const ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= MAP_SIZE || ny >= MAP_SIZE) continue;
+        if (nx < 0 || ny < 0 || nx >= MAP_SIZE - 1 || ny >= MAP_SIZE - 1) continue;
         const nk = ny * MAP_SIZE + nx;
         if (prev[nk] !== -1) continue;
         const edgeKey = `${cx},${cy}>${nx},${ny}`;
@@ -132,8 +157,8 @@ export class AutoWalkController {
         if (blockedAt !== undefined && stepIndex - blockedAt < EDGE_BLOCK_TTL) continue;
         const isGoal = nk === goalKey;
         if (!isGoal) {
+          if (avoidTiles.has(`${nx},${ny}`)) continue;
           if (!this.isTileWalkable(map, nx, ny, thresh)) continue;
-          if (npcTiles.has(`${nx},${ny}`)) continue;
         }
         prev[nk] = cur;
         queue.push(nk);
@@ -151,192 +176,109 @@ export class AutoWalkController {
     return path;
   }
 
-  private writeTownPosition(tx: number, ty: number): boolean {
-    if (!this.obs || !this.obs.armed || this.obs.exeBase <= 0) return false;
-    const mem = (this.obs as unknown as { mem?: { write(addr: number, data: ArrayLike<number>): number } }).mem;
-    if (!mem) return false;
-    const scrollX = Math.max(0, Math.min(72, tx - 11));
-    const scrollY = Math.max(0, Math.min(72, ty - 11));
-    const relX = tx - scrollX;
-    const relY = ty - scrollY;
-    const tileOff = scrollY * 96 + scrollX;
-    const dsPhys = ((this.obs.exeBase + 0x3815) << 4) >>> 0;
-    const le = (v: number) => [v & 0xff, (v >> 8) & 0xff];
-    mem.write(dsPhys + 0xcb4, le(scrollX));
-    mem.write(dsPhys + 0xcb6, le(scrollY));
-    mem.write(dsPhys + 0xcb8, le(relX));
-    mem.write(dsPhys + 0xcba, le(relY));
-    mem.write(dsPhys + 0xbdba, le(tileOff));
-    return true;
-  }
-
-  /** Instant direct building entry: places player on an adjacent tile and takes 1 real step into the door. */
+  /** Click a building -> walk there with real arrow keys and step onto its door tile. */
   async startToDoor(door: TownDoor): Promise<void> {
-    this.cancel();
-    const token = ++this.runToken;
-
-    // Wait briefly for port townFree (e.g. right after closing a menu)
-    let snap = this.getSnap();
-    for (let i = 0; i < 10; i++) {
-      if (token !== this.runToken) return;
-      if (snap.scene === 'port' && snap.town && snap.waitState.townFree) break;
-      await sleep(40);
-      snap = this.getSnap();
-    }
-    if (token !== this.runToken || snap.scene !== 'port' || !snap.town) return;
-
-    const map = this.getPortSlice(snap.hud.portIndex);
-    const npcSet = new Set(snap.town.npcs.map((n) => `${n.x},${n.y}`));
-    const candidates: Array<{ x: number; y: number; key: number; dir: 'up' | 'down' | 'left' | 'right' }> = [
-      { x: door.x, y: door.y + 1, key: Key.UP, dir: 'up' },
-      { x: door.x + 1, y: door.y, key: Key.LEFT, dir: 'left' },
-      { x: door.x - 1, y: door.y, key: Key.RIGHT, dir: 'right' },
-      { x: door.x, y: door.y - 1, key: Key.DOWN, dir: 'down' },
-    ];
-
-    const usable = candidates.filter((c) => {
-      if (c.x < 0 || c.y < 0 || c.x >= MAP_SIZE || c.y >= MAP_SIZE) return false;
-      if (npcSet.has(`${c.x},${c.y}`)) return false;
-      if (!map) return true;
-      return this.isTileWalkable(map, c.x, c.y, snap.town!.walkThresholds);
-    });
-    const order = usable.length > 0 ? usable : candidates;
-
-    // Fallback to BFS walk only if observer memory write is unavailable
-    if (!this.obs || !this.obs.armed || this.obs.exeBase <= 0) {
-      await this.walkTo(door.name, door.x, door.y, door);
-      return;
-    }
-
-    for (let attempt = 0; attempt < Math.min(2, order.length); attempt++) {
-      if (token !== this.runToken) return;
-      const cand = order[attempt];
-      const cur = this.getSnap();
-      if (cur.scene !== 'port' || !cur.town) return;
-
-      if (cur.town.playerX !== cand.x || cur.town.playerY !== cand.y) {
-        if (!this.writeTownPosition(cand.x, cand.y)) break;
-        await sleep(45);
-        if (token !== this.runToken) return;
-      }
-
-      this.input.lastMoveDir = cand.dir;
-      await this.input.tapKey(cand.key, 90);
-
-      // Wait up to 900ms for scene transition (facility / story) or closed-hours dialogue
-      for (let w = 0; w < 30; w++) {
-        await sleep(30);
-        if (token !== this.runToken) return;
-        const after = this.getSnap();
-        if (after.scene !== 'port' || after.dialogue.open || after.menu.open) {
-          return;
-        }
-      }
-    }
+    await this.walkTo(door.name, door.x, door.y, door);
   }
 
   async startToTile(tx: number, ty: number): Promise<void> {
     await this.walkTo(`(${tx}, ${ty})`, tx, ty);
   }
 
+  private otherDoorTiles(snap: ModelSnapshot, targetDoorId?: number): Set<string> {
+    const s = new Set<string>();
+    for (const d of snap.town?.doors ?? []) {
+      if (d.doorId !== targetDoorId) s.add(`${d.x},${d.y}`);
+    }
+    return s;
+  }
+
   private async walkTo(label: string, goalX: number, goalY: number, door?: TownDoor): Promise<void> {
     this.cancel();
     const token = ++this.runToken;
+    const startedAt = Date.now();
     const edgeFails = new Map<string, number>();
     const tempBlocked = new Map<string, number>();
     const visitCounts = new Map<string, number>();
-
-    const buildNpcSet = (s: ModelSnapshot) => {
-      const set = new Set<string>();
-      for (const n of s.town?.npcs ?? []) set.add(`${n.x},${n.y}`);
-      return set;
-    };
+    let stepsDone = 0;
+    let stallAt = '';
+    let stallCount = 0;
 
     const s0 = this.getSnap();
     if (!s0.town || s0.scene !== 'port') return;
-    let path = this.computePath(
-      s0.hud.portIndex,
-      s0.town.playerX,
-      s0.town.playerY,
-      goalX,
-      goalY,
-      s0.town.walkThresholds,
-      tempBlocked,
-      0,
-      buildNpcSet(s0),
-    );
-    // Fallback without strict threshold check if kernel threshold bytes weren't initialized cleanly
+
+    // Initial thresholds fallback if kernel hasn't populated them yet
+    let thresh = s0.town.walkThresholds;
+    let path = this.computePath(s0.hud.portIndex, s0.town.playerX, s0.town.playerY, goalX, goalY, thresh, tempBlocked, 0, this.otherDoorTiles(s0, door?.doorId));
     if (!path) {
-      path = this.computePath(
-        s0.hud.portIndex,
-        s0.town.playerX,
-        s0.town.playerY,
-        goalX,
-        goalY,
-        [255, 255, 255],
-        tempBlocked,
-        0,
-        new Set(),
-      );
+      path = this.computePath(s0.hud.portIndex, s0.town.playerX, s0.town.playerY, goalX, goalY, [21, 22, 27], tempBlocked, 0, this.otherDoorTiles(s0, door?.doorId));
+      if (path) thresh = [21, 22, 27];
     }
-    if (!path || path.length === 0) return;
+    if (!path) return;
+    if (path.length === 0) {
+      // Already on the door tile; take one small real step off and back onto it only if not in a menu
+      this.activeRoute = null;
+      return;
+    }
 
     this.activeRoute = { label, goalX, goalY, door, path };
-    let retries = 0;
 
-    for (let safety = 0; safety < 340; safety++) {
+    while (Date.now() - startedAt < ROUTE_TIMEOUT_MS && stepsDone < 320) {
       if (token !== this.runToken) return;
-      // Expire old temporary edge blocks
-      for (const [k, at] of tempBlocked) {
-        if (safety - at >= EDGE_BLOCK_TTL) tempBlocked.delete(k);
-      }
-
       const snap = this.getSnap();
       if (snap.scene !== 'port' || !snap.town) {
         this.activeRoute = null;
         return;
       }
-      const px = snap.town.playerX;
-      const py = snap.town.playerY;
-      if (px === goalX && py === goalY) {
+      // Entered any facility (target door or accidental side door): navigation ends naturally
+      if (COVERED_FACILITIES.has(snap.scene)) {
+        this.activeRoute = null;
+        return;
+      }
+      // Street-only pure text chatter boxes (in port, no menu) can be paged through and resumed.
+      // Any story cutscene, choice menu, or prompt belongs to the player: stop route immediately so we
+      // NEVER auto-answer plot questions or step back onto a door tile and re-trigger its story forever.
+      if (!snap.waitState.townFree || snap.waitState.boxWaiting) {
+        const okResume = await this.resumeAfterBoxes(token);
+        if (!okResume || token !== this.runToken) {
+          this.activeRoute = null;
+          return;
+        }
+        continue; // re-read live position and replan BFS cleanly
+      }
+      if (snap.menu.open) {
         this.activeRoute = null;
         return;
       }
 
-      // Wait briefly until town input loop is free (keys sent during animation are flushed by MAIN.EXE)
-      let waited = 0;
-      while (waited < 16 && token === this.runToken) {
-        const cur = this.getSnap();
-        if (cur.scene !== 'port') {
-          this.activeRoute = null;
-          return;
-        }
-        if (cur.waitState.townFree) break;
-        await sleep(50);
-        waited++;
+      const px = snap.town.playerX;
+      const py = snap.town.playerY;
+      if (px === goalX && py === goalY) {
+        // Reached the goal tile; for a door the original town_after_step fires on arrival.
+        this.activeRoute = null;
+        return;
       }
-      if (token !== this.runToken) return;
 
-      // Recompute path from live position if drifted or empty
-      if (!path || path.length === 0 || Math.abs(path[0][0] - px) + Math.abs(path[0][1] - py) !== 1) {
-        path = this.computePath(
-          snap.hud.portIndex, px, py, goalX, goalY,
-          snap.town.walkThresholds, tempBlocked, safety, buildNpcSet(snap),
-        );
+      // Expire stale temporary edge blocks
+      for (const [k, at] of tempBlocked) {
+        if (stepsDone - at >= EDGE_BLOCK_TTL) tempBlocked.delete(k);
+      }
+
+      const curSnap = this.getSnap();
+      if (!curSnap.town) { this.activeRoute = null; return; }
+      const cx0 = curSnap.town.playerX;
+      const cy0 = curSnap.town.playerY;
+
+      // Recompute from live position when path is stale or drifted
+      if (!path || path.length === 0 || Math.abs(path[0][0] - cx0) + Math.abs(path[0][1] - cy0) !== 1) {
+        const avoid = this.otherDoorTiles(curSnap, door?.doorId);
+        path = this.computePath(curSnap.hud.portIndex, cx0, cy0, goalX, goalY, curSnap.town.walkThresholds, tempBlocked, stepsDone, avoid);
         if (!path && tempBlocked.size > 0) {
           tempBlocked.clear();
-          path = this.computePath(
-            snap.hud.portIndex, px, py, goalX, goalY,
-            snap.town.walkThresholds, tempBlocked, safety, buildNpcSet(snap),
-          );
+          path = this.computePath(curSnap.hud.portIndex, cx0, cy0, goalX, goalY, curSnap.town.walkThresholds, tempBlocked, stepsDone, avoid);
         }
         if (!path) {
-          path = this.computePath(
-            snap.hud.portIndex, px, py, goalX, goalY,
-            snap.town.walkThresholds, tempBlocked, safety, new Set(),
-          );
-        }
-        if (!path || path.length === 0) {
+          // Last resort: allow walking over intermediate non-target door tiles? Never — wrong door entry changes rules.
           this.activeRoute = null;
           return;
         }
@@ -344,72 +286,121 @@ export class AutoWalkController {
 
       this.activeRoute = { label, goalX, goalY, door, path };
       const [nx, ny] = path[0];
-      const dx = nx - px;
-      const dy = ny - py;
+      const dx = nx - cx0;
+      const dy = ny - cy0;
       const key = dx === 1 ? Key.RIGHT : dx === -1 ? Key.LEFT : dy === 1 ? Key.DOWN : Key.UP;
       this.input.lastMoveDir = dx === 1 ? 'right' : dx === -1 ? 'left' : dy === 1 ? 'down' : 'up';
 
-      await this.input.tapKey(key, 80);
+      // Abort cleanly if the player hasn't left the same tile for 12 attempts in a row
+      const posSig = `${cx0},${cy0}`;
+      if (posSig === stallAt) stallCount += 1;
+      else { stallAt = posSig; stallCount = 1; }
+      if (stallCount >= 12) {
+        this.activeRoute = null;
+        return;
+      }
 
-      // Wait up to 520ms (20 x 26ms) for player tile to advance OR scene to change (door entered!)
+      await this.input.tapKey(key, 80);
+      stepsDone += 1;
+
+      // Watch for position change or leaving port scene
       let moved = false;
-      let newX = px;
-      let newY = py;
-      for (let w = 0; w < 20; w++) {
-        await sleep(26);
+      let leftScene = false;
+      for (let w = 0; w < 22; w++) {
+        await sleep(28);
         if (token !== this.runToken) return;
         const after = this.getSnap();
         if (after.scene !== 'port' || !after.town) {
-          this.activeRoute = null;
-          return;
+          leftScene = true;
+          break;
         }
-        if (after.town.playerX !== px || after.town.playerY !== py) {
+        if (after.town.playerX !== cx0 || after.town.playerY !== cy0) {
           moved = true;
-          newX = after.town.playerX;
-          newY = after.town.playerY;
           break;
         }
       }
+      if (token !== this.runToken) return;
+      if (leftScene) {
+        this.activeRoute = null;
+        return;
+      }
 
-      const edgeKey = `${px},${py}>${nx},${ny}`;
-      if (moved) {
-        retries = 0;
-        const posKey = `${newX},${newY}`;
+      // Let bump / step animation settle before reading final tile
+      const after = this.getSnap();
+      if (!after.town || after.scene !== 'port') { this.activeRoute = null; return; }
+      const ax = after.town.playerX;
+      const ay = after.town.playerY;
+      const edgeKey = `${cx0},${cy0}>${nx},${ny}`;
+
+      if (ax === goalX && ay === goalY) {
+        this.activeRoute = null;
+        return;
+      }
+
+      if (moved || ax !== cx0 || ay !== cy0) {
+        const posKey = `${ax},${ay}`;
         const visits = (visitCounts.get(posKey) ?? 0) + 1;
         visitCounts.set(posKey, visits);
-        // Clear any prior failure entries originating from previous tile
-        for (const k of edgeFails.keys()) {
-          if (k.startsWith(`${px},${py}>`)) edgeFails.delete(k);
-        }
-        if (visits >= 3) {
-          // Likely oscillating around a wandering NPC — pause briefly & let NPC clear the alley
-          tempBlocked.set(`${newX},${newY}>${px},${py}`, safety);
-          await sleep(600);
+        if (visits >= 4) {
+          // Oscillating around an obstacle or NPC: blacklist the edge we just took for a while
+          tempBlocked.set(`${ax},${ay}>${cx0},${cy0}`, stepsDone);
+          tempBlocked.set(edgeKey, stepsDone);
           path = null;
-        } else if (newX === nx && newY === ny) {
+          await sleep(400);
+        } else if (ax === nx && ay === ny) {
           path.shift();
+          edgeFails.delete(edgeKey);
         } else {
-          // Lateral slide happened in MAIN.EXE — recompute cleanly from actual new tile
+          // Lateral slide by MAIN.EXE: treat as a miss on this edge and replan from actual tile
+          const fails = (edgeFails.get(edgeKey) ?? 0) + 1;
+          edgeFails.set(edgeKey, fails);
+          if (fails >= 1) tempBlocked.set(edgeKey, stepsDone);
           path = null;
         }
       } else {
+        // Completely blocked: one retry, then temporary blacklist (handles wandering NPCs)
         const fails = (edgeFails.get(edgeKey) ?? 0) + 1;
         edgeFails.set(edgeKey, fails);
-        retries++;
         if (fails >= 2) {
-          tempBlocked.set(edgeKey, safety);
+          tempBlocked.set(edgeKey, stepsDone);
           edgeFails.delete(edgeKey);
           path = null;
         } else {
-          // First miss: wait briefly for townFree and retry the same step once before blacklisting
-          await sleep(160);
-        }
-        if (retries >= 24) {
-          this.activeRoute = null;
-          return;
+          await sleep(180);
         }
       }
     }
     this.activeRoute = null;
+  }
+
+  /**
+   * While a route is active, handle non-interactive text boxes by sending real Enter keys to MAIN.EXE.
+   * NEVER answers choice menus: if a menu / non-text prompt opens, returns false so auto-walk stops
+   * and lets the human decide. Returns true when the free town input loop is back.
+   */
+  private async resumeAfterBoxes(token: number): Promise<boolean> {
+    const start = Date.now();
+    let lastEnter = 0;
+    while (Date.now() - start < 15_000) {
+      if (token !== this.runToken) return false;
+      const s = this.getSnap();
+      // NEVER touch story cutscenes, facility menus, or non-port scenes
+      if (s.scene !== 'port') return false;
+      if (s.menu.open || s.menuHandlerOnStack || s.waitState.atMenu) return false;
+      if (s.waitState.townFree && !s.waitState.boxWaiting) return true;
+      if (s.waitState.boxWaiting) {
+        const now = Date.now();
+        if (now - lastEnter >= 760) {
+          lastEnter = now;
+          await this.input.tapKey(Key.ENTER, 80);
+        }
+      }
+      await sleep(140);
+    }
+    return false;
+  }
+
+  private isTownHubMenu(_snap: ModelSnapshot): boolean {
+    return false; // in town any open menu means walking must stop
   }
 }

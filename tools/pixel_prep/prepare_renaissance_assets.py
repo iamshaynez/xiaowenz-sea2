@@ -28,7 +28,7 @@ from scipy import ndimage
 
 ROOT = "/Volumes/XW2TB/Development/xiaowenz-sea2"
 BASE = os.path.join(ROOT, "game", "public", "assets", "renaissance")
-DOS_KAO_DIR = os.path.join(ROOT, "game", "public", "assets", "portraits")
+DOS_KAO_DIR = os.path.join(ROOT, "out", "dos_ref", "dos_kao")
 SCENES_DIR = os.path.join(BASE, "scenes")
 TOWNS_DIR = os.path.join(BASE, "towns")
 SEA_DIR = os.path.join(BASE, "sea")
@@ -73,9 +73,41 @@ def get_font(size: int = 18):
     return ImageFont.load_default()
 
 
+_DOS_KAO_CACHE: dict[int, Image.Image] = {}
+
+
 def dos_kao_path(pid: int) -> str:
     pad = f"{pid:02d}" if pid < 100 else f"{pid:03d}"
-    return os.path.join(DOS_KAO_DIR, f"dos_kao_{pad}.png")
+    path = os.path.join(DOS_KAO_DIR, f"dos_kao_{pad}.png")
+    if not os.path.exists(path):
+        # Decode straight from the read-only original KAO.LZW (64x80 3-bit planar portraits)
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "tools", "dos_extract"))
+            from extract_preview import unpack_ls11  # noqa: E402
+            if pid not in _DOS_KAO_CACHE:
+                _, blocks = unpack_ls11("KAO.LZW")
+                planes = [b for b in blocks if len(b) == 1920]
+                if pid >= len(planes):
+                    return path
+                buf = planes[pid]
+                arr = np.zeros((80, 64), dtype=np.uint8)
+                for y in range(80):
+                    for cx in range(8):
+                        o = (y * 8 + cx) * 3
+                        b0, b1, b2 = buf[o], buf[o + 1], buf[o + 2]
+                        for bx in range(8):
+                            sh = 7 - bx
+                            arr[y, cx * 8 + bx] = ((b0 >> sh) & 1) | (((b1 >> sh) & 1) << 1) | (((b2 >> sh) & 1) << 2)
+                pal = np.array([
+                    [10, 10, 18], [52, 72, 124], [164, 72, 48], [232, 148, 104],
+                    [60, 116, 78], [116, 168, 204], [232, 192, 116], [246, 238, 224],
+                ], dtype=np.uint8)
+                _DOS_KAO_CACHE[pid] = Image.fromarray(pal[arr])
+            os.makedirs(DOS_KAO_DIR, exist_ok=True)
+            _DOS_KAO_CACHE[pid].save(path)
+        except Exception as exc:  # pragma: no cover - diagnostic helper
+            print(f"WARN could not decode DOS KAO {pid} from KAO.LZW: {exc}", file=sys.stderr)
+    return path
 
 
 def make_kao_ref(out_path: str, ids: list[int]) -> None:
