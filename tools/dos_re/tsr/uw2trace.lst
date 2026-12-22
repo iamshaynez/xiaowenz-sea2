@@ -1,0 +1,381 @@
+     1                                  ; UW2TRACE.COM -- observation-only breakpoint tracer for the unmodified 1994 kernel.
+     2                                  ;
+     3                                  ; Loaded before MAIN.EXE. It installs an int D1 (software breakpoint) handler and keeps a ring
+     4                                  ; buffer plus per-hook data inside its own image. The host side (tools/dos_re) arms a
+     5                                  ; breakpoint by writing `CD D1` over the first two bytes of a function in the game's RAM and
+     6                                  ; filling the hook's table entry; the handler logs the interrupted registers plus eight
+     7                                  ; caller-stack words into the ring and then hands control back transparently.
+     8                                  ;
+     9                                  ; Two hook modes (entry flags bit 0):
+    10                                  ;   stub (permanent)  The `CD D1` stays in place. The host has decoded the displaced
+    11                                  ;                     instructions (whole instructions covering >= 2 bytes, from a whitelist of
+    12                                  ;                     prologue instructions that are safe to relocate) and generated a stub in
+    13                                  ;                     this image. The handler restores the guest's registers, abandons the
+    14                                  ;                     interrupt frame and jumps to the stub, which executes the displaced
+    15                                  ;                     instructions verbatim on the guest's own stack, re-pushes the frame
+    16                                  ;                     (flags / cs / ip past the displaced bytes, taken from the entry) and iret's.
+    17                                  ;   one-shot          Displaced prologue is not relocatable: the handler puts the original
+    18                                  ;                     bytes back and re-executes them; the host re-arms after draining records.
+    19                                  ;
+    20                                  ; No trap flag / single-step is involved: wdosbox's normal core never dispatches int 01, and a
+    21                                  ; trap storm would freeze the emulator's single JS thread with no way to recover from the host.
+    22                                  ;
+    23                                  ; Nothing in the game's control flow is altered: every displaced instruction still runs, with
+    24                                  ; the guest's registers, segments and stack, in order.
+    25                                  ;
+    26                                  ; v5: a hook may also capture a NUL-terminated string at DS:BX (flags bit 1: print_str's argument).
+    27                                  ; The bytes are copied at hit time into a separate byte ring, the string arena, because callers
+    28                                  ; commonly format into a scratch buffer and print several lines within one emulator timeslice;
+    29                                  ; the record carries the arena offset and length. The host reads them when it drains the ring
+    30                                  ; and can tell (offset continuity) when the arena has already been overwritten.
+    31                                  ;
+    32                                  ; v4: every hook may name up to four DS-relative words ("fetch offsets") that the handler reads
+    33                                  ; from the interrupted program's DS at hit time and appends to the record, so the host sees state
+    34                                  ; variables as they were at the call (e.g. the text cursor x/y and colour when print_str() starts),
+    35                                  ; which it cannot reconstruct later because the callee has already advanced them.
+    36                                  ;
+    37                                  ; Resident layout (offsets are PSP-relative; segment = PSP, found via IVT[0xD1] segment):
+    38                                  ;   0x100  jmp init (3 bytes) + 1 pad
+    39                                  ;   0x104  info block, magic "UW2T":
+    40                                  ;            +4 ver +6 ring_seg +8 ring_off +10 ring_count +12 write_idx +14 total(u32)
+    41                                  ;            +18 hook_count +20 pending(unused) +22 enabled +24 rec_size +26 old D1 +30 unused
+    42                                  ;            +34 hook_table_off +36 hits +38 found +40..44 debug(cs, ip-2, hook count seen)
+    43                                  ;            +30 string arena offset, +32 its size, +34 hook_table_off +36 hits +38 found +40..44 debug
+    44                                  ;            +50 stub far pointer used by the hand-over (offset), +52 its segment,
+    45                                  ;            +54 stub area offset, +56 per-hook hit counter array offset
+    46                                  ;   then   int D1 handler, hook table, stub area, init message, ring
+    47                                  ;
+    48                                  ; Hook table: MAX_HOOKS entries of 24 bytes:
+    49                                  ;   +0 offset +2 segment +4 original 2 bytes +6 flags (bit0 = stub mode, bit1 = capture string
+    50                                  ;   DS:BX, bits 8..15 = displaced length) +8 stub offset +10 workspace: flags, cs, ip of the
+    51                                  ;   frame the stub must re-push, +16..+22 four fetch offsets (0xFFFF = none), read as word
+    52                                  ;   [guestDS:offset] at hit time.
+    53                                  ; Stub area: MAX_HOOKS slots of 32 bytes, slot i belongs to entry i.
+    54                                  ;
+    55                                  ; Record (60 bytes): id, ax, cx, dx, bx, sp, bp, si, di, ds, es, ss, cs, ip, flags, ticks,
+    56                                  ;                    8 words from the interrupted stack (caller args start at +6), 4 fetch words,
+    57                                  ;                    string arena offset and length (0xFFFF, 0xFFFF = no string).
+    58                                  ; String arena: ARENA bytes, written by the handler, read by the host (i_arena / i_asz in the info block).
+    59                                          cpu 186
+    60                                          org 0x100
+    61                                  
+    62                                  REC_SIZE    equ 60
+    63                                  MAX_HOOKS   equ 64
+    64                                  ENTRY_SIZE  equ 24
+    65                                  STUB_SIZE   equ 32
+    66                                  RING_RECORDS equ 546                 ; 546 * 60 = 32760 bytes of ring
+    67                                  STR_MAX     equ 511                   ; longest captured string
+    68                                  ARENA_SIZE  equ 0x4000                ; 16 KiB string arena
+    69                                  INFO        equ 0x104
+    70                                  
+    71 00000000 E9C7D0                  entry:  jmp init
+    72 00000003 00                              db 0
+    73                                  
+    74 00000004 55573254                info:   db 'UW2T'
+    75 00000008 0500                    i_ver:  dw 5
+    76 0000000A 0000                    i_ring: dw 0                        ; ring segment
+    77 0000000C 0000                    i_ring_off: dw 0                   ; ring offset within that segment
+    78 0000000E 0000                    i_cnt:  dw 0                        ; records in ring
+    79 00000010 0000                    i_wr:  dw 0                        ; write index
+    80 00000012 00000000                i_tot:  dd 0                        ; records ever written
+    81 00000016 0000                    i_nhk:  dw 0                        ; hooks in table
+    82 00000018 FFFF                    i_pend: dw 0xFFFF                   ; unused (layout compatibility)
+    83 0000001A 0000                    i_en:  dw 0                        ; 1 = log records
+    84 0000001C 3C00                    i_rec:  dw REC_SIZE
+    85 0000001E 00000000                i_od1:  dd 0                        ; previous int D1
+    86 00000022 0000                    i_arena: dw 0                       ; string arena offset in this segment
+    87 00000024 0000                    i_asz:  dw 0                        ; its size in bytes
+    88 00000026 [1602]                  i_tab:  dw hook_table                ; hook table offset in this segment
+    89 00000028 0000                    i_hits: dw 0                        ; every int D1 delivered to us
+    90 0000002A 0000                    i_found: dw 0                      ; hits that matched a table entry
+    91 0000002C 0000                    i_dbg1: dw 0                       ; (debug) interrupted CS seen by the lookup
+    92 0000002E 0000                    i_dbg2: dw 0                       ; (debug) interrupted IP-2
+    93 00000030 0000                    i_dbg3: dw 0                       ; (debug) hook count seen
+    94 00000032 00000000                        dw 0, 0
+    95 00000036 00000000                i_stub: dw 0, 0                     ; far jump target for the stub hand-over
+    96 0000003A [9608]                  i_stubs: dw stub_area               ; offset of the per-hook stub slots (32 bytes each)
+    97 0000003C [1608]                  i_hhits: dw hook_hits               ; offset of the per-hook hit counters (one word each)
+    98                                  
+    99                                  ; ---------------------------------------------------------------- int D1 ----
+   100                                  handler_d1:
+   101 0000003E 55                              push bp
+   102 0000003F 89E5                            mov bp, sp
+   103 00000041 FC                              cld                                 ; scasw below (the interrupted DF comes back with iret)
+   104 00000042 50                              push ax
+   105 00000043 51                              push cx
+   106 00000044 52                              push dx
+   107 00000045 53                              push bx
+   108 00000046 56                              push si
+   109 00000047 57                              push di
+   110 00000048 1E                              push ds
+   111 00000049 06                              push es
+   112                                          ; real-mode interrupt frame from SP upward is IP, CS, FLAGS, so after `mov bp, sp`:
+   113                                          ; [bp-16] es  -14 ds  -12 di  -10 si  -8 bx  -6 dx  -4 cx  -2 ax  0 bp  +2 ip  +4 cs  +6 flags
+   114                                          ; interrupted SP = bp + 8; caller stack words (arguments) start at [bp+8]
+   115 0000004A 8CC8                            mov ax, cs
+   116 0000004C 8ED8                            mov ds, ax
+   117 0000004E 2EFF06[2800]                    inc word [cs:i_hits]
+   118 00000053 8B0E[1600]                      mov cx, [i_nhk]
+   119 00000057 BE[1602]                        mov si, hook_table
+   120 0000005A 8B4604                          mov ax, [bp+4]
+   121 0000005D 8B7E02                          mov di, [bp+2]
+   122 00000060 83EF02                          sub di, 2
+   123 00000063 2EA3[2C00]                      mov [cs:i_dbg1], ax
+   124 00000067 2E893E[2E00]                    mov [cs:i_dbg2], di
+   125 0000006C 2E890E[3000]                    mov [cs:i_dbg3], cx
+   126 00000071 83F900                  .find:  cmp cx, 0
+   127 00000074 7503E99301                      je .restore
+   128 00000079 3B4402                          cmp ax, [si+2]
+   129 0000007C 7504                            jne .next
+   130 0000007E 3B3C                            cmp di, [si]
+   131 00000080 7408                            je .found
+   132 00000082 83C618                  .next:  add si, ENTRY_SIZE
+   133 00000085 E2EA                            loop .find
+   134 00000087 E98201                          jmp .restore                        ; not one of ours: continue past the int
+   135                                  
+   136                                  .found:
+   137 0000008A 2EFF06[2A00]                    inc word [cs:i_found]
+   138 0000008F 89F0                            mov ax, si
+   139 00000091 2D[1602]                        sub ax, hook_table
+   140 00000094 B218                            mov dl, ENTRY_SIZE                   ; 8-bit divide: ax / 24, quotient <= MAX_HOOKS-1 fits in al
+   141 00000096 F6F2                            div dl
+   142 00000098 30E4                            xor ah, ah
+   143 0000009A 89C3                            mov bx, ax                           ; entry index
+   144 0000009C D1E3                            shl bx, 1
+   145 0000009E FF87[1608]                      inc word [hook_hits+bx]              ; per-hook hit counter
+   146 000000A2 833E[1A00]00                    cmp word [i_en], 0
+   147 000000A7 7503E90D01                      je .nolog
+   148 000000AC A1[0A00]                        mov ax, [i_ring]
+   149 000000AF 8EC0                            mov es, ax
+   150 000000B1 8B3E[0C00]                      mov di, [i_ring_off]
+   151 000000B5 A1[1000]                        mov ax, [i_wr]
+   152 000000B8 89C2                            mov dx, ax
+   153 000000BA C1E005                          shl ax, 5                            ; record address = ring_off + idx * 56 = (32+16+8) * idx
+   154 000000BD C1E203                          shl dx, 3
+   155 000000C0 01D0                            add ax, dx
+   156 000000C2 D1E2                            shl dx, 1
+   157 000000C4 01D0                            add ax, dx
+   158 000000C6 C1EA02                          shr dx, 2                           ; 60 = (32 + 16 + 8 + 4) * idx
+   159 000000C9 01D0                            add ax, dx
+   160 000000CB 01C7                            add di, ax
+   161 000000CD 89F0                            mov ax, si
+   162 000000CF 2D[1602]                        sub ax, hook_table
+   163 000000D2 B218                            mov dl, ENTRY_SIZE
+   164 000000D4 F6F2                            div dl
+   165 000000D6 30E4                            xor ah, ah                           ; entry index
+   166 000000D8 AB                              stosw                               ; +0  hook id
+   167 000000D9 8B46FE                          mov ax, [bp-2]
+   168 000000DC AB                              stosw                               ; +2  ax
+   169 000000DD 8B46FC                          mov ax, [bp-4]
+   170 000000E0 AB                              stosw                               ; +4  cx
+   171 000000E1 8B46FA                          mov ax, [bp-6]
+   172 000000E4 AB                              stosw                               ; +6  dx
+   173 000000E5 8B46F8                          mov ax, [bp-8]
+   174 000000E8 AB                              stosw                               ; +8  bx
+   175 000000E9 8D4608                          lea ax, [bp+8]
+   176 000000EC AB                              stosw                               ; +10 sp
+   177 000000ED 8B4600                          mov ax, [bp]
+   178 000000F0 AB                              stosw                               ; +12 bp
+   179 000000F1 8B46F6                          mov ax, [bp-10]
+   180 000000F4 AB                              stosw                               ; +14 si
+   181 000000F5 8B46F4                          mov ax, [bp-12]
+   182 000000F8 AB                              stosw                               ; +16 di
+   183 000000F9 8B46F2                          mov ax, [bp-14]
+   184 000000FC AB                              stosw                               ; +18 ds
+   185 000000FD 8B46F0                          mov ax, [bp-16]
+   186 00000100 AB                              stosw                               ; +20 es
+   187 00000101 8CD0                            mov ax, ss
+   188 00000103 AB                              stosw                               ; +22 ss
+   189 00000104 8B4604                          mov ax, [bp+4]
+   190 00000107 AB                              stosw                               ; +24 cs
+   191 00000108 8B4602                          mov ax, [bp+2]
+   192 0000010B 83E802                          sub ax, 2
+   193 0000010E AB                              stosw                               ; +26 ip
+   194 0000010F 8B4606                          mov ax, [bp+6]
+   195 00000112 AB                              stosw                               ; +28 flags
+   196 00000113 1E                              push ds
+   197 00000114 31C0                            xor ax, ax
+   198 00000116 8ED8                            mov ds, ax
+   199 00000118 A16C04                          mov ax, [0x46c]
+   200 0000011B 1F                              pop ds
+   201 0000011C AB                              stosw                               ; +30 bios ticks
+   202 0000011D 89FB                            mov bx, di                           ; ring write pointer; di indexes the stack
+   203 0000011F BF0800                          mov di, 8                           ; 8 words from the caller's stack at [bp+8]
+   204 00000122 8B03                    .args:  mov ax, [bp+di]
+   205 00000124 268907                          mov [es:bx], ax                     ; +32..47
+   206 00000127 83C302                          add bx, 2
+   207 0000012A 83C702                          add di, 2
+   208 0000012D 83FF18                          cmp di, 24
+   209 00000130 72F0                            jb .args
+   210                                          ; +48..55  the four fetch words, read through the interrupted program's DS ([bp-14])
+   211 00000132 1E                              push ds
+   212 00000133 8E5EF2                          mov ds, [bp-14]
+   213 00000136 8D7C10                          lea di, [si+16]
+   214 00000139 B90400                          mov cx, 4
+   215 0000013C 2E8B05                  .fetch: mov ax, [cs:di]                   ; the fetch table is ours: CS override while DS is the guest's
+   216 0000013F AF                              scasw
+   217 00000140 83F8FF                          cmp ax, 0xFFFF
+   218 00000143 7406                            je .fnone
+   219 00000145 57                              push di
+   220 00000146 89C7                            mov di, ax
+   221 00000148 8B05                            mov ax, [di]
+   222 0000014A 5F                              pop di
+   223 0000014B 268907                  .fnone: mov [es:bx], ax
+   224 0000014E 83C302                          add bx, 2
+   225 00000151 E2E9                            loop .fetch
+   226 00000153 1F                              pop ds
+   227                                          ; +56..59  string at guest DS:BX (flags bit 1) copied into the arena at hit time
+   228 00000154 BAFFFF                          mov dx, 0xFFFF
+   229 00000157 B9FFFF                          mov cx, 0xFFFF
+   230 0000015A F744060200                      test word [si+6], 2
+   231 0000015F 7435                            jz .swrite
+   232 00000161 53                              push bx                             ; ring pointer
+   233 00000162 1E                              push ds
+   234 00000163 8E5EF2                          mov ds, [bp-14]
+   235 00000166 8B7EF8                          mov di, [bp-8]                      ; guest BX = print_str's string pointer
+   236 00000169 2E8B16[C8D0]                    mov dx, [cs:a_wr]                   ; DS is the guest's here: our variables need a CS override
+   237 0000016E 89D3                            mov bx, dx
+   238 00000170 31C9                            xor cx, cx
+   239 00000172 8A05                    .sloop: mov al, [di]
+   240 00000174 47                              inc di
+   241 00000175 3C00                            cmp al, 0
+   242 00000177 7416                            je .sdone
+   243 00000179 81F9FF01                        cmp cx, STR_MAX
+   244 0000017D 7310                            jae .sdone
+   245 0000017F 268807                          mov [es:bx], al
+   246 00000182 43                              inc bx
+   247 00000183 81FB[CAD0]                      cmp bx, arena_end
+   248 00000187 7203                            jb .snowrap
+   249 00000189 BB[C890]                        mov bx, arena
+   250                                  .snowrap:
+   251 0000018C 41                              inc cx
+   252 0000018D EBE3                            jmp .sloop
+   253 0000018F 2E891E[C8D0]            .sdone: mov [cs:a_wr], bx
+   254 00000194 1F                              pop ds
+   255 00000195 5B                              pop bx                              ; ring pointer
+   256                                  .swrite:
+   257 00000196 268917                          mov [es:bx], dx
+   258 00000199 26894F02                        mov [es:bx+2], cx
+   259 0000019D 83C304                          add bx, 4
+   260 000001A0 A1[1000]                        mov ax, [i_wr]
+   261 000001A3 40                              inc ax
+   262 000001A4 3B06[0E00]                      cmp ax, [i_cnt]
+   263 000001A8 7202                            jb .nowrap
+   264 000001AA 31C0                            xor ax, ax
+   265                                  .nowrap:
+   266 000001AC A3[1000]                        mov [i_wr], ax
+   267 000001AF 8306[1200]01                    add word [i_tot], 1
+   268 000001B4 8316[1400]00                    adc word [i_tot+2], 0
+   269                                  .nolog:
+   270 000001B9 F744060100                      test word [si+6], 1
+   271 000001BE 7511                            jnz .stub
+   272                                          ; one-shot: put the displaced bytes back and re-execute the instruction
+   273 000001C0 8B4402                          mov ax, [si+2]
+   274 000001C3 8EC0                            mov es, ax
+   275 000001C5 8B3C                            mov di, [si]
+   276 000001C7 8B4404                          mov ax, [si+4]
+   277 000001CA AB                              stosw
+   278 000001CB 836E0202                        sub word [bp+2], 2
+   279 000001CF EB3B                            jmp .restore
+   280                                  
+   281                                  .stub:
+   282                                          ; permanent breakpoint: `CD D1` stays. Save the frame the stub has to re-push, then hand
+   283                                          ; over with the guest's registers and segments live and SP = interrupted SP.
+   284 000001D1 8B4606                          mov ax, [bp+6]
+   285 000001D4 89440A                          mov [si+10], ax                     ; flags
+   286 000001D7 8B4604                          mov ax, [bp+4]
+   287 000001DA 89440C                          mov [si+12], ax                     ; cs
+   288 000001DD 8B4602                          mov ax, [bp+2]
+   289 000001E0 83E802                          sub ax, 2
+   290 000001E3 8B4C06                          mov cx, [si+6]
+   291 000001E6 88E9                            mov cl, ch
+   292 000001E8 30ED                            xor ch, ch                          ; cx = displaced length (flags high byte)
+   293 000001EA 01C8                            add ax, cx
+   294 000001EC 89440E                          mov [si+14], ax                     ; ip past the displaced bytes
+   295 000001EF 8B4408                          mov ax, [si+8]
+   296 000001F2 2EA3[3600]                      mov [cs:i_stub], ax
+   297 000001F6 2E8C0E[3800]                    mov [cs:i_stub+2], cs
+   298 000001FB 07                              pop es
+   299 000001FC 1F                              pop ds
+   300 000001FD 5F                              pop di
+   301 000001FE 5E                              pop si
+   302 000001FF 5B                              pop bx
+   303 00000200 5A                              pop dx
+   304 00000201 59                              pop cx
+   305 00000202 58                              pop ax
+   306 00000203 5D                              pop bp
+   307 00000204 83C406                          add sp, 6                           ; abandon the interrupt frame (kept in the entry)
+   308 00000207 2EFF2E[3600]                    jmp far [cs:i_stub]
+   309                                  
+   310                                  .restore:
+   311 0000020C 07                              pop es
+   312 0000020D 1F                              pop ds
+   313 0000020E 5F                              pop di
+   314 0000020F 5E                              pop si
+   315 00000210 5B                              pop bx
+   316 00000211 5A                              pop dx
+   317 00000212 59                              pop cx
+   318 00000213 58                              pop ax
+   319 00000214 5D                              pop bp
+   320 00000215 CF                              iret
+   321                                  
+   322                                  hook_table:
+   323 00000216 00<rep 600h>                    times MAX_HOOKS*ENTRY_SIZE db 0
+   324                                  
+   325                                  hook_hits:
+   326 00000816 0000<rep 40h>                   times MAX_HOOKS dw 0
+   327                                  
+   328                                  stub_area:
+   329 00000896 00<rep 800h>                    times MAX_HOOKS*STUB_SIZE db 0
+   330                                  
+   331 00001096 555732545241434520-     msg_ok:  db 'UW2TRACE v5: ring 546 x 60 + 16K string arena installed', 13, 10, '$'
+   331 0000109F 76353A2072696E6720-
+   331 000010A8 353436207820363020-
+   331 000010B1 2B2031364B20737472-
+   331 000010BA 696E67206172656E61-
+   331 000010C3 20696E7374616C6C65-
+   331 000010CC 640D0A24           
+   332                                  
+   333                                  ring:
+   334 000010D0 00<rep 7FF8h>                   times RING_RECORDS*REC_SIZE db 0
+   335                                  ring_end:
+   336                                  
+   337                                  arena:
+   338 000090C8 00<rep 4000h>                   times ARENA_SIZE db 0
+   339 0000D0C8 0000                    a_wr:   dw 0                                ; arena write offset (within this segment)
+   340                                  arena_end:
+   341                                  
+   342                                  ; ----------------------------------------------------------------- init -----
+   343                                  ; The ring and the string arena are part of the image, so init touches no DOS memory manager at
+   344                                  ; all: the loader's top-of-64K stack stays valid for the whole init and is simply abandoned after
+   345                                  ; int 27h. The resident end MUST cover the arena: anything above CS:DX is released to DOS and gets
+   346                                  ; reused by the next program's environment block.
+   347                                  init:
+   348 0000D0CA 8CC8                            mov ax, cs
+   349 0000D0CC 8ED8                            mov ds, ax
+   350 0000D0CE 31C0                            xor ax, ax
+   351 0000D0D0 8EC0                            mov es, ax
+   352 0000D0D2 26A14403                        mov ax, [es:0xD1*4]
+   353 0000D0D6 2EA3[1E00]                      mov [cs:i_od1], ax
+   354 0000D0DA 26A14603                        mov ax, [es:0xD1*4+2]
+   355 0000D0DE 2EA3[2000]                      mov [cs:i_od1+2], ax
+   356 0000D0E2 2E8C0E[0A00]                    mov word [cs:i_ring], cs            ; ring lives in this segment at `ring`
+   357 0000D0E7 2EC706[0C00][D010]              mov word [cs:i_ring_off], ring
+   358 0000D0EE 2EC706[0E00]2202                mov word [cs:i_cnt], RING_RECORDS
+   359 0000D0F5 2EC706[1800]FFFF                mov word [cs:i_pend], 0xFFFF
+   360 0000D0FC 2EC706[1A00]0100                mov word [cs:i_en], 1
+   361 0000D103 2EC706[1C00]3C00                mov word [cs:i_rec], REC_SIZE
+   362 0000D10A 2EC706[2200][C890]              mov word [cs:i_arena], arena
+   363 0000D111 2EC706[2400]0040                mov word [cs:i_asz], ARENA_SIZE
+   364 0000D118 2EC706[C8D0][C890]              mov word [cs:a_wr], arena
+   365 0000D11F 31C0                            xor ax, ax
+   366 0000D121 8ED8                            mov ds, ax
+   367 0000D123 C7064403[3E00]                  mov word [0xD1*4], handler_d1
+   368 0000D129 8C0E4603                        mov [0xD1*4+2], cs
+   369 0000D12D 8CC8                            mov ax, cs
+   370 0000D12F 8ED8                            mov ds, ax
+   371 0000D131 B409                            mov ah, 9
+   372 0000D133 BA[9610]                        mov dx, msg_ok
+   373 0000D136 CD21                            int 0x21
+   374 0000D138 BA[CAD0]                        mov dx, arena_end                   ; int 27h keeps CS:0 .. CS:DX resident (ring AND string arena)
+   375 0000D13B CD27                            int 0x27

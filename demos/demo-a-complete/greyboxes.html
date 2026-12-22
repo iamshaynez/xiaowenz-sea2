@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Plan A Complete — Multi-Scene 2:1 Isometric Greyboxes</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #1a1e28; overflow: hidden; }
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from '../node_modules/three/build/three.module.js';
+
+const params = new URLSearchParams(location.search);
+const mode = params.get('scene') || 'tavern';
+
+const LOGICAL_W = 640;
+const LOGICAL_H = 360;
+const orthoMap = { tavern: 25.5, market: 23.0, ocean: 14.5, battle: 17.5 };
+const ORTHO_PX_PER_M = orthoMap[mode] || 24.0;
+const halfW = (LOGICAL_W / 2) / ORTHO_PX_PER_M;
+const halfH = (LOGICAL_H / 2) / ORTHO_PX_PER_M;
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setSize(LOGICAL_W, LOGICAL_H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// Canonical Pixel Barista V6.2 2:1 Isometric Orthographic Camera (Azimuth 45°, Elevation 30.0°)
+const camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 300);
+const camDist = 70;
+const target = mode === 'tavern' ? new THREE.Vector3(0, 1.9, 0)
+             : mode === 'market' ? new THREE.Vector3(0, 2.2, 0)
+             : mode === 'ocean'  ? new THREE.Vector3(0, 0.2, 0)
+             : new THREE.Vector3(0, 1.2, 0);
+camera.position.set(target.x + camDist, target.y + camDist * Math.sqrt(2 / 3), target.z + camDist);
+camera.lookAt(target);
+camera.updateProjectionMatrix();
+camera.updateMatrixWorld(true);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(mode === 'ocean' ? 0x1c5d78 : mode === 'battle' ? 0x1a4e6c : 0x241d22);
+
+const sun = new THREE.DirectionalLight(mode === 'tavern' ? 0xffe4b8 : 0xf7f5ee, mode === 'tavern' ? 1.35 : 1.55);
+sun.position.set(-16, 26, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -28; sun.shadow.camera.right = 28;
+sun.shadow.camera.top = 28; sun.shadow.camera.bottom = -28;
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(
+  mode === 'tavern' ? 0xd8c8b0 : 0xd4e6f4,
+  mode === 'tavern' ? 0x3b2c2a : 0x3e485c,
+  0.82
+));
+
+const m = (c) => new THREE.MeshLambertMaterial({ color: c });
+const mb = (c) => new THREE.MeshBasicMaterial({ color: c });
+
+function addBox(w, h, d, x, y, z, mat, parent = scene, cast = true) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(x, y + h / 2, z);
+  mesh.castShadow = cast;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCyl(rt, rb, h, seg, x, y, z, mat, parent = scene) {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+  mesh.position.set(x, y + h / 2, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+// =========================================================================
+// SCENE 1: TAVERN INTERIOR (Cutaway 2:1 Lisbon Sailors' Tavern)
+// =========================================================================
+if (mode === 'tavern') {
+  const oakFloor = m(0x8a6443);
+  const stoneWall = m(0xb8aea0);
+  const plasterWall = m(0xded5c4);
+  const darkWood = m(0x4f3422);
+  const barWood = m(0x744b2c);
+  const stoneHearth = m(0x8c877f);
+  const ember = mb(0xffa438);
+  const rug = m(0x8e3a32);
+  const brass = m(0xdca84a);
+  const cream = m(0xeae2cf);
+  const blueChart = m(0x4c789c);
+
+  // Floor & cutaway thick base
+  addBox(16, 0.8, 13, 0, -0.8, 0, darkWood, scene, false);
+  addBox(15.6, 0.14, 12.6, 0, -0.14, 0, oakFloor, scene, false);
+  // Subtle woven rug in center
+  addBox(5.2, 0.05, 4.0, -1.2, 0.0, 1.8, rug, scene, false);
+
+  // Back-left wall (-z) & back-right wall (-x) cutaway
+  addBox(16.0, 5.4, 0.65, 0, 0, -6.4, plasterWall);
+  addBox(0.65, 5.4, 13.0, -7.8, 0, 0, plasterWall);
+  // Timber wainscoting along both walls
+  addBox(15.6, 1.45, 0.72, 0, 0, -6.32, darkWood);
+  addBox(0.72, 1.45, 12.6, -7.72, 0, 0, darkWood);
+  // Heavy exposed timber wall columns
+  for (const px of [-7.4, -2.5, 2.5, 7.4]) addBox(0.45, 5.4, 0.55, px, 0, -6.05, darkWood);
+  for (const pz of [-2.0, 2.5, 6.0]) addBox(0.55, 5.4, 0.45, -7.45, 0, pz, darkWood);
+  // Overhead beam rim along back walls
+  addBox(16.2, 0.35, 0.9, 0, 5.3, -6.35, darkWood);
+  addBox(0.9, 0.35, 13.2, -7.75, 5.3, 0, darkWood);
+
+  // Stone fireplace recessed on back-right wall (-x)
+  addBox(1.5, 3.6, 3.4, -6.9, 0, -1.2, stoneHearth);
+  addBox(1.7, 0.32, 3.8, -6.85, 2.2, -1.2, darkWood); // mantle
+  addBox(0.7, 1.4, 1.9, -6.35, 0.1, -1.2, mb(0x281e1a)); // firebox
+  addBox(0.5, 0.65, 1.1, -6.25, 0.15, -1.2, ember); // glowing fire
+  addBox(1.2, 1.8, 1.8, -7.0, 3.6, -1.2, stoneHearth); // chimney stack
+
+  // Arched tavern windows on back-left wall (-z) with warm daylight panes
+  for (const wx of [-4.8, 4.8]) {
+    addBox(1.9, 2.0, 0.18, wx, 2.1, -6.02, mb(0xdde6dc));
+    addBox(2.2, 0.18, 0.35, wx, 2.0, -5.92, stoneWall);
+  }
+  // Wall sea chart & hanging ship model
+  addBox(2.3, 1.5, 0.12, -0.1, 2.6, -5.98, blueChart);
+  addBox(2.45, 0.12, 0.18, -0.1, 4.1, -5.96, darkWood);
+  addBox(2.45, 0.12, 0.18, -0.1, 2.52, -5.96, darkWood);
+
+  // L-shaped Oak Bar Counter (center-right)
+  addBox(6.8, 1.25, 1.2, 3.2, 0, -2.5, barWood);
+  addBox(1.2, 1.25, 4.4, 0.2, 0, -0.9, barWood);
+  addBox(7.0, 0.14, 1.45, 3.2, 1.25, -2.5, cream);
+  addBox(1.45, 0.14, 4.6, 0.2, 1.25, -0.9, cream);
+  // Bar stools along counter
+  for (const sx of [1.9, 3.3, 4.7, 6.0]) addCyl(0.32, 0.28, 0.85, 8, sx, 0, -1.15, darkWood);
+  addCyl(0.32, 0.28, 0.85, 8, -0.95, 0, -0.2, darkWood);
+  // Liquor shelf & giant rum kegs behind bar
+  addBox(5.6, 2.6, 0.7, 3.2, 1.4, -5.6, darkWood);
+  for (const bx of [1.6, 3.2, 4.8]) {
+    const keg = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.25, 10), barWood);
+    keg.rotation.x = Math.PI / 2;
+    keg.position.set(bx, 0.65, -4.7);
+    keg.castShadow = true;
+    scene.add(keg);
+  }
+
+  // Two dining tables with benches & mugs
+  function addTable(tx, tz) {
+    addBox(2.6, 0.16, 1.6, tx, 0.92, tz, barWood);
+    addBox(0.22, 0.92, 0.22, tx - 1.0, 0, tz - 0.55, darkWood);
+    addBox(0.22, 0.92, 0.22, tx + 1.0, 0, tz - 0.55, darkWood);
+    addBox(0.22, 0.92, 0.22, tx - 1.0, 0, tz + 0.55, darkWood);
+    addBox(0.22, 0.92, 0.22, tx + 1.0, 0, tz + 0.55, darkWood);
+    addBox(2.2, 0.12, 0.55, tx, 0.45, tz + 1.15, darkWood);
+    addBox(2.2, 0.12, 0.55, tx, 0.45, tz - 1.15, darkWood);
+    addCyl(0.11, 0.11, 0.25, 6, tx - 0.5, 1.08, tz, brass);
+    addCyl(0.11, 0.11, 0.25, 6, tx + 0.6, 1.08, tz + 0.2, brass);
+  }
+  addTable(-2.8, 2.4);
+  addTable(3.6, 3.0);
+
+  // Stacked barrels near entrance corner
+  addCyl(0.45, 0.45, 1.05, 8, -5.8, 0, 4.4, barWood);
+  addCyl(0.45, 0.45, 1.05, 8, -4.8, 0, 4.6, barWood);
+  addCyl(0.42, 0.42, 0.95, 8, -5.3, 1.05, 4.5, barWood);
+
+  // Hanging brass lantern glows
+  for (const [lx, lz] of [[3.2, -2.5], [-2.8, 2.4]]) {
+    addBox(0.08, 1.0, 0.08, lx, 3.6, lz, darkWood);
+    addBox(0.36, 0.42, 0.36, lx, 3.25, lz, mb(0xffde88));
+  }
+}
+
+// =========================================================================
+// SCENE 2: MARKET EXCHANGE (Cutaway 2:1 Lisbon Commodity Hall)
+// =========================================================================
+else if (mode === 'market') {
+  const greyFloor = m(0xb4b1aa); // cool-neutral limestone (Pixel Barista rule!)
+  const trimStone = m(0x8e8c86);
+  const creamWall = m(0xe6dfd2);
+  const azulejo = m(0x3a6fa2);
+  const oak = m(0x7d5536);
+  const darkWood = m(0x4b311e);
+  const burlap = m(0xc4a472);
+  const crimson = m(0xa43a36);
+  const indigo = m(0x364f82);
+  const emerald = m(0x3c7654);
+  const terracotta = m(0xba6240);
+  const brass = m(0xe0b254);
+
+  // Cool-neutral grey limestone floor & thick edge
+  addBox(17.5, 0.85, 14.0, 0, -0.85, 0, trimStone, scene, false);
+  addBox(17.1, 0.12, 13.6, 0, -0.12, 0, greyFloor, scene, false);
+
+  // Back walls with cobalt-blue azulejo wainscoting & stone pillars
+  addBox(17.5, 5.8, 0.7, 0, 0, -6.7, creamWall);
+  addBox(0.7, 5.8, 14.0, -8.5, 0, 0, creamWall);
+  addBox(17.2, 1.5, 0.78, 0, 0, -6.62, azulejo);
+  addBox(0.78, 1.5, 13.6, -8.42, 0, 0, azulejo);
+  addBox(17.7, 0.35, 0.92, 0, 5.7, -6.7, trimStone);
+  addBox(0.92, 0.35, 14.2, -8.5, 5.7, 0, trimStone);
+  for (const px of [-8.0, -2.8, 2.8, 8.0]) addBox(0.85, 5.8, 0.85, px, 0, -6.2, trimStone);
+  for (const pz of [-2.2, 2.4, 6.4]) addBox(0.85, 5.8, 0.85, -8.0, 0, pz, trimStone);
+
+  // Tall sunlit arched windows
+  for (const wx of [-5.4, 0.0, 5.4]) {
+    addBox(2.4, 3.0, 0.18, wx, 2.0, -6.28, mb(0xcfe4f0));
+    addBox(2.7, 0.22, 0.4, wx, 1.9, -6.16, trimStone);
+  }
+
+  // Grand Merchant Counter (L-shaped, center-back) with brass balance scale & ledgers
+  addBox(7.2, 1.25, 1.35, 1.4, 0, -1.8, oak);
+  addBox(7.4, 0.16, 1.6, 1.4, 1.25, -1.8, creamWall);
+  // Brass balance scale on counter
+  addCyl(0.28, 0.32, 0.1, 8, 1.0, 1.41, -1.8, brass);
+  addBox(0.08, 0.85, 0.08, 1.0, 1.5, -1.8, brass);
+  addBox(1.1, 0.08, 0.08, 1.0, 2.2, -1.8, brass);
+  addBox(0.35, 0.12, 0.35, 0.5, 1.85, -1.8, brass);
+  addBox(0.35, 0.12, 0.35, 1.5, 1.85, -1.8, brass);
+  // Ledger books
+  addBox(0.9, 0.14, 0.65, 3.2, 1.41, -1.75, crimson);
+
+  // Spice sacks & overflowing baskets (left side)
+  for (const [sx, sz, h] of [[-5.6, -1.5, 1.1], [-4.7, -1.2, 0.95], [-5.2, -0.3, 1.2], [-6.1, -0.4, 0.85]]) {
+    addCyl(0.45, 0.58, h, 8, sx, 0, sz, burlap);
+  }
+  // Wine amphorae & barrels (right side)
+  for (const [ax, az] of [[6.2, 0.4], [5.4, 1.2], [6.4, 1.8]]) {
+    addCyl(0.26, 0.46, 1.35, 8, ax, 0, az, terracotta);
+  }
+  addCyl(0.55, 0.55, 1.2, 10, 6.2, 0, -4.4, oak);
+  addCyl(0.55, 0.55, 1.2, 10, 5.0, 0, -4.6, oak);
+
+  // Rolled silk cloth bolts display table (foreground-left)
+  addBox(3.4, 0.92, 1.8, -3.4, 0, 3.2, darkWood);
+  addCyl(0.25, 0.25, 1.5, 8, -4.2, 0.92, 3.2, crimson).rotation.x = Math.PI / 2;
+  addCyl(0.25, 0.25, 1.5, 8, -3.4, 0.92, 3.2, indigo).rotation.x = Math.PI / 2;
+  addCyl(0.25, 0.25, 1.5, 8, -2.6, 0.92, 3.2, emerald).rotation.x = Math.PI / 2;
+
+  // Stacked cargo crates (foreground-right)
+  addBox(1.3, 1.1, 1.3, 2.8, 0, 3.6, oak);
+  addBox(1.1, 1.0, 1.1, 4.2, 0, 3.8, burlap);
+  addBox(1.0, 0.9, 1.0, 3.0, 1.1, 3.6, darkWood);
+  // Display arch rack behind counter
+  addBox(6.8, 3.0, 0.65, 1.4, 0, -5.6, darkWood);
+}
+
+// =========================================================================
+// SCENE 3: OCEAN VOYAGE MAP (2:1 Iberian Coast & Lisbon Bay — EMPTY SEA!)
+// =========================================================================
+else if (mode === 'ocean') {
+  const deepSea = m(0x1b5678);
+  const shallowSea = m(0x2d8799);
+  const sand = m(0xe2ce9a);
+  const grass = m(0x638f48);
+  const hill = m(0x4f783b);
+  const cliff = m(0x8a8274);
+  const white = m(0xebe4d4);
+  const roof = m(0xb8543a);
+
+  // Clean open ocean plane (ZERO ships painted so player steers live Caravel!)
+  addBox(90, 0.5, 90, 0, -0.5, 0, deepSea, scene, false);
+  // Shallow bay apron along Iberia
+  addBox(34, 0.14, 18, -10, -0.05, -13, shallowSea, scene, false);
+
+  // Terraced Iberian Headland (top-left & north)
+  function addLand(x, z, w, d, h) {
+    addBox(w + 1.4, 0.35, d + 1.4, x, 0.0, z, sand, scene, false);
+    addBox(w, h, d, x, 0.25, z, cliff);
+    addBox(w - 0.6, 0.4, d - 0.6, x, 0.25 + h, z, grass);
+  }
+  addLand(-15, -14, 22, 16, 1.5);
+  addLand(-2, -18, 16, 12, 1.9);
+  addLand(12, -19, 14, 10, 2.2);
+  addLand(-23, -3, 10, 14, 1.2);
+  // Higher interior hills
+  addBox(12, 1.8, 8, -16, 2.0, -17, hill);
+  addBox(10, 2.0, 6, 11, 2.6, -20, hill);
+
+  // Small distant North African headland (far bottom-right corner)
+  addLand(22, 16, 14, 10, 1.6);
+
+  // Miniature Lisbon Port town on bay shore
+  for (const [bx, bz, bh] of [[-12, -8, 1.3], [-9.8, -8.5, 1.7], [-7.8, -7.8, 1.1], [-10.8, -10.4, 1.5], [-13.5, -10.2, 1.2]]) {
+    addBox(1.5, bh, 1.4, bx, 1.9, bz, white);
+    const rf = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.9, 4), roof);
+    rf.rotation.y = Math.PI / 4;
+    rf.position.set(bx, 1.9 + bh + 0.45, bz);
+    rf.castShadow = true;
+    scene.add(rf);
+  }
+  // Stone breakwater & harbor lighthouse
+  addBox(6.5, 0.8, 1.4, -7.5, 0.0, -4.5, cliff);
+  addCyl(0.45, 0.6, 3.6, 8, -4.6, 0.8, -4.5, white);
+  addCyl(0.5, 0.5, 0.7, 8, -4.6, 4.4, -4.5, mb(0xffe084));
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.65, 0.8, 8), roof);
+  cap.position.set(-4.6, 5.5, -4.5);
+  scene.add(cap);
+
+  // Gibraltar / coastal sea stack rock on right horizon
+  const stack = new THREE.Mesh(new THREE.ConeGeometry(2.6, 4.4, 6), cliff);
+  stack.position.set(16, 2.1, -6);
+  stack.castShadow = true;
+  scene.add(stack);
+}
+
+// =========================================================================
+// SCENE 4: NAVAL BATTLE (2:1 Broadside — Caravel vs Pirate Galley)
+// =========================================================================
+else if (mode === 'battle') {
+  const sea = m(0x1b5c7c);
+  const darkOak = m(0x523420);
+  const oak = m(0x7c5032);
+  const creamSail = m(0xf0e6ce);
+  const redCross = m(0xaa2e28);
+  const pirateHull = m(0x2e2528);
+  const pirateSail = m(0x9c282a);
+  const blackSail = m(0x3a2a30);
+
+  // Expansive clean Atlantic ocean plane
+  addBox(90, 0.5, 90, 0, -0.5, 0, sea, scene, false);
+
+  // Lower-left Hero Ship: Portuguese Caravel Flagship (true dramatic broadside!)
+  const hero = new THREE.Group();
+  hero.position.set(-7.2, 0.1, 3.8);
+  hero.rotation.y = 2.05;
+  addBox(3.1, 1.35, 8.2, 0, -0.1, 0, darkOak, hero);
+  addBox(3.3, 0.6, 7.6, 0, 0.9, 0, oak, hero);
+  addBox(3.0, 1.5, 2.7, 0, 1.45, -2.6, oak, hero); // stern castle
+  addBox(2.4, 0.85, 1.8, 0, 1.45, 3.3, oak, hero); // forecastle
+  addBox(0.2, 0.2, 3.2, 0, 1.8, 4.9, darkOak, hero).rotation.x = -0.35; // bowsprit
+  // Masts + billowing cream sails
+  addBox(0.26, 6.8, 0.26, 0, 1.4, 0.2, darkOak, hero);
+  addBox(4.8, 3.8, 0.28, 0, 3.6, 0.55, creamSail, hero);
+  addBox(1.2, 2.4, 0.34, 0, 4.3, 0.6, redCross, hero);
+  addBox(2.4, 1.0, 0.34, 0, 5.0, 0.6, redCross, hero);
+  addBox(0.22, 5.2, 0.22, 0, 1.4, 2.6, darkOak, hero);
+  addBox(3.3, 2.6, 0.24, 0, 3.2, 2.9, creamSail, hero);
+  addBox(0.18, 4.4, 0.18, 0, 2.2, -2.6, darkOak, hero);
+  addBox(2.4, 2.0, 0.22, 0, 4.0, -2.4, creamSail, hero);
+  scene.add(hero);
+
+  // Upper-right Enemy Ship: Barbary / Pirate Galley (dramatic opposing broadside!)
+  const foe = new THREE.Group();
+  foe.position.set(7.4, 0.1, -3.6);
+  foe.rotation.y = -1.08;
+  addBox(2.8, 1.25, 8.6, 0, -0.1, 0, pirateHull, foe);
+  addBox(3.0, 0.55, 8.0, 0, 0.85, 0, darkOak, foe);
+  addBox(2.6, 1.3, 2.4, 0, 1.35, -2.8, pirateHull, foe);
+  // Masts + angled lateen sails
+  addBox(0.24, 6.2, 0.24, 0, 1.3, 0.2, darkOak, foe);
+  const s1 = addBox(4.6, 3.2, 0.26, 0, 3.4, 0.5, pirateSail, foe);
+  s1.rotation.z = 0.22;
+  addBox(0.2, 4.8, 0.2, 0, 1.3, 2.7, darkOak, foe);
+  const s2 = addBox(3.2, 2.4, 0.24, 0, 3.0, 3.0, blackSail, foe);
+  s2.rotation.z = 0.22;
+  // Side oars row suggestion
+  for (let oz = -2.0; oz <= 2.0; oz += 1.0) {
+    addBox(1.8, 0.1, 0.1, 2.1, 0.55, oz, oak, foe);
+    addBox(1.8, 0.1, 0.1, -2.1, 0.55, oz, oak, foe);
+  }
+  scene.add(foe);
+}
+
+renderer.render(scene, camera);
+window.__READY__ = true;
+</script>
+</body>
+</html>

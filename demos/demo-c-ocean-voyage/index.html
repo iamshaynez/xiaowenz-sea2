@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Demo C — Three.js 实时远洋像素航行（伊比利亚海域）</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #0f2438;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+    user-select: none;
+  }
+  #stage {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
+  .hud {
+    position: fixed; pointer-events: none; z-index: 10;
+    color: #f4e6c4; text-shadow: 0 2px 0 #1b1318, 1px 0 0 #1b1318, -1px 0 0 #1b1318;
+  }
+  .panel {
+    background: linear-gradient(180deg, rgba(26, 22, 32, 0.90), rgba(16, 14, 22, 0.94));
+    border: 2px solid #c99d56;
+    box-shadow: inset 0 0 0 1px #5c3f1e, 0 4px 16px rgba(0,0,0,0.5);
+    padding: 8px 14px; border-radius: 3px;
+  }
+  .top-left { top: 14px; left: 16px; min-width: 240px; }
+  .top-right { top: 14px; right: 16px; display: flex; gap: 12px; align-items: center; }
+  .bottom-left { bottom: 14px; left: 16px; display: flex; gap: 12px; align-items: center; }
+  .bottom-right { bottom: 14px; right: 16px; padding: 6px; }
+  .badge {
+    display: inline-block; padding: 2px 8px; margin-bottom: 4px;
+    background: #2b6078; border: 1px solid #e6be72;
+    font-size: 11px; font-weight: 700; color: #fff4d8;
+  }
+  .bar-row { display: flex; align-items: center; gap: 8px; font-size: 11px; margin-top: 3px; }
+  .bar-bg { width: 92px; height: 8px; background: #141218; border: 1px solid #8a6c3c; }
+  .bar-fill { height: 100%; }
+  .city-tag {
+    position: fixed; z-index: 8; pointer-events: none;
+    padding: 2px 7px; font-size: 12px; font-weight: 700;
+    background: rgba(24, 20, 28, 0.86); border: 1px solid #e0b868; color: #ffeab8;
+    text-shadow: 0 1px 0 #000; transform: translate(-50%, -100%);
+  }
+  .compass {
+    width: 58px; height: 58px; border-radius: 50%;
+    background: radial-gradient(circle, #2a3444 0%, #161a24 100%);
+    border: 2px solid #d4a656; position: relative;
+  }
+  .compass-n { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); font-size: 9px; color: #f6cf78; }
+  .compass-arrow {
+    position: absolute; left: 50%; top: 50%;
+    width: 4px; height: 22px; background: #e85842;
+    transform-origin: center bottom;
+    transform: translate(-50%, -100%) rotate(132deg);
+    box-shadow: 0 0 0 1px #1b1318;
+  }
+  .portrait-frame {
+    width: 48px; height: 60px; border: 2px solid #c99d56;
+    background: #1a2232; overflow: hidden;
+  }
+  .portrait-frame canvas { width: 100%; height: 100%; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div id="tag-lisbon" class="city-tag">⚓ 里斯本</div>
+<div id="tag-seville" class="city-tag">⚓ 塞维利亚</div>
+<div id="tag-ceuta" class="city-tag">⚓ 休达</div>
+
+<div class="hud top-left panel">
+  <div class="badge">方案 C · 远洋航行与海战引擎</div>
+  <div style="font-size:14px;font-weight:700;color:#f8d88e;">1522年5月17日 · 第 3 天</div>
+  <div class="bar-row"><span>淡水</span><div class="bar-bg"><div class="bar-fill" style="width:82%;background:#4db8d8;"></div></div><span>82%</span></div>
+  <div class="bar-row"><span>粮食</span><div class="bar-bg"><div class="bar-fill" style="width:74%;background:#e4a846;"></div></div><span>74%</span></div>
+  <div class="bar-row"><span>士气</span><div class="bar-bg"><div class="bar-fill" style="width:94%;background:#6cc464;"></div></div><span>94%</span></div>
+</div>
+
+<div class="hud top-right panel">
+  <div>
+    <div style="font-size:12px;color:#f8d88e;font-weight:700;">风向：西北 4级</div>
+    <div style="font-size:11px;color:#a8dce8;">洋流：东南 1.5节</div>
+    <div style="font-size:11px;color:#c8c0ac;">坐标：N37° W09°</div>
+  </div>
+  <div class="compass"><span class="compass-n">N</span><div class="compass-arrow"></div></div>
+</div>
+
+<div class="hud bottom-left panel">
+  <div class="portrait-frame"><canvas id="mini-kao" width="32" height="40"></canvas></div>
+  <div>
+    <div style="font-size:14px;font-weight:700;color:#ffe6a8;">旗舰：圣玛丽亚号</div>
+    <div style="font-size:12px;color:#d6ccb4;">航速：<span style="color:#7ae0c8;font-weight:700;">8.4 节</span> &nbsp;|&nbsp; 舰队：3艘</div>
+    <div style="font-size:11px;color:#c9b48a;">数据驱动：WINDCUR.DAT 实时风流</div>
+  </div>
+</div>
+
+<div class="hud bottom-right panel">
+  <canvas id="minimap" width="144" height="84" style="display:block;border:1px solid #6b5230;image-rendering:pixelated;"></canvas>
+  <div style="font-size:10px;text-align:center;color:#d8c494;margin-top:3px;">伊比利亚海图 · 里斯本→休达</div>
+</div>
+
+<script type="module">
+import * as THREE from '../node_modules/three/build/three.module.js';
+
+const LOW_W = 640, LOW_H = 360;
+const VIEW_W = window.innerWidth || 1280, VIEW_H = window.innerHeight || 720;
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('stage'), antialias: false, preserveDrawingBuffer: true });
+renderer.setSize(VIEW_W, VIEW_H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const rt = new THREE.WebGLRenderTarget(LOW_W, LOW_H, {
+  minFilter: THREE.NearestFilter,
+  magFilter: THREE.NearestFilter,
+  depthBuffer: true,
+});
+rt.depthTexture = new THREE.DepthTexture(LOW_W, LOW_H);
+rt.depthTexture.type = THREE.UnsignedIntType;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x528cb5);
+scene.fog = new THREE.FogExp2(0x6398bd, 0.0085);
+
+const camera = new THREE.PerspectiveCamera(30, LOW_W / LOW_H, 1, 220);
+camera.position.set(14, 23, 38);
+camera.lookAt(2, 0.2, -2);
+
+// Bright front-side Atlantic daylight illuminating sails, hulls & coastline vividly!
+const sun = new THREE.DirectionalLight(0xfff4d6, 2.2);
+sun.position.set(22, 30, 32);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -45; sun.shadow.camera.right = 45;
+sun.shadow.camera.top = 45; sun.shadow.camera.bottom = -45;
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xdcf0ff, 0x486478, 1.3));
+scene.add(new THREE.AmbientLight(0xd8e8f4, 0.55));
+
+// Pixel sail texture with red Cross of Christ
+const sailCanvas = document.createElement('canvas');
+sailCanvas.width = 32; sailCanvas.height = 32;
+const sctx = sailCanvas.getContext('2d');
+sctx.fillStyle = '#f2e8cf'; sctx.fillRect(0, 0, 32, 32);
+sctx.strokeStyle = '#5a4230'; sctx.lineWidth = 2; sctx.strokeRect(1, 1, 30, 30);
+sctx.fillStyle = '#a82c26';
+sctx.fillRect(13, 6, 6, 20); sctx.fillRect(6, 13, 20, 6);
+sctx.fillRect(11, 5, 10, 3); sctx.fillRect(11, 24, 10, 3);
+sctx.fillRect(5, 11, 3, 10); sctx.fillRect(24, 11, 3, 10);
+sctx.fillStyle = '#f4ebd4';
+sctx.fillRect(15, 8, 2, 16); sctx.fillRect(8, 15, 16, 2);
+const sailTex = new THREE.CanvasTexture(sailCanvas);
+sailTex.magFilter = THREE.NearestFilter; sailTex.minFilter = THREE.NearestFilter;
+sailTex.generateMipmaps = false; sailTex.colorSpace = THREE.SRGBColorSpace;
+
+// Mini pixel portrait (Joao silhouette matching DOS UW2)
+{
+  const mc = document.getElementById('mini-kao');
+  const mx = mc.getContext('2d');
+  mx.fillStyle = '#182438'; mx.fillRect(0, 0, 32, 40);
+  mx.fillStyle = '#9e2e28'; mx.fillRect(6, 29, 20, 11);
+  mx.fillStyle = '#f2ebd4'; mx.fillRect(13, 29, 6, 11);
+  mx.fillStyle = '#241d22'; mx.fillRect(9, 8, 14, 21);
+  mx.fillStyle = '#e8b68c'; mx.fillRect(10, 11, 12, 16);
+  mx.fillStyle = '#e6ba62'; mx.fillRect(7, 6, 18, 8); mx.fillRect(6, 12, 4, 14); mx.fillRect(22, 12, 4, 10);
+  mx.fillStyle = '#2a588c'; mx.fillRect(12, 16, 3, 2); mx.fillRect(17, 16, 3, 2);
+  mx.fillStyle = '#c47858'; mx.fillRect(14, 22, 4, 2);
+}
+
+// Mini parchment sea chart
+{
+  const mm = document.getElementById('minimap');
+  const mx = mm.getContext('2d');
+  mx.fillStyle = '#d4be8e'; mx.fillRect(0, 0, 144, 84);
+  mx.fillStyle = '#2e6884'; mx.fillRect(4, 4, 136, 76);
+  // Iberia
+  mx.fillStyle = '#c2a874'; mx.fillRect(4, 4, 86, 34); mx.fillRect(4, 38, 42, 14);
+  // North Africa
+  mx.fillRect(58, 56, 82, 24);
+  // Dotted trade route
+  mx.fillStyle = '#ffe8a8';
+  for (let i = 0; i < 8; i++) mx.fillRect(36 + i * 7, 38 + i * 3, 2, 2);
+  // Port dots
+  mx.fillStyle = '#e0503e'; mx.fillRect(34, 34, 4, 4); mx.fillRect(66, 28, 4, 4); mx.fillRect(78, 58, 4, 4);
+  // Ship cursor
+  mx.fillStyle = '#ffffff'; mx.fillRect(56, 45, 5, 5);
+}
+
+// Terraced 3D pixel-art Iberian & North African Coastlines (vivid Mediterranean emerald + sunlit cliff!)
+const landMat = new THREE.MeshLambertMaterial({ color: 0x6ea64f });
+const hillMat = new THREE.MeshLambertMaterial({ color: 0x5b9142 });
+const rockMat = new THREE.MeshLambertMaterial({ color: 0xa69474 });
+const sandMat = new THREE.MeshLambertMaterial({ color: 0xe6d29a });
+
+function addCoastBlock(x, z, w, d, h) {
+  const sand = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, 0.5, d + 1.2), sandMat);
+  sand.position.set(x, 0.1, z); sand.receiveShadow = true; scene.add(sand);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), landMat);
+  base.position.set(x, h / 2 + 0.1, z); base.castShadow = true; base.receiveShadow = true; scene.add(base);
+  if (h > 1.3) {
+    const top = new THREE.Mesh(new THREE.BoxGeometry(w * 0.65, h * 0.7, d * 0.6), hillMat);
+    top.position.set(x - 0.6, h + h * 0.35, z - 0.8); top.castShadow = true; scene.add(top);
+  }
+}
+
+// Iberian Peninsula (north-left & north)
+addCoastBlock(-14, -18, 22, 14, 1.8);
+addCoastBlock(-4, -22, 16, 12, 2.2);
+addCoastBlock(12, -23, 18, 11, 2.4);
+addCoastBlock(-20, -8, 11, 14, 1.5);
+// North Africa (Ceuta, south-right — kept left of minimap!)
+addCoastBlock(24, 12, 18, 14, 2.2);
+addCoastBlock(18, 20, 20, 10, 1.6);
+// Miniature Gibraltar limestone rock
+const rock = new THREE.Mesh(new THREE.ConeGeometry(2.6, 4.6, 5), rockMat);
+rock.position.set(16, 2.1, -13); rock.castShadow = true; scene.add(rock);
+
+// Miniature Pixel Ports (Lisbon, Seville, Ceuta)
+function addMiniPort(x, y, z) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const wMat = new THREE.MeshLambertMaterial({ color: 0xeee6d4 });
+  const rMat = new THREE.MeshLambertMaterial({ color: 0xb85038 });
+  for (const [bx, bz, bh] of [[-0.9, 0, 1.1], [0.2, -0.4, 1.4], [1.2, 0.2, 0.9]]) {
+    const h = new THREE.Mesh(new THREE.BoxGeometry(1.1, bh, 1.0), wMat);
+    h.position.set(bx, bh / 2, bz); h.castShadow = true; g.add(h);
+    const rf = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.7, 4), rMat);
+    rf.rotation.y = Math.PI / 4; rf.position.set(bx, bh + 0.35, bz); g.add(rf);
+  }
+  const lh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 2.4, 6), wMat);
+  lh.position.set(-1.6, 1.2, 1.0); g.add(lh);
+  const fire = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), new THREE.MeshBasicMaterial({ color: 0xffe484 }));
+  fire.position.set(-1.6, 2.55, 1.0); g.add(fire);
+  scene.add(g);
+  return new THREE.Vector3(x, y + 3.2, z);
+}
+
+const pLisbon = addMiniPort(-14.5, 0.2, -4.5);
+const pSeville = addMiniPort(7.0, 0.2, -16.8);
+const pCeuta = addMiniPort(16.0, 0.2, 6.2);
+
+// Hero Fleet (Flagship Carrack + 2 Escorts)
+const fleet = [];
+function buildShip(x, z, scale = 1.0, rotY = 0.72) {
+  const g = new THREE.Group();
+  g.position.set(x, 0.15, z);
+  g.rotation.y = rotY;
+  g.scale.setScalar(scale);
+
+  const hullM = new THREE.MeshLambertMaterial({ color: 0x5c3620 });
+  const deckM = new THREE.MeshLambertMaterial({ color: 0x8b603c });
+  const trimM = new THREE.MeshLambertMaterial({ color: 0xdca850 });
+  const mastM = new THREE.MeshLambertMaterial({ color: 0x3f2618 });
+  const sailM = new THREE.MeshBasicMaterial({ map: sailTex, side: THREE.DoubleSide });
+
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.25, 5.4), hullM);
+  hull.position.y = 0.45; hull.castShadow = true; g.add(hull);
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(2.28, 0.18, 5.46), trimM);
+  trim.position.y = 0.92; g.add(trim);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.18, 5.0), deckM);
+  deck.position.y = 1.08; g.add(deck);
+  const stern = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.35, 1.9), hullM);
+  stern.position.set(0, 1.72, -1.75); stern.castShadow = true; g.add(stern);
+  const win = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.4, 0.1), new THREE.MeshBasicMaterial({ color: 0xffd274 }));
+  win.position.set(0, 1.9, -2.72); g.add(win);
+
+  const addSail = (zOff, w, h, my) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.18, h + 1.8, 0.18), mastM);
+    m.position.set(0, 1.1 + (h + 1.8) / 2, zOff); m.castShadow = true; g.add(m);
+    const sg = new THREE.PlaneGeometry(w, h, 5, 3);
+    const p = sg.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      p.setZ(i, Math.cos(p.getX(i) / (w * 0.5)) * 0.6);
+    }
+    sg.computeVertexNormals();
+    const sail = new THREE.Mesh(sg, sailM);
+    sail.position.set(0, my, zOff + 0.15); sail.castShadow = true; g.add(sail);
+  };
+  addSail(0.1, 3.4, 3.0, 4.1);
+  addSail(1.9, 2.4, 2.1, 3.5);
+  addSail(-1.7, 1.9, 1.8, 4.2);
+
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.45), new THREE.MeshBasicMaterial({ color: 0xc23428, side: THREE.DoubleSide }));
+  flag.position.set(0.7, 5.9, 0.1); g.add(flag);
+
+  scene.add(g);
+  fleet.push(g);
+}
+
+buildShip(0.5, 2.2, 1.15, 1.05);  // Flagship heading SE toward Ceuta/Strait
+buildShip(-5.2, -0.4, 0.85, 1.05);
+buildShip(-2.8, 7.6, 0.85, 1.05);
+
+// Stepped 7 FPS Atlantic Ocean Shader with coastline foam + wind streaks + V-wake!
+const oceanUniforms = {
+  uTime: { value: 0 },
+};
+const oceanGeo = new THREE.PlaneGeometry(240, 240, 1, 1);
+oceanGeo.rotateX(-Math.PI / 2);
+const oceanMat = new THREE.ShaderMaterial({
+  uniforms: oceanUniforms,
+  vertexShader: `
+    varying vec3 vWorld;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    varying vec3 vWorld;
+
+    float bayer2(vec2 p) {
+      vec2 q = mod(floor(p), 2.0);
+      return (q.x + 2.0 * q.y - 2.0 * q.x * q.y) * 0.25;
+    }
+
+    float boxDist(vec2 p, vec2 c, vec2 hs) {
+      vec2 d = abs(p - c) - hs;
+      return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+    }
+
+    void main() {
+      float t7 = floor(uTime * 7.0) / 7.0;
+      vec2 p = floor(vWorld.xz * 2.5) / 2.5;
+      float th = bayer2(vWorld.xz * 2.5);
+
+      // Coastal distance to Iberia, North Africa & Gibraltar
+      float dCoast = min(
+        min(boxDist(p, vec2(-14.0, -18.0), vec2(11.6, 7.6)), boxDist(p, vec2(-4.0, -22.0), vec2(8.6, 6.6))),
+        min(boxDist(p, vec2(12.0, -23.0), vec2(9.6, 6.1)), boxDist(p, vec2(-20.0, -8.0), vec2(6.1, 7.6)))
+      );
+      dCoast = min(dCoast, min(boxDist(p, vec2(24.0, 12.0), vec2(9.6, 7.6)), boxDist(p, vec2(18.0, 20.0), vec2(10.6, 5.6))));
+      dCoast = min(dCoast, length(p - vec2(16.0, -13.0)) - 2.8);
+
+      vec3 deep = vec3(0.08, 0.24, 0.44);
+      vec3 mid = vec3(0.13, 0.39, 0.59);
+      vec3 shallow = vec3(0.24, 0.62, 0.68);
+      vec3 foam = vec3(0.92, 0.96, 0.94);
+
+      vec3 col = deep;
+      if (dCoast < 14.0 - th * 3.0) col = mid;
+      if (dCoast < 5.5 - th * 2.2) col = shallow;
+
+      // Elongated trade-wind wave crests (NW -> SE)
+      float u = dot(p, vec2(0.84, 0.54));
+      float v = dot(p, vec2(-0.54, 0.84));
+      float w = sin(v * 0.58 - t7 * 2.6 + sin(u * 0.22) * 1.6) * cos(u * 0.16 - t7 * 0.6);
+      if (w > 0.72) col = mix(col, vec3(0.76, 0.92, 0.96), 0.75);
+      else if (w > 0.44 && th < 0.5) col = mix(col, shallow, 0.48);
+
+      // Subtle animated wind/current flow streaks (WINDCUR.DAT feel — thin delicate ripples)
+      float streak = step(0.985, sin(v * 0.45) * cos(u * 0.22 - t7 * 2.2));
+      if (streak > 0.5 && dCoast > 4.0) col = mix(col, vec3(0.82, 0.94, 0.98), 0.35);
+
+      // Shoreline surf foam
+      float surge = sin(t7 * 2.8 + u * 0.3) * 0.26;
+      if (dCoast < 0.72 + surge && dCoast > -0.2) col = foam;
+      else if (dCoast < 1.35 + surge && th < 0.38) col = mix(col, foam, 0.55);
+
+      // Ship V-wake foam behind flagship and escorts
+      vec2 fwd = normalize(vec2(0.87, 0.49));
+      vec2 right = vec2(-fwd.y, fwd.x);
+      for (int i = 0; i < 3; i++) {
+        vec2 sc = i == 0 ? vec2(0.5, 2.2) : (i == 1 ? vec2(-5.2, -0.4) : vec2(-2.8, 7.6));
+        float back = dot(sc - p, fwd);
+        float side = abs(dot(p - sc, right));
+        float wakeLen = i == 0 ? 11.5 : 8.0;
+        if (back > 1.2 && back < wakeLen) {
+          float spread = 0.55 + (back - 1.2) * 0.34;
+          if (abs(side - spread) < 0.52 && (th < 0.65 || back < 5.0)) {
+            col = mix(col, foam, clamp(1.0 - back / wakeLen, 0.25, 0.95));
+          }
+        }
+      }
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const ocean = new THREE.Mesh(oceanGeo, oceanMat);
+ocean.position.y = 0;
+scene.add(ocean);
+
+// Post-processing pixel-locked edge ink
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tColor: { value: rt.texture },
+    tDepth: { value: rt.depthTexture },
+    uTexel: { value: new THREE.Vector2(1 / LOW_W, 1 / LOW_H) },
+  },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tColor, tDepth;
+    uniform vec2 uTexel;
+    varying vec2 vUv;
+    float linD(float d) { float z = d * 2.0 - 1.0; return (2.0 * 220.0) / (221.0 - z * 219.0); }
+    void main() {
+      vec3 col = texture2D(tColor, vUv).rgb;
+      float dc = linD(texture2D(tDepth, vUv).r);
+      float edge = max(abs(dc - linD(texture2D(tDepth, vUv + vec2(uTexel.x, 0.0)).r)),
+                       abs(dc - linD(texture2D(tDepth, vUv + vec2(0.0, uTexel.y)).r)));
+      if (edge > 0.85 && dc < 130.0) col = mix(col, vec3(0.141, 0.114, 0.133), 0.72);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+function updateCityTag(id, worldPos) {
+  const v = worldPos.clone().project(camera);
+  const el = document.getElementById(id);
+  el.style.left = `${(v.x * 0.5 + 0.5) * VIEW_W}px`;
+  el.style.top = `${(-v.y * 0.5 + 0.5) * VIEW_H}px`;
+}
+
+function renderFrame(t) {
+  oceanUniforms.uTime.value = t;
+  const t7 = Math.floor(t * 7.0) / 7.0;
+  fleet.forEach((s, i) => {
+    s.position.y = 0.16 + Math.sin(t7 * 2.4 + i * 1.1) * 0.12;
+    s.rotation.z = Math.sin(t7 * 1.9 + i) * 0.04;
+    s.rotation.x = Math.cos(t7 * 1.5 + i) * 0.02;
+  });
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+  updateCityTag('tag-lisbon', pLisbon);
+  updateCityTag('tag-seville', pSeville);
+  updateCityTag('tag-ceuta', pCeuta);
+}
+
+renderFrame(2.2);
+window.__READY__ = true;
+
+let t0 = performance.now();
+function loop(now) {
+  renderFrame((now - t0) / 1000 + 2.2);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

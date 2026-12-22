@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>《大航海时代 2》方案 A 完整版 DEMO · Pixel Barista V6.2</title>
+<style>
+  :root {
+    --gold: #f5cf76;
+    --gold-dim: #b68c48;
+    --ink: #1b1318;
+    --panel-bg: linear-gradient(180deg, rgba(28, 22, 32, 0.92), rgba(16, 13, 21, 0.95));
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #14121a;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+    color: #f4e8ca; user-select: none;
+  }
+  #gl-canvas, #fx-canvas {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
+  #fx-canvas { z-index: 2; pointer-events: none; }
+  #pin-layer {
+    position: fixed; inset: 0; z-index: 5; pointer-events: none;
+  }
+  .scene-pin {
+    position: absolute; pointer-events: auto; cursor: pointer;
+    transform: translate(-50%, -100%);
+    padding: 4px 10px; font-size: 12px; font-weight: 700;
+    color: #fff6dc; text-shadow: 0 1px 0 #181116;
+    background: rgba(30, 22, 34, 0.90);
+    border: 2px solid #d6aa5e;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.45), inset 0 0 0 1px #52391c;
+    border-radius: 3px; white-space: nowrap;
+    transition: transform 0.12s ease, background 0.12s ease;
+  }
+  .scene-pin:hover {
+    background: #8c342b; border-color: #ffe39a;
+    transform: translate(-50%, -108%) scale(1.05);
+  }
+  .scene-pin::after {
+    content: ""; position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%);
+    border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-top: 6px solid #d6aa5e;
+  }
+
+  .panel {
+    background: var(--panel-bg);
+    border: 2px solid #c99d56;
+    box-shadow: inset 0 0 0 1px #5c3f1e, 0 5px 18px rgba(0,0,0,0.52);
+    border-radius: 3px;
+    text-shadow: 0 1px 0 #140e12;
+  }
+
+  /* Top HUD */
+  #hud-top-left {
+    position: fixed; top: 12px; left: 14px; z-index: 12;
+    padding: 8px 14px; min-width: 248px;
+  }
+  .loc-title { font-size: 15px; font-weight: 800; color: var(--gold); letter-spacing: 0.6px; }
+  .loc-sub { font-size: 11px; color: #d8ccb2; margin-top: 2px; }
+  .gold-num { color: #ffd46a; font-weight: 800; }
+
+  #hud-top-right {
+    position: fixed; top: 12px; right: 14px; z-index: 12;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+  }
+  .toggle-row { display: flex; gap: 4px; padding: 4px 6px; }
+  .tbtn {
+    cursor: pointer; border: 1px solid #7d6238; background: rgba(34, 28, 38, 0.9);
+    color: #dfd2b6; font-size: 11px; font-weight: 700; padding: 3px 8px;
+    border-radius: 2px; font-family: inherit;
+  }
+  .tbtn.active { background: #8c382c; border-color: #f5cf76; color: #fff6dc; }
+  .tbtn:hover:not(.active) { border-color: #d4a656; color: #fff; }
+
+  /* Ocean Wind Rose */
+  #wind-card {
+    position: fixed; top: 88px; right: 14px; z-index: 12;
+    padding: 8px 12px; display: none; align-items: center; gap: 10px;
+  }
+  .compass {
+    width: 48px; height: 48px; border-radius: 50%;
+    background: radial-gradient(circle, #2a3444 0%, #151922 100%);
+    border: 2px solid #d4a656; position: relative; flex-shrink: 0;
+  }
+  .compass span { position: absolute; top: 1px; left: 50%; transform: translateX(-50%); font-size: 9px; color: #f6cf78; }
+  .compass-needle {
+    position: absolute; left: 50%; top: 50%; width: 3px; height: 18px;
+    background: #eb5e46; transform-origin: center bottom;
+    transform: translate(-50%, -100%) rotate(130deg);
+  }
+
+  /* Battle HUD */
+  #battle-hud {
+    position: fixed; top: 96px; left: 14px; right: 14px; z-index: 11;
+    display: none; justify-content: space-between; pointer-events: none;
+  }
+  .hp-card { width: 256px; padding: 8px 12px; }
+  .hp-card.enemy { border-color: #b84a42; }
+  .hp-bar-bg { width: 100%; height: 9px; background: #141016; border: 1px solid #7d6238; margin-top: 4px; }
+  .hp-bar-fill { height: 100%; transition: width 0.25s ease; }
+
+  /* Interactive Modal Cards (Tavern / Market) */
+  #market-panel {
+    position: fixed; right: 18px; top: 94px; width: 382px; z-index: 14;
+    padding: 12px 14px; display: none;
+  }
+  .market-head {
+    display: flex; align-items: center; gap: 12px;
+    padding-bottom: 10px; border-bottom: 1px solid #6b4e2a; margin-bottom: 8px;
+  }
+  .portrait-sm {
+    width: 64px; height: 80px; border: 2px solid #d4a656; background: #1a1620;
+    image-rendering: pixelated; flex-shrink: 0;
+  }
+  .goods-row {
+    display: grid; grid-template-columns: 1fr 56px 46px 104px;
+    align-items: center; gap: 6px; padding: 6px 0;
+    border-bottom: 1px dashed rgba(190, 152, 88, 0.28); font-size: 12px;
+  }
+  .goods-btn {
+    cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700;
+    padding: 3px 6px; border: 1px solid #b88e4e; background: #2d3e34; color: #f6ead0;
+    border-radius: 2px;
+  }
+  .goods-btn.sell { background: #4a2e2c; }
+  .goods-btn:hover { border-color: #ffe294; filter: brightness(1.18); }
+
+  /* Action Pills (Tavern / Battle) */
+  #action-strip {
+    position: fixed; right: 18px; bottom: 72px; z-index: 14;
+    display: none; flex-direction: column; gap: 6px; align-items: flex-end;
+  }
+  .act-pill {
+    cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 700;
+    padding: 7px 14px; color: #fff4d8;
+    background: linear-gradient(180deg, rgba(48, 36, 32, 0.94), rgba(28, 20, 24, 0.96));
+    border: 2px solid #c99d56; box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+    border-radius: 3px;
+  }
+  .act-pill.primary { background: linear-gradient(180deg, #a63d30, #76251d); border-color: #f6d482; }
+  .act-pill:hover { filter: brightness(1.16); transform: translateX(-2px); }
+
+  /* Classic UW2 Dialogue Box */
+  #dialogue-box {
+    position: fixed; left: 16px; bottom: 70px; z-index: 15;
+    width: min(600px, calc(100vw - 260px));
+    padding: 10px 14px; display: none; gap: 14px; align-items: center;
+  }
+  .portrait-dlg {
+    width: 96px; height: 120px; border: 2px solid #e0b662;
+    box-shadow: inset 0 0 0 1px #52391c; background: #14121a;
+    image-rendering: pixelated; flex-shrink: 0;
+  }
+  .dlg-speaker { font-size: 13px; font-weight: 800; color: var(--gold); margin-bottom: 5px; }
+  .dlg-text { font-size: 13px; line-height: 1.55; color: #f6ecd4; min-height: 44px; }
+  .dlg-meta { font-size: 11px; color: #bba882; margin-top: 6px; }
+
+  /* Bottom Navigation Dock */
+  #dock {
+    position: fixed; bottom: 12px; left: 14px; right: 14px; z-index: 16;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .dock-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .dock-btn {
+    cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 700;
+    padding: 7px 13px; color: #e8dab8;
+    background: linear-gradient(180deg, rgba(34, 27, 38, 0.94), rgba(20, 16, 25, 0.96));
+    border: 2px solid #9f7c46; border-radius: 3px;
+    box-shadow: inset 0 0 0 1px #47321a, 0 3px 10px rgba(0,0,0,0.45);
+  }
+  .dock-btn.active {
+    background: linear-gradient(180deg, #9a382c, #6c221b);
+    border-color: #f8d886; color: #fff8e4;
+  }
+  .dock-btn:hover:not(.active) { border-color: #e4bc6e; color: #fff; }
+  #hint-pill {
+    padding: 6px 12px; font-size: 11px; color: #d8ccb0;
+  }
+</style>
+</head>
+<body>
+<canvas id="gl-canvas"></canvas>
+<canvas id="fx-canvas" width="640" height="360"></canvas>
+<div id="pin-layer"></div>
+
+<!-- Top Left Status -->
+<div id="hud-top-left" class="panel">
+  <div id="loc-title" class="loc-title">里斯本港 · 码头广场</div>
+  <div id="loc-sub" class="loc-sub">1522年5月17日 · 晴 · Pixel Barista V6.2</div>
+  <div class="loc-sub" style="margin-top:4px;">
+    资金：<span id="gold-val" class="gold-num">12,480</span> G
+    &nbsp;|&nbsp; 货舱：<span id="cargo-val">28</span>/120 吨
+    &nbsp;|&nbsp; 士气：<span id="morale-val">92</span>%
+  </div>
+</div>
+
+<!-- Top Right Controls -->
+<div id="hud-top-right">
+  <div class="panel toggle-row">
+    <button class="tbtn active" data-mood="day">☀️ 日光</button>
+    <button class="tbtn" data-mood="dusk">🌅 黄昏</button>
+    <button class="tbtn" data-mood="night">🌙 夜晚</button>
+  </div>
+  <div class="panel toggle-row">
+    <button class="tbtn active" data-pmode="hd">HD 重制立绘</button>
+    <button class="tbtn" data-pmode="dos">1994 DOS 原版</button>
+  </div>
+</div>
+
+<!-- Wind Card (Ocean only) -->
+<div id="wind-card" class="panel">
+  <div>
+    <div style="font-size:12px;font-weight:700;color:#f8d88e;">风向：西北 4级</div>
+    <div style="font-size:11px;color:#9cd8e8;">洋流：东南 1.5节</div>
+    <div style="font-size:11px;color:#dfd2b6;">航速：<span id="speed-val" style="color:#7ae0c8;font-weight:700;">8.4</span> 节</div>
+  </div>
+  <div class="compass"><span>N</span><div id="wind-needle" class="compass-needle"></div></div>
+</div>
+
+<!-- Battle HP HUD -->
+<div id="battle-hud">
+  <div class="panel hp-card">
+    <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:#f8d88e;">
+      <span>◆ 圣玛丽亚号 (我方)</span><span id="hero-hp-txt">100 / 100</span>
+    </div>
+    <div class="hp-bar-bg"><div id="hero-hp-bar" class="hp-bar-fill" style="width:100%;background:#5bc26e;"></div></div>
+    <div style="font-size:11px;color:#d6ccb2;margin-top:3px;">水手：64 人 &nbsp;|&nbsp; 火炮：16 门加农炮</div>
+  </div>
+  <div class="panel hp-card enemy">
+    <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:#ffaa94;">
+      <span>◆ 巴巴里海盗船 (敌方)</span><span id="foe-hp-txt">100 / 100</span>
+    </div>
+    <div class="hp-bar-bg"><div id="foe-hp-bar" class="hp-bar-fill" style="width:100%;background:#d84c42;"></div></div>
+    <div style="font-size:11px;color:#d6ccb2;margin-top:3px;">水手：<span id="foe-crew-txt">52</span> 人 &nbsp;|&nbsp; 划桨三角帆船</div>
+  </div>
+</div>
+
+<!-- Market Trading Panel -->
+<div id="market-panel" class="panel">
+  <div class="market-head">
+    <img id="market-portrait" class="portrait-sm" src="./assets/hd_kao_04.png" alt="Merchant" />
+    <div>
+      <div style="font-size:14px;font-weight:800;color:#f8d88e;">里斯本交易所 · 巴尔托洛梅乌</div>
+      <div style="font-size:11px;color:#d6ccb2;line-height:1.45;margin-top:2px;">
+        “欢迎提督！今天的青花瓷和波尔图酒行情不错，买进装船运去北非能赚一大笔！”
+      </div>
+    </div>
+  </div>
+  <div id="goods-list"></div>
+  <div style="font-size:11px;color:#bca882;margin-top:8px;display:flex;justify-content:space-between;">
+    <span>实时库存联动全局金币与货舱</span>
+    <span id="trade-feedback" style="color:#8ae0a8;"></span>
+  </div>
+</div>
+
+<!-- Context Action Strip (Tavern & Battle) -->
+<div id="action-strip"></div>
+
+<!-- Classic UW2 Dialogue Box -->
+<div id="dialogue-box" class="panel">
+  <img id="dlg-portrait" class="portrait-dlg" src="./assets/hd_kao_00.png" alt="Portrait" />
+  <div style="flex:1;">
+    <div id="dlg-speaker" class="dlg-speaker">约翰·法雷尔</div>
+    <div id="dlg-text" class="dlg-text"></div>
+    <div id="dlg-meta" class="dlg-meta">右上角可一键切换「HD 重制立绘」与「1994 DOS 原版 KAO.LZW」对比</div>
+  </div>
+</div>
+
+<!-- Bottom Navigation Dock -->
+<div id="dock">
+  <div class="dock-tabs">
+    <button class="dock-btn active" data-scene="harbor">① 里斯本码头</button>
+    <button class="dock-btn" data-scene="tavern">② 海员酒馆</button>
+    <button class="dock-btn" data-scene="market">③ 交易所</button>
+    <button class="dock-btn" data-scene="ocean">④ 远洋航行</button>
+    <button class="dock-btn" data-scene="battle">⑤ 战术海战</button>
+  </div>
+  <div id="hint-pill" class="panel">WASD / 方向键 或 点击码头移动 · 点击悬浮标记切换场景</div>
+</div>
+
+<script type="module">
+import * as THREE from '../node_modules/three/build/three.module.js';
+
+const LOGICAL_W = 640;
+const LOGICAL_H = 360;
+const VIEW_W = () => window.innerWidth || 1280;
+const VIEW_H = () => window.innerHeight || 720;
+
+const params = new URLSearchParams(location.search);
+const state = {
+  scene: ['harbor', 'tavern', 'market', 'ocean', 'battle'].includes(params.get('scene')) ? params.get('scene') : 'harbor',
+  mood: ['day', 'dusk', 'night'].includes(params.get('mood')) ? params.get('mood') : 'day',
+  pmode: params.get('pmode') === 'dos' ? 'dos' : 'hd',
+  gold: 12480,
+  morale: 92,
+  roccoRecruited: false,
+  goods: [
+    { id: 'oil', name: '橄榄油', price: 45, qty: 12 },
+    { id: 'wine', name: '波尔图酒', price: 68, qty: 10 },
+    { id: 'porcelain', name: '葡萄牙青花瓷', price: 125, qty: 4 },
+    { id: 'cinnamon', name: '肉桂香料', price: 190, qty: 2 },
+  ],
+  heroHp: 100,
+  foeHp: 100,
+  foeCrew: 52,
+  // Walkable Joao in Lisbon harbor — starts on clear right-side plaza so it never overlaps the painted NPC near steps
+  joao: { x: 468, y: 196, tx: 468, ty: 196, facing: -1, step: 0, moved: false },
+  // Steerable Caravel in Iberian ocean (640x360 pixel coords)
+  ship: { x: 235, y: 218, tx: 235, ty: 218, vx: 0.7, vy: -0.2, facing: 1 },
+  wake: [],
+  projectiles: [],
+  splashes: [],
+  shake: 0,
+  dlg: null,
+};
+
+const SCENES = {
+  harbor: { title: '里斯本港 · 码头广场', sub: '1522年5月17日 · 晴 · 2:1 等距手绘像素', hint: 'WASD / 方向键 或 点击石板行走 · 点击建筑标记进入酒馆/交易所/出海', water: true },
+  tavern: { title: '里斯本 · 海员酒馆', sub: '炉火摇曳 · 招募航海士与打听秘宝情报', hint: '点击右侧按钮请喝酒、招募洛克或查看商会委托', water: false },
+  market: { title: '里斯本 · 交易所', sub: '特产交易 · 实时联动全球金币与货舱', hint: '点击买进/卖出体验即时贸易，右上角可切换 HD/DOS 头像', water: false },
+  ocean:  { title: '伊比利亚海湾 · 远洋航行', sub: 'WINDCUR.DAT 风流驱动 · 7 FPS 步进海面', hint: 'WASD / 方向键 或 点击海面操帆航行 · 点击标牌停靠或拦截海盗', water: true },
+  battle: { title: '近海遭遇战 · 战术海战', sub: '圣玛丽亚号 vs 巴巴里海盗船 · 实时像素炮击特效', hint: '点击右侧「齐射炮击」观看像素炮弹弧线与水柱爆炸，或点击「接舷单挑」', water: true },
+};
+
+// Warm lantern/hearth pools per scene (in 640x360 normalized UV coordinates: v=0 bottom, v=1 top)
+const LIGHT_POOLS = {
+  harbor: [
+    [186/640, 1 - 196/360, 0.08],
+    [274/640, 1 - 170/360, 0.08],
+    [388/640, 1 - 210/360, 0.08],
+  ],
+  tavern: [
+    [214/640, 1 - 146/360, 0.16], // fireplace
+    [422/640, 1 - 160/360, 0.12], // hanging bar lamp
+  ],
+  market: [
+    [356/640, 1 - 150/360, 0.14],
+    [480/640, 1 - 120/360, 0.13],
+  ],
+  ocean: [
+    [320/640, 1 - 92/360, 0.07],  // Lisbon lighthouse beacon
+  ],
+  battle: [
+    [116/640, 1 - 134/360, 0.06], // flagship stern lantern
+  ],
+};
+
+// Three.js WebGL2 Setup
+const glCanvas = document.getElementById('gl-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(VIEW_W(), VIEW_H(), false);
+const scene3 = new THREE.Scene();
+const cam3 = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const loader = new THREE.TextureLoader();
+const loadTex = (url) => new Promise((res) => {
+  loader.load(url, (t) => {
+    t.magFilter = THREE.NearestFilter;
+    t.minFilter = THREE.NearestFilter;
+    t.generateMipmaps = false;
+    t.colorSpace = THREE.NoColorSpace;
+    res(t);
+  });
+});
+
+// Preload blank 1x1 dummy mask for interior scenes
+const dummyCanvas = document.createElement('canvas'); dummyCanvas.width = 1; dummyCanvas.height = 1;
+const dummyMask = new THREE.CanvasTexture(dummyCanvas);
+dummyMask.magFilter = THREE.NearestFilter; dummyMask.minFilter = THREE.NearestFilter;
+
+const [harborTex, harborMask, tavernTex, marketTex, oceanTex, oceanMask, battleTex, battleMask] = await Promise.all([
+  loadTex('./assets/harbor_640x360.png'),
+  loadTex('./assets/harbor_water_mask.png'),
+  loadTex('./assets/tavern_640x360.png'),
+  loadTex('./assets/market_640x360.png'),
+  loadTex('./assets/ocean_640x360.png'),
+  loadTex('./assets/ocean_water_mask.png'),
+  loadTex('./assets/battle_640x360.png'),
+  loadTex('./assets/battle_water_mask.png'),
+]);
+
+const TEX_MAP = {
+  harbor: { base: harborTex, mask: harborMask },
+  tavern: { base: tavernTex, mask: dummyMask },
+  market: { base: marketTex, mask: dummyMask },
+  ocean:  { base: oceanTex,  mask: oceanMask },
+  battle: { base: battleTex, mask: battleMask },
+};
+
+const shaderMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tBase: { value: harborTex },
+    tWater: { value: harborMask },
+    uTime: { value: 1.5 },
+    uSize: { value: new THREE.Vector2(LOGICAL_W, LOGICAL_H) },
+    uHasWater: { value: 1.0 },
+    uMood: { value: 0.0 }, // 0=day, 1=dusk, 2=night
+    uLight0: { value: new THREE.Vector3(0.3, 0.5, 0.1) },
+    uLight1: { value: new THREE.Vector3(0.6, 0.5, 0.1) },
+    uLight2: { value: new THREE.Vector3(-1.0, -1.0, 0.01) },
+    uShake: { value: new THREE.Vector2(0, 0) },
+  },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tBase, tWater;
+    uniform float uTime, uHasWater, uMood;
+    uniform vec2 uSize, uShake;
+    uniform vec3 uLight0, uLight1, uLight2;
+    varying vec2 vUv;
+
+    float bayer2(vec2 p) {
+      vec2 q = mod(floor(p), 2.0);
+      return (q.x + 2.0 * q.y - 2.0 * q.x * q.y) * 0.25;
+    }
+    float bayer4(vec2 p) {
+      vec2 q = mod(floor(p), 4.0);
+      return (bayer2(q) * 4.0 + bayer2(floor(q * 0.5))) * 0.25;
+    }
+
+    void main() {
+      vec2 px = floor((vUv + uShake) * uSize);
+      vec2 snapUv = clamp((px + 0.5) / uSize, 0.0, 1.0);
+      vec3 col = texture2D(tBase, snapUv).rgb;
+      float t7 = floor(uTime * 7.0) / 7.0;
+      float th = bayer2(px);
+      float th4 = bayer4(px);
+
+      // 7 FPS Stepped Pixel Water — subtle organic shimmer preserving NB3 hand-pixeled ocean art (dry_diff == 0!)
+      if (uHasWater > 0.5) {
+        vec3 wm = texture2D(tWater, snapUv).rgb;
+        if (wm.r > 0.5) {
+          float sdf = max(0.0, (wm.g * 255.0 - 64.0) / 3.0);
+          float u = dot(px, vec2(0.8944, -0.4472));
+          float v = dot(px, vec2(0.4472, 0.8944));
+          vec3 foamHi = vec3(0.88, 0.96, 0.96);
+          vec3 glintAqua = vec3(0.32, 0.78, 0.83);
+          vec3 deepTint = vec3(0.10, 0.34, 0.48);
+
+          if (sdf > 8.0) {
+            float w = sin(v * 0.28 - t7 * 2.0 + sin(u * 0.06) * 1.8) * cos(u * 0.055 + t7 * 0.35);
+            if (w > 0.88 && th < 0.5) col = mix(col, glintAqua, 0.48);
+            else if (w < -0.90 && th < 0.38) col = mix(col, deepTint, 0.22);
+            // Sparse sunlit specular glints (never uniform diagonal stripes!)
+            float sp = sin(px.x * 0.17 + t7 * 1.3 + sin(px.y * 0.11) * 2.1) * sin(px.y * 0.29 - t7 * 1.9);
+            if (sp > 0.972 && sdf > 16.0 && th < 0.65) col = mix(col, foamHi, 0.62);
+          }
+
+          // Gentle asymmetric shore surge strictly at the edge (no harsh double-outline!)
+          float phase = fract(t7 * 0.52);
+          float surge = phase < 0.38 ? sin(phase / 0.38 * 1.57) : cos((phase - 0.38) / 0.62 * 1.57);
+          float wob = sin(u * 0.18 + t7 * 1.5) * 0.8;
+          if (sdf > 1.2 && sdf < 2.2 + surge * 1.1 + wob * 0.3 && th < 0.32) {
+            col = mix(col, foamHi, 0.38);
+          }
+        }
+      }
+
+      // Dynamic 4x4 Bayer-stepped Dusk / Night Lighting (Day stays pure 1.0!)
+      float flick = 0.92 + 0.08 * sin(t7 * 17.0);
+      float glow = 0.0;
+      vec2 aspect = vec2(1.777, 1.0);
+      if (uLight0.x >= 0.0) glow = max(glow, smoothstep(uLight0.z * flick, 0.0, length((snapUv - uLight0.xy) * aspect)));
+      if (uLight1.x >= 0.0) glow = max(glow, smoothstep(uLight1.z * flick, 0.0, length((snapUv - uLight1.xy) * aspect)));
+      if (uLight2.x >= 0.0) glow = max(glow, smoothstep(uLight2.z * flick, 0.0, length((snapUv - uLight2.xy) * aspect)));
+
+      if (uMood > 0.5 && uMood < 1.5) {
+        // Golden Dusk
+        vec3 dusk = col * vec3(1.06, 0.84, 0.72) + vec3(0.06, 0.02, 0.0);
+        col = mix(col, dusk, step(th4 * 0.35, 0.85));
+        col += vec3(0.32, 0.18, 0.05) * glow * 0.75;
+      } else if (uMood >= 1.5) {
+        // Moonlit Night + Warm Lantern Pools
+        vec3 night = col * vec3(0.34, 0.44, 0.68);
+        float litStep = smoothstep(0.15, 0.85, glow + (th4 - 0.5) * 0.22);
+        col = mix(night, col * vec3(1.18, 0.92, 0.62) + vec3(0.16, 0.08, 0.02), litStep);
+      } else {
+        // Subtle hearth warmth inside interiors even in Day
+        if (uHasWater < 0.5) col += vec3(0.18, 0.10, 0.02) * glow * 0.42;
+      }
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+scene3.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), shaderMat));
+
+// 2D Crisp Pixel FX & Gameplay Layer (640x360)
+const fx = document.getElementById('fx-canvas').getContext('2d');
+fx.imageSmoothingEnabled = false;
+
+function drawJoaoSprite(x, y, step, facing) {
+  fx.save();
+  fx.translate(Math.round(x), Math.round(y));
+  if (facing < 0) fx.scale(-1, 1);
+  const bob = step % 2 === 1 ? -1 : 0;
+  // Soft ellipse shadow
+  fx.fillStyle = 'rgba(24, 20, 28, 0.42)';
+  fx.fillRect(-6, -2, 12, 4);
+  // Boots
+  fx.fillStyle = '#241d22';
+  fx.fillRect(-4, -4 + (step % 2), 3, 4);
+  fx.fillRect(1, -4 + ((step + 1) % 2), 3, 4);
+  // Trousers
+  fx.fillStyle = '#364462';
+  fx.fillRect(-4, -9 + bob, 8, 5);
+  // Crimson doublet & gold trim
+  fx.fillStyle = '#241d22'; fx.fillRect(-5, -17 + bob, 10, 9);
+  fx.fillStyle = '#a82f28'; fx.fillRect(-4, -16 + bob, 8, 7);
+  fx.fillStyle = '#f2e8cf'; fx.fillRect(-1, -16 + bob, 2, 6);
+  fx.fillStyle = '#ecc05a'; fx.fillRect(-4, -11 + bob, 8, 1);
+  // Head & blonde hair
+  fx.fillStyle = '#241d22'; fx.fillRect(-4, -24 + bob, 8, 8);
+  fx.fillStyle = '#f0be96'; fx.fillRect(-3, -22 + bob, 6, 5);
+  fx.fillStyle = '#e8ba58'; fx.fillRect(-3, -24 + bob, 6, 3);
+  fx.fillStyle = '#241d22'; fx.fillRect(-2, -20 + bob, 1, 2); fx.fillRect(1, -20 + bob, 1, 2);
+  // Plumed cavalier hat
+  fx.fillStyle = '#241d22'; fx.fillRect(-6, -26 + bob, 12, 3);
+  fx.fillStyle = '#2e3f64'; fx.fillRect(-5, -25 + bob, 10, 2);
+  fx.fillStyle = '#fff5dc'; fx.fillRect(3, -28 + bob, 4, 3);
+  fx.restore();
+}
+
+function drawCaravelSprite(x, y, facing, t7) {
+  const bob = Math.round(Math.sin(t7 * 2.8) * 0.8);
+  fx.save();
+  fx.translate(Math.round(x), Math.round(y + bob));
+  if (facing < 0) fx.scale(-1, 1);
+  // Crisp water shadow & hull foam
+  fx.fillStyle = 'rgba(14, 38, 56, 0.48)';
+  fx.fillRect(-18, 2, 36, 5);
+  fx.fillStyle = '#e8f6f6';
+  fx.fillRect(-18, 1, 7, 1); fx.fillRect(-9, 2, 14, 1); fx.fillRect(10, 1, 8, 1);
+  // Planked wooden hull + curved prow
+  fx.fillStyle = '#241d22';
+  fx.fillRect(-16, -7, 30, 9);
+  fx.fillRect(14, -6, 4, 6);
+  fx.fillRect(18, -8, 4, 2); // bowsprit
+  fx.fillStyle = '#5e3920'; fx.fillRect(-15, -6, 28, 7);
+  fx.fillStyle = '#7d4e2d'; fx.fillRect(-15, -6, 28, 4);
+  fx.fillStyle = '#dca84a'; fx.fillRect(-15, -4, 28, 1);
+  // Gunports
+  fx.fillStyle = '#241d22';
+  for (const gx of [-6, -1, 4, 9]) fx.fillRect(gx, -2, 2, 2);
+  // Raised ornate stern castle
+  fx.fillStyle = '#241d22'; fx.fillRect(-17, -13, 11, 7);
+  fx.fillStyle = '#8b5834'; fx.fillRect(-16, -12, 9, 5);
+  fx.fillStyle = '#dca84a'; fx.fillRect(-16, -12, 9, 1);
+  fx.fillStyle = '#ffe082'; fx.fillRect(-14, -10, 2, 2); fx.fillRect(-10, -10, 2, 2);
+  // Rigging ropes
+  fx.fillStyle = 'rgba(36, 29, 34, 0.65)';
+  fx.fillRect(-8, -22, 1, 12); fx.fillRect(12, -16, 1, 9);
+  // Masts
+  fx.fillStyle = '#3b2416'; fx.fillRect(-1, -30, 2, 24);
+  fx.fillStyle = '#3b2416'; fx.fillRect(8, -22, 2, 16);
+  // Main billowing cream sail + crimson Cross of Christ
+  fx.fillStyle = '#241d22'; fx.fillRect(-8, -26, 15, 14);
+  fx.fillStyle = '#f8f0d8'; fx.fillRect(-7, -25, 13, 12);
+  fx.fillStyle = '#e4d4b2'; fx.fillRect(-7, -25, 2, 12);
+  fx.fillStyle = '#b42e28';
+  fx.fillRect(-2, -23, 3, 8); fx.fillRect(-4, -20, 7, 2);
+  fx.fillStyle = '#f8f0d8'; fx.fillRect(-1, -22, 1, 6);
+  // Fore sail
+  fx.fillStyle = '#241d22'; fx.fillRect(5, -19, 9, 9);
+  fx.fillStyle = '#f8f0d8'; fx.fillRect(6, -18, 7, 7);
+  fx.fillStyle = '#b42e28'; fx.fillRect(9, -17, 1, 5); fx.fillRect(7, -15, 5, 1);
+  // Fluttering crimson pennant
+  fx.fillStyle = '#241d22'; fx.fillRect(0, -32, 8, 4);
+  fx.fillStyle = '#c8342a'; fx.fillRect(1, -31, 6, 2);
+  fx.restore();
+}
+
+function drawBattleGrid() {
+  // Subtle tactical isometric diamond range grid around hero ship
+  fx.strokeStyle = 'rgba(232, 246, 255, 0.20)';
+  fx.lineWidth = 1;
+  const cx = 192, cy = 192, tw = 56, th = 28;
+  for (let gx = -2; gx <= 4; gx++) {
+    for (let gy = -2; gy <= 2; gy++) {
+      const px = cx + (gx - gy) * (tw / 2);
+      const py = cy + (gx + gy) * (th / 2);
+      if (px < 40 || px > 600 || py < 60 || py > 310) continue;
+      fx.beginPath();
+      fx.moveTo(px, py - th / 2);
+      fx.lineTo(px + tw / 2, py);
+      fx.lineTo(px, py + th / 2);
+      fx.lineTo(px - tw / 2, py);
+      fx.closePath();
+      fx.stroke();
+    }
+  }
+}
+
+// UI Builders
+function getCargo() { return state.goods.reduce((a, g) => a + g.qty, 0); }
+function portraitSrc(id) { return `./assets/${state.pmode === 'dos' ? 'dos' : 'hd'}_kao_${id}.png`; }
+
+function refreshHeader() {
+  document.getElementById('loc-title').textContent = SCENES[state.scene].title;
+  document.getElementById('loc-sub').textContent = SCENES[state.scene].sub;
+  document.getElementById('hint-pill').textContent = SCENES[state.scene].hint;
+  document.getElementById('gold-val').textContent = state.gold.toLocaleString();
+  document.getElementById('cargo-val').textContent = getCargo();
+  document.getElementById('morale-val').textContent = state.morale;
+  document.getElementById('market-portrait').src = portraitSrc('04');
+  if (state.dlg) {
+    document.getElementById('dlg-portrait').src = portraitSrc(state.dlg.kao);
+  }
+}
+
+function showDialogue(kao, speaker, text) {
+  state.dlg = { kao, speaker, text };
+  const box = document.getElementById('dialogue-box');
+  box.style.display = 'flex';
+  document.getElementById('dlg-portrait').src = portraitSrc(kao);
+  document.getElementById('dlg-speaker').textContent = speaker;
+  document.getElementById('dlg-text').textContent = text;
+}
+function hideDialogue() {
+  state.dlg = null;
+  document.getElementById('dialogue-box').style.display = 'none';
+}
+
+function renderPins() {
+  const layer = document.getElementById('pin-layer');
+  layer.innerHTML = '';
+  const pins = state.scene === 'harbor' ? [
+    { x: 162, y: 120, label: '◆ 交易所', go: 'market' },
+    { x: 318, y: 102, label: '◆ 海员酒馆', go: 'tavern' },
+    { x: 356, y: 268, label: '▶ 出海航行', go: 'ocean' },
+  ] : state.scene === 'ocean' ? [
+    { x: 300, y: 118, label: '◆ 停靠里斯本港', go: 'harbor' },
+    { x: 452, y: 224, label: '▶ 拦截海盗舰队', go: 'battle' },
+  ] : [];
+
+  for (const p of pins) {
+    const el = document.createElement('div');
+    el.className = 'scene-pin';
+    el.textContent = p.label;
+    el.style.left = `${(p.x / LOGICAL_W) * 100}%`;
+    el.style.top = `${(p.y / LOGICAL_H) * 100}%`;
+    el.onclick = () => switchScene(p.go);
+    layer.appendChild(el);
+  }
+}
+
+function renderMarket() {
+  const list = document.getElementById('goods-list');
+  list.innerHTML = '';
+  for (const g of state.goods) {
+    const row = document.createElement('div');
+    row.className = 'goods-row';
+    row.innerHTML = `
+      <span style="font-weight:700;color:#f6e8c8;">${g.name}</span>
+      <span style="color:#f5cf76;">${g.price} G</span>
+      <span style="color:#a4d8e8;">×${g.qty}</span>
+      <div style="display:flex;gap:4px;justify-content:flex-end;">
+        <button class="goods-btn" data-act="buy" data-id="${g.id}">买10</button>
+        <button class="goods-btn sell" data-act="sell" data-id="${g.id}">卖10</button>
+      </div>
+    `;
+    list.appendChild(row);
+  }
+  list.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => {
+      const g = state.goods.find((x) => x.id === btn.dataset.id);
+      const fb = document.getElementById('trade-feedback');
+      if (btn.dataset.act === 'buy') {
+        const n = Math.min(10, 120 - getCargo(), Math.floor(state.gold / g.price));
+        if (n <= 0) { fb.textContent = '资金或货舱不足！'; return; }
+        state.gold -= n * g.price; g.qty += n;
+        fb.textContent = `购入 ${g.name} ×${n}`;
+      } else {
+        const n = Math.min(10, g.qty);
+        if (n <= 0) { fb.textContent = '库存为 0！'; return; }
+        state.gold += n * g.price; g.qty -= n;
+        fb.textContent = `售出 ${g.name} ×${n} (+${n * g.price}G)`;
+      }
+      refreshHeader();
+      renderMarket();
+    };
+  });
+}
+
+function renderActions() {
+  const strip = document.getElementById('action-strip');
+  strip.innerHTML = '';
+  if (state.scene === 'tavern') {
+    strip.style.display = 'flex';
+    const items = [
+      { label: '◆ 请全馆水手喝酒 (-50G)', cls: 'primary', fn: () => {
+        if (state.gold >= 50) { state.gold -= 50; state.morale = Math.min(100, state.morale + 4); }
+        showDialogue('04', '酒馆老板', '哈哈哈！提督真是慷慨！听说最近直布罗陀海峡常有巴巴里海盗出没，顺便提醒您多带几箱橄榄油和火炮！');
+        refreshHeader();
+      }},
+      { label: state.roccoRecruited ? '★ 洛克已在舰队中' : '◆ 招募副官洛克 (Rocco)', fn: () => {
+        state.roccoRecruited = true;
+        showDialogue('02', '洛克·阿伦克尔 (首席大副)', '少爷，我跟着法雷尔家出海三十年了。您要去探索世界尽头，这把老骨头绝不会缺席！');
+        renderActions();
+      }},
+      { label: '◀ 回到码头广场', fn: () => switchScene('harbor') },
+    ];
+    for (const it of items) {
+      const b = document.createElement('button');
+      b.className = `act-pill ${it.cls || ''}`;
+      b.textContent = it.label; b.onclick = it.fn;
+      strip.appendChild(b);
+    }
+  } else if (state.scene === 'battle') {
+    strip.style.display = 'flex';
+    const items = [
+      { label: '★ 齐射右舷加农炮！', cls: 'primary', fn: fireBroadside },
+      { label: '◆ 接舷喊话 / 单挑', fn: () => {
+        showDialogue('01', '卡特琳娜·埃兰特', '葡萄牙的菜鸟舰长，识相的就乖乖交出舱里的青花瓷！否则我的弯刀可不认人！');
+      }},
+      { label: '↻ 重置海战演习', fn: () => {
+        state.heroHp = 100; state.foeHp = 100; state.foeCrew = 52;
+        updateBattleHud(); hideDialogue();
+      }},
+      { label: '◀ 返回里斯本港', fn: () => switchScene('harbor') },
+    ];
+    for (const it of items) {
+      const b = document.createElement('button');
+      b.className = `act-pill ${it.cls || ''}`;
+      b.textContent = it.label; b.onclick = it.fn;
+      strip.appendChild(b);
+    }
+  } else {
+    strip.style.display = 'none';
+  }
+}
+
+function updateBattleHud() {
+  document.getElementById('hero-hp-txt').textContent = `${state.heroHp} / 100`;
+  document.getElementById('hero-hp-bar').style.width = `${state.heroHp}%`;
+  document.getElementById('foe-hp-txt').textContent = `${state.foeHp} / 100`;
+  document.getElementById('foe-hp-bar').style.width = `${state.foeHp}%`;
+  document.getElementById('foe-crew-txt').textContent = state.foeCrew;
+}
+
+function fireBroadside() {
+  // Spawn 4 pixel cannonballs arcing from flagship gunports to pirate galley
+  for (let i = 0; i < 4; i++) {
+    state.projectiles.push({
+      sx: 175 + i * 16, sy: 158 + i * 4,
+      ex: 404 + i * 20, ey: 176 + (i % 2) * 14,
+      t: -i * 0.08,
+      dur: 0.55,
+      hit: false,
+    });
+  }
+  state.shake = 0.012;
+  if (state.foeHp > 0) {
+    state.foeHp = Math.max(0, state.foeHp - 22);
+    state.foeCrew = Math.max(0, state.foeCrew - 9);
+    updateBattleHud();
+    if (state.foeHp === 0) {
+      showDialogue('00', '约翰·法雷尔', '正中敌舰主桅！海盗船失去航行能力了，大获全胜！');
+    } else {
+      showDialogue('00', '约翰·法雷尔', '右舷炮火齐射！看准海浪间隙，再来一轮就能逼降他们！');
+    }
+  }
+}
+
+function switchScene(next) {
+  state.scene = next;
+  const pack = TEX_MAP[next];
+  shaderMat.uniforms.tBase.value = pack.base;
+  shaderMat.uniforms.tWater.value = pack.mask;
+  shaderMat.uniforms.uHasWater.value = SCENES[next].water ? 1.0 : 0.0;
+  const lights = LIGHT_POOLS[next];
+  shaderMat.uniforms.uLight0.value.set(...(lights[0] || [-1, -1, 0.01]));
+  shaderMat.uniforms.uLight1.value.set(...(lights[1] || [-1, -1, 0.01]));
+  shaderMat.uniforms.uLight2.value.set(...(lights[2] || [-1, -1, 0.01]));
+
+  document.querySelectorAll('.dock-btn').forEach((b) => b.classList.toggle('active', b.dataset.scene === next));
+  document.getElementById('market-panel').style.display = next === 'market' ? 'block' : 'none';
+  document.getElementById('wind-card').style.display = next === 'ocean' ? 'flex' : 'none';
+  document.getElementById('battle-hud').style.display = next === 'battle' ? 'flex' : 'none';
+
+  hideDialogue();
+  if (next === 'tavern') {
+    showDialogue('02', '洛克·阿伦克尔 (首席大副)', '少爷，港口外头刮起了西北顺风。要出发前不妨先请水手喝一杯提振士气，或者带我一起出海！');
+  } else if (next === 'market') {
+    renderMarket();
+  } else if (next === 'battle') {
+    updateBattleHud();
+    showDialogue('01', '卡特琳娜·埃兰特', '葡萄牙的小少爷，终于追上你们了！准备接招吧！');
+  } else if (next === 'ocean') {
+    state.wake = [];
+  }
+
+  renderPins();
+  renderActions();
+  refreshHeader();
+}
+
+// Controls
+document.querySelectorAll('.dock-btn').forEach((b) => { b.onclick = () => switchScene(b.dataset.scene); });
+document.querySelectorAll('[data-mood]').forEach((b) => {
+  b.onclick = () => {
+    state.mood = b.dataset.mood;
+    document.querySelectorAll('[data-mood]').forEach((x) => x.classList.toggle('active', x === b));
+    shaderMat.uniforms.uMood.value = state.mood === 'day' ? 0.0 : state.mood === 'dusk' ? 1.0 : 2.0;
+  };
+});
+document.querySelectorAll('[data-pmode]').forEach((b) => {
+  b.onclick = () => {
+    state.pmode = b.dataset.pmode;
+    document.querySelectorAll('[data-pmode]').forEach((x) => x.classList.toggle('active', x === b));
+    refreshHeader();
+  };
+});
+
+// Click on world to walk (Harbor) or sail (Ocean)
+window.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('.panel, .dock-btn, .scene-pin, .act-pill, .tbtn')) return;
+  const px = (e.clientX / VIEW_W()) * LOGICAL_W;
+  const py = (e.clientY / VIEW_H()) * LOGICAL_H;
+  if (state.scene === 'harbor') {
+    state.joao.tx = Math.max(96, Math.min(540, px));
+    state.joao.ty = Math.max(175, Math.min(242, py));
+  } else if (state.scene === 'ocean') {
+    state.ship.tx = Math.max(40, Math.min(600, px));
+    state.ship.ty = Math.max(142, Math.min(312, py));
+  }
+});
+
+const keys = {};
+window.addEventListener('keydown', (e) => { keys[e.key.toLowerCase()] = true; });
+window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('resize', () => renderer.setSize(VIEW_W(), VIEW_H(), false));
+
+// Initial setup
+shaderMat.uniforms.uMood.value = state.mood === 'day' ? 0.0 : state.mood === 'dusk' ? 1.0 : 2.0;
+document.querySelectorAll('[data-mood]').forEach((x) => x.classList.toggle('active', x.dataset.mood === state.mood));
+document.querySelectorAll('[data-pmode]').forEach((x) => x.classList.toggle('active', x.dataset.pmode === state.pmode));
+switchScene(state.scene);
+
+// Trigger showcase broadside if ?fx=1 (for crisp screenshot capture)
+if (params.get('fx') === '1' && state.scene === 'battle') {
+  state.projectiles = [
+    { sx: 185, sy: 162, ex: 408, ey: 178, t: 0.25, dur: 0.55, hit: false },
+    { sx: 205, sy: 166, ex: 432, ey: 186, t: 0.40, dur: 0.55, hit: false },
+    { sx: 225, sy: 170, ex: 454, ey: 180, t: 0.14, dur: 0.55, hit: false },
+  ];
+  state.splashes = [
+    { x: 422, y: 184, age: 0.16, max: 0.7 },
+    { x: 462, y: 194, age: 0.08, max: 0.7 },
+    { x: 186, y: 162, age: 0.10, max: 0.4 },
+  ];
+  state.foeHp = 78; state.foeCrew = 43;
+  updateBattleHud();
+}
+
+// Seed nice ocean wake immediately for showcase
+if (state.scene === 'ocean') {
+  for (let i = 1; i <= 14; i++) {
+    state.wake.push({ x: state.ship.x - i * 4.5, y: state.ship.y + i * 1.4, age: i * 0.08 });
+  }
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const t = now / 1000;
+  const t7 = Math.floor(t * 7.0) / 7.0;
+
+  shaderMat.uniforms.uTime.value = t;
+  if (state.shake > 0) {
+    state.shake = Math.max(0, state.shake - dt * 0.03);
+    shaderMat.uniforms.uShake.value.set((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+  } else {
+    shaderMat.uniforms.uShake.value.set(0, 0);
+  }
+
+  // Render WebGL pixel base + water + Bayer lighting
+  renderer.render(scene3, cam3);
+
+  // Render 640x360 gameplay overlay
+  fx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  if (state.scene === 'harbor') {
+    let dx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+    let dy = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+    if (dx || dy) {
+      state.joao.tx = Math.max(96, Math.min(540, state.joao.x + dx * 60 * dt));
+      state.joao.ty = Math.max(175, Math.min(242, state.joao.y + dy * 40 * dt));
+    }
+    const vx = state.joao.tx - state.joao.x;
+    const vy = state.joao.ty - state.joao.y;
+    const dist = Math.hypot(vx, vy);
+    if (dist > 2) {
+      state.joao.x += (vx / dist) * Math.min(dist, 54 * dt);
+      state.joao.y += (vy / dist) * Math.min(dist, 54 * dt);
+      state.joao.facing = vx >= 0 ? 1 : -1;
+      state.joao.step = Math.floor(t * 7.0);
+    } else {
+      state.joao.step = 0;
+    }
+    // Subtle cyan selection ring under controllable captain marker
+    if (!state.moved && state.scene === 'harbor') {
+      const pulse = 1 + Math.sin(t7 * 4.0) * 0.12;
+      fx.strokeStyle = 'rgba(120, 232, 224, 0.72)';
+      fx.lineWidth = 1;
+      fx.beginPath();
+      fx.ellipse(Math.round(state.joao.x), Math.round(state.joao.y), 9 * pulse, 4.5 * pulse, 0, 0, Math.PI * 2);
+      fx.stroke();
+    }
+    drawJoaoSprite(state.joao.x, state.joao.y, state.joao.step, state.joao.facing);
+  }
+
+  if (state.scene === 'ocean') {
+    let dx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+    let dy = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+    if (dx || dy) {
+      state.ship.tx = Math.max(40, Math.min(600, state.ship.x + dx * 90 * dt));
+      state.ship.ty = Math.max(142, Math.min(312, state.ship.y + dy * 60 * dt));
+    }
+    const vx = state.ship.tx - state.ship.x;
+    const vy = state.ship.ty - state.ship.y;
+    const dist = Math.hypot(vx, vy);
+    if (dist > 2) {
+      state.ship.x += (vx / dist) * Math.min(dist, 42 * dt);
+      state.ship.y += (vy / dist) * Math.min(dist, 42 * dt);
+      state.ship.facing = vx >= 0 ? 1 : -1;
+      if (Math.random() < 0.35) state.wake.push({ x: state.ship.x - state.ship.facing * 8, y: state.ship.y + 1, age: 0 });
+    }
+    // Draw V-wake foam
+    for (let i = state.wake.length - 1; i >= 0; i--) {
+      const w = state.wake[i];
+      w.age += dt;
+      if (w.age > 2.2) { state.wake.splice(i, 1); continue; }
+      const alpha = Math.max(0, 1 - w.age / 2.2) * 0.72;
+      const spread = 2 + w.age * 5.5;
+      fx.fillStyle = `rgba(232, 248, 248, ${alpha.toFixed(2)})`;
+      fx.fillRect(Math.round(w.x), Math.round(w.y - spread * 0.3), 3, 1);
+      fx.fillRect(Math.round(w.x - 1), Math.round(w.y + spread * 0.3), 3, 1);
+    }
+    drawCaravelSprite(state.ship.x, state.ship.y, state.ship.facing, t7);
+  }
+
+  if (state.scene === 'battle') {
+    drawBattleGrid();
+    // Cannonballs & glowing parabolic smoke arcs
+    for (let i = state.projectiles.length - 1; i >= 0; i--) {
+      const p = state.projectiles[i];
+      p.t += dt * (params.get('fx') === '1' ? 0.0 : 1.0);
+      if (p.t < 0) continue;
+      const u = Math.min(1, p.t / p.dur);
+      const x = p.sx + (p.ex - p.sx) * u;
+      const y = p.sy + (p.ey - p.sy) * u - Math.sin(u * Math.PI) * 38;
+      // Dotted smoke arc trail behind cannonball
+      for (let k = 1; k <= 5; k++) {
+        const uk = Math.max(0, u - k * 0.05);
+        const tx = p.sx + (p.ex - p.sx) * uk;
+        const ty = p.sy + (p.ey - p.sy) * uk - Math.sin(uk * Math.PI) * 38;
+        fx.fillStyle = `rgba(235, 240, 238, ${(0.62 - k * 0.1).toFixed(2)})`;
+        fx.fillRect(Math.round(tx - 1), Math.round(ty - 1), 3, 3);
+      }
+      // Crisp pixel cannonball + fiery tail
+      fx.fillStyle = '#241d22'; fx.fillRect(Math.round(x - 3), Math.round(y - 3), 6, 6);
+      fx.fillStyle = '#ff9d3b'; fx.fillRect(Math.round(x - 2), Math.round(y - 2), 4, 4);
+      fx.fillStyle = '#fff5ce'; fx.fillRect(Math.round(x - 1), Math.round(y - 1), 2, 2);
+      if (u >= 1 && !p.hit) {
+        p.hit = true;
+        state.splashes.push({ x: p.ex, y: p.ey, age: 0, max: 0.65 });
+        state.projectiles.splice(i, 1);
+      }
+    }
+    // Layered pixel explosion / smoke puff plumes (no boxy stripes!)
+    for (let i = state.splashes.length - 1; i >= 0; i--) {
+      const s = state.splashes[i];
+      s.age += dt * (params.get('fx') === '1' ? 0.0 : 1.0);
+      if (s.age >= s.max) { state.splashes.splice(i, 1); continue; }
+      const k = s.age / s.max;
+      const sx = Math.round(s.x), sy = Math.round(s.y);
+      const r = 6 + k * 9;
+      // Outer smoke puff circles
+      fx.fillStyle = '#3b3238';
+      fx.beginPath(); fx.arc(sx, sy - 4, r + 1, 0, Math.PI * 2); fx.fill();
+      fx.beginPath(); fx.arc(sx - 6, sy - 2, r * 0.65, 0, Math.PI * 2); fx.fill();
+      fx.beginPath(); fx.arc(sx + 6, sy - 3, r * 0.6, 0, Math.PI * 2); fx.fill();
+      fx.fillStyle = '#e88b3a';
+      fx.beginPath(); fx.arc(sx, sy - 3, r * 0.78, 0, Math.PI * 2); fx.fill();
+      fx.fillStyle = '#fff4c8';
+      fx.beginPath(); fx.arc(sx - 1, sy - 4, r * 0.45, 0, Math.PI * 2); fx.fill();
+      // White water splash ring at base
+      fx.fillStyle = 'rgba(232, 248, 248, 0.85)';
+      fx.fillRect(sx - 12, sy + 2, 24, 2);
+      fx.fillRect(sx - 8, sy + 4, 16, 1);
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+window.__READY__ = true;
+window.__SWITCH__ = switchScene;
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

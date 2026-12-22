@@ -1,0 +1,1002 @@
+[
+  {
+    "index": 0,
+    "name": "匕首",
+    "category": "sword",
+    "rawMeta": "000005000500",
+    "power": 5,
+    "price": 725,
+    "secretOnly": false,
+    "desc": "刀身20公分長的小刀，是護身用武器。"
+  },
+  {
+    "index": 1,
+    "name": "短劍",
+    "category": "sword",
+    "rawMeta": "00010a000a00",
+    "power": 10,
+    "price": 1350,
+    "secretOnly": false,
+    "desc": "全長80公分的短身劍，由於輕巧，被廣泛使用於混戰，但攻擊效果稍差。"
+  },
+  {
+    "index": 2,
+    "name": "長劍",
+    "category": "sword",
+    "rawMeta": "000228001400",
+    "power": 40,
+    "price": 4200,
+    "secretOnly": false,
+    "desc": "全長1公尺左右的單手用劍，中世紀的騎士們喜歡使用。"
+  },
+  {
+    "index": 3,
+    "name": "刺劍",
+    "category": "sword",
+    "rawMeta": "00031e000f01",
+    "power": 30,
+    "price": 3175,
+    "secretOnly": false,
+    "desc": "劍身細長，但不太結實，由於槍支已被普遍使用，盔甲和盾牌沒人用才出現的。"
+  },
+  {
+    "index": 4,
+    "name": "重劍",
+    "category": "sword",
+    "rawMeta": "000314000a01",
+    "power": 20,
+    "price": 2150,
+    "secretOnly": false,
+    "desc": "沒有刃，只以刺傷為目的的劍，貴族們決鬥時常用，攻擊效果低。"
+  },
+  {
+    "index": 5,
+    "name": "長刺劍",
+    "category": "sword",
+    "rawMeta": "00033c001401",
+    "power": 60,
+    "price": 5800,
+    "secretOnly": false,
+    "desc": "為了騎兵作戰時刺透敵人的盔甲而造的刀。有一定的攻擊效果。"
+  },
+  {
+    "index": 6,
+    "name": "短佩劍",
+    "category": "sword",
+    "rawMeta": "00051e000a02",
+    "power": 30,
+    "price": 2950,
+    "secretOnly": false,
+    "desc": "騎兵用的細長刃刀，可是比馬刀的攻擊效果差，價錢也便宜些。"
+  },
+  {
+    "index": 7,
+    "name": "土耳其彎刀",
+    "category": "sword",
+    "rawMeta": "000650001402",
+    "power": 80,
+    "price": 7400,
+    "secretOnly": false,
+    "desc": "刀身成流暢的曲線型，攻擊效果很高。"
+  },
+  {
+    "index": 8,
+    "name": "日本刀",
+    "category": "sword",
+    "rawMeta": "0007c8001902",
+    "power": 200,
+    "price": 17225,
+    "secretOnly": false,
+    "desc": "遙遠的日本國造的刀，銼利無比，攻擊效果極高。"
+  },
+  {
+    "index": 9,
+    "name": "短彎刀",
+    "category": "sword",
+    "rawMeta": "00080f000a03",
+    "power": 15,
+    "price": 1750,
+    "secretOnly": false,
+    "desc": "刀身四五十公分長的厚刃蠻刀，自古以來，水手們都愛使用這種刀。"
+  },
+  {
+    "index": 10,
+    "name": "闊劍",
+    "category": "sword",
+    "rawMeta": "000932001403",
+    "power": 50,
+    "price": 5000,
+    "secretOnly": false,
+    "desc": "寬身的大型劍，攻擊力不可低估，強攻時尤其有效。"
+  },
+  {
+    "index": 11,
+    "name": "青龍偃月刀",
+    "category": "sword",
+    "rawMeta": "000af0001e03",
+    "power": 240,
+    "price": 20650,
+    "secretOnly": false,
+    "desc": "中國特有的寬刃半月刀，攻擊時優勢極大，強攻特別有效。"
+  },
+  {
+    "index": 12,
+    "name": "蛇形劍",
+    "category": "sword",
+    "rawMeta": "00048c001901",
+    "power": 140,
+    "price": 12425,
+    "secretOnly": false,
+    "desc": "具有波狀劍刃的細劍，雖是裝飾用的劍，但也有一定的攻擊力。"
+  },
+  {
+    "index": 13,
+    "name": "長柄劍",
+    "category": "sword",
+    "rawMeta": "00028c001900",
+    "power": 140,
+    "price": 12425,
+    "secretOnly": false,
+    "desc": "單手或雙手都可以握的長劍，攻擊力最高的劍，價格也高。"
+  },
+  {
+    "index": 14,
+    "name": "雙刃寬刀",
+    "category": "sword",
+    "rawMeta": "000996001903",
+    "power": 150,
+    "price": 13225,
+    "secretOnly": true,
+    "desc": "蘇格蘭的高地民族愛用的寬刃刀，重約3～5公斤，是有力的強攻武器。"
+  },
+  {
+    "index": 15,
+    "name": "佩劍",
+    "category": "sword",
+    "rawMeta": "00051e000f02",
+    "power": 30,
+    "price": 3175,
+    "secretOnly": true,
+    "desc": "騎兵用的窄刃長劍，主要用於砍殺，而不是刺殺。"
+  },
+  {
+    "index": 16,
+    "name": "硬盔",
+    "category": "sword",
+    "rawMeta": "000b0a000a06",
+    "power": 10,
+    "price": 1350,
+    "secretOnly": true,
+    "desc": "用獺油處理過的革製盔甲，當時皮革製造技術已很普及，所以價格便宜。"
+  },
+  {
+    "index": 17,
+    "name": "鎊子甲",
+    "category": "sword",
+    "rawMeta": "000c14001406",
+    "power": 20,
+    "price": 2600,
+    "secretOnly": true,
+    "desc": "用小金屬環編的鎊子甲，活動自如，適用於實戰，但防禦力稍差。"
+  },
+  {
+    "index": 18,
+    "name": "短甲",
+    "category": "armor",
+    "rawMeta": "000d28001e06",
+    "power": 40,
+    "price": 4650,
+    "secretOnly": false,
+    "desc": "只蟠蓋上半身的金屬盔甲，是經過改良的品種。"
+  },
+  {
+    "index": 19,
+    "name": "連環甲",
+    "category": "armor",
+    "rawMeta": "000e50002806",
+    "power": 80,
+    "price": 8300,
+    "secretOnly": false,
+    "desc": "用金屬鏈編織，於要害處蟠蓋金屬片的盔甲。防禦力比短甲高。"
+  },
+  {
+    "index": 20,
+    "name": "四分儀",
+    "category": "armor",
+    "rawMeta": "000f28000507",
+    "power": 40,
+    "price": 3525,
+    "secretOnly": false,
+    "desc": "用於測量經緯度的儀器，但精度不高。"
+  },
+  {
+    "index": 21,
+    "name": "六分儀",
+    "category": "armor",
+    "rawMeta": "001050000207",
+    "power": 80,
+    "price": 6590,
+    "secretOnly": false,
+    "desc": "用於測量經緯度的儀器，比四分儀精度高。"
+  },
+  {
+    "index": 22,
+    "name": "經緯儀",
+    "category": "armor",
+    "rawMeta": "001178000107",
+    "power": 120,
+    "price": 9745,
+    "secretOnly": false,
+    "desc": "用於測量經緯度的儀器，性能最高。"
+  },
+  {
+    "index": 23,
+    "name": "懶錶",
+    "category": "armor",
+    "rawMeta": "001214000108",
+    "power": 20,
+    "price": 1745,
+    "secretOnly": false,
+    "desc": "小巧而便於攜帶的鐘錶。"
+  },
+  {
+    "index": 24,
+    "name": "望遠鏡",
+    "category": "armor",
+    "rawMeta": "001332000108",
+    "power": 50,
+    "price": 4145,
+    "secretOnly": false,
+    "desc": "用透鏡組合製造的航海儀器，可以擴大在海面上的觀察範圍。"
+  },
+  {
+    "index": 25,
+    "name": "貓",
+    "category": "armor",
+    "rawMeta": "001414000108",
+    "power": 20,
+    "price": 1745,
+    "secretOnly": false,
+    "desc": "活潑的小型動物，擅長捕鼠。"
+  },
+  {
+    "index": 26,
+    "name": "白虎半月刀",
+    "category": "armor",
+    "rawMeta": "000ab4001903",
+    "power": 180,
+    "price": 15625,
+    "secretOnly": false,
+    "desc": "中國特有的寬刃刀，攻擊力很強。"
+  },
+  {
+    "index": 27,
+    "name": "望遠鏡",
+    "category": "armor",
+    "rawMeta": "001332000008",
+    "power": 50,
+    "price": 4100,
+    "secretOnly": true,
+    "desc": "備用"
+  },
+  {
+    "index": 28,
+    "name": "空白",
+    "category": "armor",
+    "rawMeta": "000032000008",
+    "power": 50,
+    "price": 4100,
+    "secretOnly": true,
+    "desc": "備用"
+  },
+  {
+    "index": 29,
+    "name": "私掠許可書(P)",
+    "category": "armor",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": true,
+    "desc": "葡萄牙王國簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 30,
+    "name": "私掠許可書(S)",
+    "category": "nav",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "西班牙王國簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 31,
+    "name": "私掠許可書(O)",
+    "category": "nav",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "奧斯曼帝國簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 32,
+    "name": "私掠許可書(E)",
+    "category": "nav",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "英格蘭王國簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 33,
+    "name": "私掠許可書(I)",
+    "category": "nav",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "熱那亞共和國簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 34,
+    "name": "私掠許可書(H)",
+    "category": "nav",
+    "rawMeta": "001800000008",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "荷蘭政府簷發的，對他國進行海盜行為的許可證書。"
+  },
+  {
+    "index": 35,
+    "name": "免稅証(P)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": false,
+    "desc": "葡萄牙王國簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 36,
+    "name": "免稅証(S)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": true,
+    "desc": "西班牙王國簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 37,
+    "name": "免稅証(O)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": true,
+    "desc": "奧斯曼帝國簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 38,
+    "name": "免稅証(E)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": false,
+    "desc": "英格蘭王國簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 39,
+    "name": "免稅証(I)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": false,
+    "desc": "熱那亞共和國簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 40,
+    "name": "免稅証(H)",
+    "category": "nav",
+    "rawMeta": "001964000008",
+    "power": 0,
+    "price": 8100,
+    "secretOnly": true,
+    "desc": "荷蘭政府簷發的，在本國領土內購買商品免稅的許可證書。"
+  },
+  {
+    "index": 41,
+    "name": "老鼠藥",
+    "category": "nav",
+    "rawMeta": "001505000109",
+    "power": 0,
+    "price": 545,
+    "secretOnly": true,
+    "desc": "滅鼠的靈藥。"
+  },
+  {
+    "index": 42,
+    "name": "聖香油",
+    "category": "figurehead",
+    "rawMeta": "00160a000109",
+    "power": 0,
+    "price": 945,
+    "secretOnly": false,
+    "desc": "祈穫用的香油，對付暴風雨有奇效。"
+  },
+  {
+    "index": 43,
+    "name": "強血蕖",
+    "category": "figurehead",
+    "rawMeta": "00170a000109",
+    "power": 0,
+    "price": 945,
+    "secretOnly": false,
+    "desc": "長期航海患上壟血病時，用此藥特別見效。"
+  },
+  {
+    "index": 44,
+    "name": "王冠",
+    "category": "figurehead",
+    "rawMeta": "001eb80b010a",
+    "power": 0,
+    "price": 14865,
+    "secretOnly": false,
+    "desc": "艾克斯王國傳下來的珍寶之一，由純金製成，表面鑲有寶石，藝術價值無法估計。"
+  },
+  {
+    "index": 45,
+    "name": "聖香油",
+    "category": "figurehead",
+    "rawMeta": "00160a000109",
+    "power": 0,
+    "price": 945,
+    "secretOnly": false,
+    "desc": "贖罪狀"
+  },
+  {
+    "index": 46,
+    "name": "贖罪狀",
+    "category": "figurehead",
+    "rawMeta": "00000a000009",
+    "power": 0,
+    "price": 900,
+    "secretOnly": false,
+    "desc": "免罪狀"
+  },
+  {
+    "index": 47,
+    "name": "免罪符",
+    "category": "figurehead",
+    "rawMeta": "00000a000009",
+    "power": 0,
+    "price": 900,
+    "secretOnly": false,
+    "desc": "備用"
+  },
+  {
+    "index": 48,
+    "name": "空白",
+    "category": "figurehead",
+    "rawMeta": "00000a000009",
+    "power": 0,
+    "price": 900,
+    "secretOnly": false,
+    "desc": "備用"
+  },
+  {
+    "index": 49,
+    "name": "空白",
+    "category": "figurehead",
+    "rawMeta": "00000a000009",
+    "power": 0,
+    "price": 900,
+    "secretOnly": false,
+    "desc": "備用"
+  },
+  {
+    "index": 50,
+    "name": "真絲披肩",
+    "category": "figurehead",
+    "rawMeta": "00201e00030a",
+    "power": 0,
+    "price": 2635,
+    "secretOnly": false,
+    "desc": "遙遠的中國出產的真絲披肩。"
+  },
+  {
+    "index": 51,
+    "name": "華服",
+    "category": "figurehead",
+    "rawMeta": "00215000080a",
+    "power": 0,
+    "price": 6860,
+    "secretOnly": false,
+    "desc": "用中國絲編織成的民族服裝，很漂亮。"
+  },
+  {
+    "index": 52,
+    "name": "純銀頭飾",
+    "category": "figurehead",
+    "rawMeta": "00263200050a",
+    "power": 0,
+    "price": 4325,
+    "secretOnly": false,
+    "desc": "刻有精緻浮雕的銀製髮飾。"
+  },
+  {
+    "index": 53,
+    "name": "銀梳",
+    "category": "gift",
+    "rawMeta": "002264000a0a",
+    "power": 0,
+    "price": 8550,
+    "secretOnly": false,
+    "desc": "銀製束髮用的裝飾梳。"
+  },
+  {
+    "index": 54,
+    "name": "貂皮大氅",
+    "category": "gift",
+    "rawMeta": "001b78000c0a",
+    "power": 0,
+    "price": 10240,
+    "secretOnly": false,
+    "desc": "貂皮短大衣，由於白貂只能在北極捕獲，故被視為珍品。"
+  },
+  {
+    "index": 55,
+    "name": "珠冠",
+    "category": "gift",
+    "rawMeta": "00232800040a",
+    "power": 0,
+    "price": 3480,
+    "secretOnly": false,
+    "desc": "中心裝有藍寶石，用於裝飾前額。"
+  },
+  {
+    "index": 56,
+    "name": "鳳羽團扇",
+    "category": "gift",
+    "rawMeta": "00241e00030a",
+    "power": 0,
+    "price": 2635,
+    "secretOnly": false,
+    "desc": "由許多孔雀羽毛製成的扇子。"
+  },
+  {
+    "index": 57,
+    "name": "絲帶",
+    "category": "gift",
+    "rawMeta": "00250a00020a",
+    "power": 0,
+    "price": 990,
+    "secretOnly": false,
+    "desc": "色彩鮮艷的絲帶。"
+  },
+  {
+    "index": 58,
+    "name": "天鵝絨大氅",
+    "category": "gift",
+    "rawMeta": "001b3200050a",
+    "power": 0,
+    "price": 4325,
+    "secretOnly": false,
+    "desc": "天鵝絨製的艷麗的長毛衣。"
+  },
+  {
+    "index": 59,
+    "name": "鑽石王冠",
+    "category": "gift",
+    "rawMeta": "001ee803640b",
+    "power": 0,
+    "price": 23160,
+    "secretOnly": false,
+    "desc": "鑲有大粒鑽石的皇冠。"
+  },
+  {
+    "index": 60,
+    "name": "珍珠手鐲",
+    "category": "gift",
+    "rawMeta": "001c64000a0b",
+    "power": 0,
+    "price": 8550,
+    "secretOnly": false,
+    "desc": "用只有在南洋才能收集到的大粒黑珍珠製成的手鐲。"
+  },
+  {
+    "index": 61,
+    "name": "紅寶石髮簪",
+    "category": "gift",
+    "rawMeta": "0027f401320b",
+    "power": 0,
+    "price": 21870,
+    "secretOnly": false,
+    "desc": "在前端鑲有雞蛋大小紅寶石的髮簪。"
+  },
+  {
+    "index": 62,
+    "name": "銀燭臺",
+    "category": "gift",
+    "rawMeta": "00281e00030b",
+    "power": 0,
+    "price": 2635,
+    "secretOnly": false,
+    "desc": "銀製的燭臺。"
+  },
+  {
+    "index": 63,
+    "name": "翡翠百寶箱",
+    "category": "gift",
+    "rawMeta": "001fc800140b",
+    "power": 0,
+    "price": 17000,
+    "secretOnly": false,
+    "desc": "從翡翠原石上精心雕出的小箱。"
+  },
+  {
+    "index": 64,
+    "name": "寶冠",
+    "category": "gift",
+    "rawMeta": "001ef4013c0b",
+    "power": 0,
+    "price": 22320,
+    "secretOnly": false,
+    "desc": "精工細做的純金皇冠。"
+  },
+  {
+    "index": 65,
+    "name": "金手鐲",
+    "category": "gift",
+    "rawMeta": "001c96000f0b",
+    "power": 0,
+    "price": 12775,
+    "secretOnly": false,
+    "desc": "用細小的金鏈編成的手鐲。"
+  },
+  {
+    "index": 66,
+    "name": "藍寶石戒指",
+    "category": "consumable",
+    "rawMeta": "001db400140b",
+    "power": 0,
+    "price": 15400,
+    "secretOnly": false,
+    "desc": "鑲有大粒藍寶石的戒指。"
+  },
+  {
+    "index": 67,
+    "name": "孔雀石小箱",
+    "category": "consumable",
+    "rawMeta": "001f50000a0b",
+    "power": 0,
+    "price": 6950,
+    "secretOnly": false,
+    "desc": "從孔雀石上精心雕出的小箱。"
+  },
+  {
+    "index": 68,
+    "name": "白銀胸花",
+    "category": "consumable",
+    "rawMeta": "0029c800140b",
+    "power": 0,
+    "price": 17000,
+    "secretOnly": false,
+    "desc": "白銀製的胸花。"
+  },
+  {
+    "index": 69,
+    "name": "紅寶石戒指",
+    "category": "consumable",
+    "rawMeta": "001ddc00190b",
+    "power": 0,
+    "price": 18825,
+    "secretOnly": false,
+    "desc": "鑲有大粒紅寶石的戒指。"
+  },
+  {
+    "index": 70,
+    "name": "106",
+    "category": "consumable",
+    "rawMeta": "00160000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "生髮劑。哥本哈根的摩力斯伯爵委託尋找之物。"
+  },
+  {
+    "index": 71,
+    "name": "班達第",
+    "category": "consumable",
+    "rawMeta": "00160000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "生髮劑。哥本哈根的摩力斯伯爵委託尋找之物。"
+  },
+  {
+    "index": 72,
+    "name": "查克斯",
+    "category": "consumable",
+    "rawMeta": "00160000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "生髮劑。哥本哈根的摩力斯伯爵委託尋找之物。"
+  },
+  {
+    "index": 73,
+    "name": "村正妖刀",
+    "category": "consumable",
+    "rawMeta": "0007d80e2802",
+    "power": 0,
+    "price": 19180,
+    "secretOnly": false,
+    "desc": "日本古代刀匠村正鍛造的名刀，具有最高的攻擊力，適合砍殺。"
+  },
+  {
+    "index": 74,
+    "name": "神劍",
+    "category": "consumable",
+    "rawMeta": "0002100e2800",
+    "power": 0,
+    "price": 3180,
+    "secretOnly": false,
+    "desc": "刀身刻有神聖文字的劍，是攻擊力最高的劍。"
+  },
+  {
+    "index": 75,
+    "name": "聖騎士甲",
+    "category": "consumable",
+    "rawMeta": "000e70174606",
+    "power": 0,
+    "price": 12210,
+    "secretOnly": false,
+    "desc": "名甲冑師孟他努凝聚葡萄牙開國英雄阿方索力量的盔甲，能防住任何劍的攻擊。"
+  },
+  {
+    "index": 76,
+    "name": "聖騎士劍",
+    "category": "consumable",
+    "rawMeta": "0004d80e2801",
+    "power": 0,
+    "price": 19180,
+    "secretOnly": false,
+    "desc": "出自兵器師米開朗基羅之手，無與倫比的名刀。"
+  },
+  {
+    "index": 77,
+    "name": "魔刀",
+    "category": "consumable",
+    "rawMeta": "0006f00a1e02",
+    "power": 0,
+    "price": 20650,
+    "secretOnly": false,
+    "desc": "凝聚破壟神西瓦力量的寶刀，斬殺威力無比。"
+  },
+  {
+    "index": 78,
+    "name": "艾羅爾寶甲",
+    "category": "consumable",
+    "rawMeta": "000db80b3706",
+    "power": 0,
+    "price": 17295,
+    "secretOnly": false,
+    "desc": "哥本哈根的名甲冑師埃洛爾精心製成的，防禦力很高。"
+  },
+  {
+    "index": 79,
+    "name": "預備",
+    "category": "consumable",
+    "rawMeta": "000000000000",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "備用"
+  },
+  {
+    "index": 80,
+    "name": "假面地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有純金面具所在地的古地圖。"
+  },
+  {
+    "index": 81,
+    "name": "祭壇地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有翡翠祭壇所在地的古地圖。"
+  },
+  {
+    "index": 82,
+    "name": "雕像地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有古代神雕像所在地的古地圖。"
+  },
+  {
+    "index": 83,
+    "name": "石板地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有黑曜石石板所在地的古地圖。"
+  },
+  {
+    "index": 84,
+    "name": "水晶玉地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有暗黑神水晶球所在地的古地圖。"
+  },
+  {
+    "index": 85,
+    "name": "火燄之壺地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有火燄壺所在地的古地圖。"
+  },
+  {
+    "index": 86,
+    "name": "魔劍地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有破壟神寶劍所在地的古地圖。"
+  },
+  {
+    "index": 87,
+    "name": "藏金圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有金質獎章所示地的古地圖。"
+  },
+  {
+    "index": 88,
+    "name": "聖人寶杖地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "標有聖人之杖所在地的古地圖。"
+  },
+  {
+    "index": 89,
+    "name": "古地圖",
+    "category": "treasure",
+    "rawMeta": "001a0000000c",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "備用"
+  },
+  {
+    "index": 90,
+    "name": "純金假面",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "據說是2000年前滅亡的某古代王國用於祭祀的純金面具，考古價值極高。"
+  },
+  {
+    "index": 91,
+    "name": "翡翠祭壇",
+    "category": "treasure",
+    "rawMeta": "001f0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "每邊長約30公分的翡翠製小型祭壇，在中心部位有一能存放上供用活物心臟的小坑。"
+  },
+  {
+    "index": 92,
+    "name": "古神雕像",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "高約40公分形態奇異的像，有三只眼，分別用紅寶石，藍寶石和鑽石鑲嵌。"
+  },
+  {
+    "index": 93,
+    "name": "黑曜石石板",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "漆黑半透明的石板，表面記載有古代文字，但不能解讀，可能是用於祈穫方面。"
+  },
+  {
+    "index": 94,
+    "name": "暗黑神水晶玉",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "直徑約20公分的中心部帶藍色的水晶球，用於占卜，但不知其用法。"
+  },
+  {
+    "index": 95,
+    "name": "火燄之壺",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "周圍刻有火燄狀花紋的古代土器，壁厚，呈黑褐色。"
+  },
+  {
+    "index": 96,
+    "name": "破壟神寶劍",
+    "category": "treasure",
+    "rawMeta": "00040000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "手把為黃金，並鑲有寶石的短劍，刀刃為黑曜石，有多處殘破。"
+  },
+  {
+    "index": 97,
+    "name": "黃金藏寶圖",
+    "category": "treasure",
+    "rawMeta": "002a0000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "暗示黃金境埃爾・德・拉德的存在地點的黃金製垂飾，表面用印加式手法雕出神的臉部。"
+  },
+  {
+    "index": 98,
+    "name": "聖人寶杖",
+    "category": "treasure",
+    "rawMeta": "00270000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "顯示艾克斯王國國王地位的手杖。建立新的艾克斯王國的必需之物，受冒險家約翰的委託找到它。"
+  },
+  {
+    "index": 99,
+    "name": "最後的財寶",
+    "category": "treasure",
+    "rawMeta": "00000000000d",
+    "power": 0,
+    "price": 120,
+    "secretOnly": false,
+    "desc": "喂! 請您別再——"
+  }
+]

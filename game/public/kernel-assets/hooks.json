@@ -1,0 +1,451 @@
+[
+ {
+  "name": "menu_load",
+  "seg": 11785,
+  "off": 22442,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "menu_open",
+  "seg": 4074,
+  "off": 17453,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   41304,
+   41292,
+   41312
+  ],
+  "flags": 769
+ },
+ {
+  "name": "menu_result",
+  "seg": 4074,
+  "off": 17565,
+  "orig": "a162",
+  "prologue": "a162a1",
+  "displaced": 3,
+  "stub": "a162a1",
+  "last": "mov ax, word ptr [0xa162]",
+  "fetch": [
+   41312,
+   41304,
+   41292
+  ],
+  "flags": 769
+ },
+ {
+  "name": "facility_enter",
+  "seg": 4074,
+  "off": 47603,
+  "orig": "8b85",
+  "prologue": "8b8512a6",
+  "displaced": 4,
+  "stub": "8b8512a6",
+  "last": "mov ax, word ptr [di - 0x59ee]",
+  "fetch": [
+   3246,
+   4789
+  ],
+  "flags": 1025
+ },
+ {
+  "name": "town_after_step",
+  "seg": 4074,
+  "off": 47130,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3252,
+   3254,
+   3256,
+   3258
+  ],
+  "flags": 769
+ },
+ {
+  "name": "save_game",
+  "seg": 4074,
+  "off": 28240,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1330,
+   1331,
+   1332,
+   1333
+  ],
+  "flags": 769
+ },
+ {
+  "name": "load_game",
+  "seg": 4074,
+  "off": 27807,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246,
+   4789
+  ],
+  "flags": 769
+ },
+ {
+  "name": "sea_scene",
+  "seg": 0,
+  "off": 34079,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246
+  ],
+  "flags": 769
+ },
+ {
+  "name": "port_scene_enter",
+  "seg": 0,
+  "off": 35923,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246,
+   3247
+  ],
+  "flags": 769
+ },
+ {
+  "name": "story_lookup",
+  "seg": 11785,
+  "off": 21633,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1036,
+   1037
+  ],
+  "flags": 769
+ },
+ {
+  "name": "story_eval",
+  "seg": 11785,
+  "off": 21323,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1036,
+   1037,
+   1042,
+   3422
+  ],
+  "flags": 769
+ },
+ {
+  "name": "wait_input",
+  "seg": 4074,
+  "off": 16096,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "print_str",
+  "seg": 0,
+  "off": 19356,
+  "orig": "568b",
+  "prologue": "568bf3",
+  "displaced": 3,
+  "stub": "568bf3",
+  "last": "mov si, bx",
+  "fetch": [
+   35354,
+   35356,
+   35366,
+   35367
+  ],
+  "flags": 771
+ },
+ {
+  "name": "draw_glyph",
+  "seg": 0,
+  "off": 18144,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "key_raw",
+  "seg": 0,
+  "off": 16331,
+  "orig": "8bf0",
+  "prologue": "8bf0",
+  "displaced": 2,
+  "stub": "8bf0",
+  "last": "mov si, ax",
+  "fetch": [],
+  "flags": 513
+ },
+ {
+  "name": "key_code",
+  "seg": 0,
+  "off": 16478,
+  "orig": "8846",
+  "prologue": "8846ff",
+  "displaced": 3,
+  "stub": "8846ff",
+  "last": "mov byte ptr [bp - 1], al",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "port_read_input",
+  "seg": 4074,
+  "off": 47814,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "sea_menu",
+  "seg": 8153,
+  "off": 4510,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246,
+   1333
+  ],
+  "flags": 769
+ },
+ {
+  "name": "sea_turn",
+  "seg": 8153,
+  "off": 4728,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1333
+  ],
+  "flags": 769
+ },
+ {
+  "name": "arrive_port",
+  "seg": 4074,
+  "off": 49369,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246,
+   3247
+  ],
+  "flags": 769
+ },
+ {
+  "name": "naval_battle",
+  "seg": 0,
+  "off": 64761,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3414,
+   3552
+  ],
+  "flags": 769
+ },
+ {
+  "name": "battle_round",
+  "seg": 0,
+  "off": 65080,
+  "orig": "5756",
+  "prologue": "5756",
+  "displaced": 2,
+  "stub": "5756",
+  "last": "push si",
+  "fetch": [
+   39931,
+   1333
+  ],
+  "flags": 513
+ },
+ {
+  "name": "duel",
+  "seg": 4074,
+  "off": 11546,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   39931
+  ],
+  "flags": 769
+ },
+ {
+  "name": "message_wait",
+  "seg": 0,
+  "off": 22977,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [],
+  "flags": 769
+ },
+ {
+  "name": "draw_graphic",
+  "seg": 0,
+  "off": 23389,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   984
+  ],
+  "flags": 769
+ },
+ {
+  "name": "draw_portrait",
+  "seg": 0,
+  "off": 31965,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   47224,
+   47225
+  ],
+  "flags": 769
+ },
+ {
+  "name": "window_draw",
+  "seg": 0,
+  "off": 29528,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1334
+  ],
+  "flags": 769
+ },
+ {
+  "name": "window_pop",
+  "seg": 0,
+  "off": 31085,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   1334
+  ],
+  "flags": 769
+ },
+ {
+  "name": "text_window_init",
+  "seg": 0,
+  "off": 36611,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   3246,
+   4789
+  ],
+  "flags": 769
+ },
+ {
+  "name": "story_text_clear",
+  "seg": 11785,
+  "off": 15325,
+  "orig": "b807",
+  "prologue": "b80700",
+  "displaced": 3,
+  "stub": "b80700",
+  "last": "mov ax, 7",
+  "fetch": [
+   47220,
+   47223,
+   47224,
+   47225
+  ],
+  "flags": 769
+ },
+ {
+  "name": "play_music",
+  "seg": 0,
+  "off": 38512,
+  "orig": "558b",
+  "prologue": "558bec",
+  "displaced": 3,
+  "stub": "558bec",
+  "last": "mov bp, sp",
+  "fetch": [
+   35870
+  ],
+  "flags": 769
+ }
+]

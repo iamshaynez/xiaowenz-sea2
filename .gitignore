@@ -1,0 +1,27 @@
+# OS & editor files
+.DS_Store
+._*
+
+# Dependencies & build artifacts
+**/node_modules/
+game/dist/
+dist/
+
+# Large vendored toolchains (e.g., ghidra.zip, jdk.tar.gz)
+tools/vendor/
+
+# Temporary previews, QA captures, and disassembly dumps
+out/
+
+# Local agent / plugin state
+.video_agent/
+
+# Python caches
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Environment & logs
+.env
+.env.*
+*.log

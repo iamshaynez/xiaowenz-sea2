@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Demo B — Three.js 实时 3D HD-2D 像素微缩港口（里斯本）</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #141c28;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+    user-select: none;
+  }
+  #stage {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
+  .hud {
+    position: fixed; pointer-events: none; z-index: 10;
+    color: #f4e6c4; text-shadow: 0 2px 0 #1b1318, 1px 0 0 #1b1318, -1px 0 0 #1b1318;
+  }
+  .hud-panel {
+    background: linear-gradient(180deg, rgba(28, 22, 30, 0.88), rgba(18, 15, 22, 0.92));
+    border: 2px solid #c99d56;
+    box-shadow: inset 0 0 0 1px #5c3f1e, 0 4px 14px rgba(0,0,0,0.45);
+    padding: 8px 14px;
+    border-radius: 3px;
+  }
+  .hud-top-left { top: 14px; left: 16px; display: flex; flex-direction: column; gap: 3px; }
+  .hud-title { font-size: 16px; font-weight: 700; letter-spacing: 1px; color: #f8d88e; }
+  .hud-sub { font-size: 12px; color: #d8ccb4; }
+  .hud-top-right { top: 14px; right: 16px; text-align: right; }
+  .hud-badge {
+    display: inline-block; padding: 2px 8px; margin-bottom: 3px;
+    background: #9e352b; border: 1px solid #e6be72;
+    font-size: 11px; font-weight: 700; color: #fff1cf; letter-spacing: 0.5px;
+  }
+  .hud-bottom {
+    bottom: 14px; left: 16px; right: 16px;
+    display: flex; justify-content: space-between; align-items: flex-end;
+  }
+  .hud-actions { display: flex; gap: 8px; }
+  .action-btn {
+    padding: 6px 12px; font-size: 12px; font-weight: 600;
+    background: rgba(34, 28, 36, 0.88); border: 2px solid #b88e4e;
+    color: #f4e2bc; box-shadow: inset 0 0 0 1px #4f361b;
+  }
+  .action-btn.active { background: #7b3529; border-color: #f2cf84; color: #fff7e0; }
+  .hud-stats { font-size: 12px; color: #e2d4b4; line-height: 1.5; }
+  .gold { color: #f7cf6a; font-weight: 700; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="hud hud-top-left hud-panel">
+  <div class="hud-title">里斯本港 · 伊比利亚海域</div>
+  <div class="hud-sub">1522年5月17日 晴 · <span id="mood-label">黄金时刻 HD-2D</span></div>
+</div>
+
+<div class="hud hud-top-right hud-panel">
+  <div class="hud-badge">方案 B · Three.js 实时 3D HD-2D</div>
+  <div class="hud-sub">640×360 像素锁格 · 7 FPS 步进水体 · 实时阴影</div>
+</div>
+
+<div class="hud hud-bottom">
+  <div class="hud-panel hud-stats">
+    <div>提督：约翰·法雷尔 &nbsp;|&nbsp; 资金：<span class="gold">12,480 金币</span></div>
+    <div>港口规模：商业 840 · 工业 720 &nbsp;|&nbsp; 舰队：轻型帆船 ×2</div>
+  </div>
+  <div class="hud-actions">
+    <div class="action-btn active">码头广场</div>
+    <div class="action-btn">交易所</div>
+    <div class="action-btn">酒馆</div>
+    <div class="action-btn">造船厂</div>
+    <div class="action-btn">出海航行</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from '../node_modules/three/build/three.module.js';
+
+const params = new URLSearchParams(location.search);
+const mood = params.get('mood') === 'day' ? 'day' : 'golden';
+document.getElementById('mood-label').textContent = mood === 'day' ? '地中海正午日光' : '黄金时刻 HD-2D';
+
+const LOW_W = 640;
+const LOW_H = 360;
+const VIEW_W = window.innerWidth || 1280;
+const VIEW_H = window.innerHeight || 720;
+
+const canvas = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setSize(VIEW_W, VIEW_H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+// Note: NoToneMapping + bright Mediterranean daylight keeps colors crisp & pixel-art vivid!
+
+// Offscreen 640x360 pixel-locked render target with DepthTexture for crisp silhouette ink
+const rt = new THREE.WebGLRenderTarget(LOW_W, LOW_H, {
+  minFilter: THREE.NearestFilter,
+  magFilter: THREE.NearestFilter,
+  format: THREE.RGBAFormat,
+  depthBuffer: true,
+});
+rt.depthTexture = new THREE.DepthTexture(LOW_W, LOW_H);
+rt.depthTexture.type = THREE.UnsignedIntType;
+
+const scene = new THREE.Scene();
+const skyColor = mood === 'day' ? 0x6ea9cf : 0xe49d6a;
+scene.background = new THREE.Color(skyColor);
+scene.fog = new THREE.FogExp2(mood === 'day' ? 0x87b9d6 : 0xd88c66, mood === 'day' ? 0.011 : 0.015);
+
+// Low-FOV HD-2D diorama perspective camera (pulled back slightly to frame roofs, tower & full ships)
+const camera = new THREE.PerspectiveCamera(28, LOW_W / LOW_H, 1.0, 160);
+camera.position.set(25, 19.5, 29);
+camera.lookAt(-0.6, 2.2, 0.8);
+
+// Procedural pixel-art texture generator (crisp NearestFilter, zero mipmap blur)
+function makeTex(w, h, drawFn, repeatX = 1, repeatY = 1) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  drawFn(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  return tex;
+}
+
+const seedRng = (s) => () => {
+  s = (s * 1664525 + 1013904223) >>> 0;
+  return s / 4294967296;
+};
+
+// Textures
+const cobbleTex = makeTex(64, 64, (ctx, w, h) => {
+  const rng = seedRng(42);
+  ctx.fillStyle = '#9e9c96';
+  ctx.fillRect(0, 0, w, h);
+  const shades = ['#b4b1aa', '#aba8a1', '#bcb8b0', '#a29f99', '#c1bdb4'];
+  for (let row = 0; row < 8; row++) {
+    const off = (row % 2) * 8;
+    for (let col = -1; col < 5; col++) {
+      ctx.fillStyle = shades[Math.floor(rng() * shades.length)];
+      const x = col * 16 + off;
+      const y = row * 8;
+      ctx.fillRect(x + 1, y + 1, 14, 6);
+      ctx.fillStyle = '#cbc7be';
+      ctx.fillRect(x + 1, y + 1, 13, 1);
+      ctx.fillStyle = '#7b7874';
+      ctx.fillRect(x + 1, y + 7, 14, 1);
+    }
+  }
+}, 5, 4);
+
+const seawallTex = makeTex(64, 32, (ctx, w, h) => {
+  const rng = seedRng(99);
+  ctx.fillStyle = '#6c6a66';
+  ctx.fillRect(0, 0, w, h);
+  const shades = ['#8d8a84', '#827f7a', '#98948d', '#787670'];
+  for (let r = 0; r < 4; r++) {
+    const off = (r % 2) * 8;
+    for (let c = -1; c < 5; c++) {
+      ctx.fillStyle = shades[Math.floor(rng() * shades.length)];
+      ctx.fillRect(c * 16 + off + 1, r * 8 + 1, 14, 6);
+      ctx.fillStyle = '#a8a49c';
+      ctx.fillRect(c * 16 + off + 1, r * 8 + 1, 14, 1);
+    }
+  }
+  // Tidal moss darkening near bottom
+  for (let x = 0; x < w; x++) {
+    const mh = 5 + Math.floor(rng() * 5);
+    ctx.fillStyle = '#3f5a52';
+    ctx.fillRect(x, h - mh, 1, mh);
+    ctx.fillStyle = '#2d4440';
+    ctx.fillRect(x, h - 2, 1, 2);
+  }
+}, 3, 1);
+
+const roofTex = makeTex(32, 32, (ctx, w, h) => {
+  const rng = seedRng(77);
+  ctx.fillStyle = '#6a2e22';
+  ctx.fillRect(0, 0, w, h);
+  const shades = ['#b9573b', '#a84930', '#c76444', '#9a3e28'];
+  for (let y = 0; y < h; y += 8) {
+    for (let x = 0; x < w; x += 8) {
+      ctx.fillStyle = shades[Math.floor(rng() * shades.length)];
+      ctx.fillRect(x + 1, y, 6, 7);
+      ctx.fillStyle = '#d87b56';
+      ctx.fillRect(x + 2, y + 1, 2, 5);
+      ctx.fillStyle = '#5c261c';
+      ctx.fillRect(x, y + 7, 8, 1);
+      ctx.fillRect(x + 7, y, 1, 8);
+    }
+  }
+}, 3, 2);
+
+const makeWallTex = (baseHex, trimHex, litWindows) => makeTex(64, 64, (ctx, w, h) => {
+  const rng = seedRng(baseHex.length * 13 + (litWindows ? 7 : 3));
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, w, h);
+  // Subtle stucco grain
+  for (let i = 0; i < 160; i++) {
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(60,48,42,0.07)';
+    ctx.fillRect(Math.floor(rng() * w), Math.floor(rng() * h), 2, 1);
+  }
+  // Portuguese cobalt-blue azulejo wainscoting
+  ctx.fillStyle = trimHex;
+  ctx.fillRect(0, h - 16, w, 16);
+  ctx.fillStyle = '#ece6d8';
+  for (let y = h - 15; y < h; y += 4) {
+    for (let x = 0; x < w; x += 4) {
+      ctx.fillRect(x + 1, y + 1, 2, 2);
+    }
+  }
+  ctx.fillStyle = '#241d22';
+  ctx.fillRect(0, h - 17, w, 1);
+  ctx.fillRect(0, 0, w, 2);
+  // Two shuttered upper windows
+  for (const wx of [12, 40]) {
+    ctx.fillStyle = '#241d22';
+    ctx.fillRect(wx - 2, 14, 16, 20);
+    ctx.fillStyle = '#48685c'; // shutters
+    ctx.fillRect(wx - 5, 14, 3, 19);
+    ctx.fillRect(wx + 14, 14, 3, 19);
+    ctx.fillStyle = litWindows ? '#ffbe58' : '#2f4558';
+    ctx.fillRect(wx, 16, 12, 16);
+    if (litWindows) {
+      ctx.fillStyle = '#ffe99f';
+      ctx.fillRect(wx + 2, 18, 8, 10);
+    } else {
+      ctx.fillStyle = '#6da0be';
+      ctx.fillRect(wx + 1, 17, 3, 12);
+    }
+    ctx.fillStyle = '#241d22';
+    ctx.fillRect(wx + 5, 16, 2, 16);
+    ctx.fillRect(wx, 23, 12, 2);
+    // Stone sill
+    ctx.fillStyle = '#b9b4aa';
+    ctx.fillRect(wx - 3, 33, 18, 3);
+  }
+  // Arched wooden doorway bottom center
+  ctx.fillStyle = '#241d22';
+  ctx.fillRect(24, 42, 16, 22);
+  ctx.fillStyle = '#6d472c';
+  ctx.fillRect(26, 44, 12, 20);
+  ctx.fillStyle = '#4d2f1a';
+  ctx.fillRect(31, 44, 2, 20);
+  ctx.fillStyle = '#d4a656';
+  ctx.fillRect(34, 54, 2, 2);
+}, 1, 1);
+
+const plankTex = makeTex(32, 32, (ctx, w, h) => {
+  const rng = seedRng(12);
+  ctx.fillStyle = '#4a311f';
+  ctx.fillRect(0, 0, w, h);
+  const shades = ['#7c5436', '#6e492e', '#885d3d', '#644228'];
+  for (let y = 0; y < h; y += 4) {
+    ctx.fillStyle = shades[Math.floor(rng() * shades.length)];
+    ctx.fillRect(0, y, w, 3);
+    ctx.fillStyle = '#976c4a';
+    ctx.fillRect(0, y, w, 1);
+    ctx.fillStyle = '#241d22';
+    ctx.fillRect(Math.floor(rng() * w), y, 1, 3);
+  }
+}, 2, 4);
+
+const hullTex = makeTex(64, 32, (ctx, w, h) => {
+  const rng = seedRng(55);
+  const shades = ['#623c24', '#56331e', '#6f4529', '#4a2b18'];
+  for (let y = 0; y < h; y += 4) {
+    ctx.fillStyle = shades[Math.floor(rng() * shades.length)];
+    ctx.fillRect(0, y, w, 3);
+    ctx.fillStyle = '#241d22';
+    ctx.fillRect(0, y + 3, w, 1);
+  }
+  // Golden decorative trim stripe & gunports
+  ctx.fillStyle = '#d9a44b';
+  ctx.fillRect(0, 8, w, 2);
+  ctx.fillStyle = '#241d22';
+  for (let x = 8; x < w; x += 14) {
+    ctx.fillRect(x, 14, 6, 5);
+  }
+}, 1, 1);
+
+const sailTex = makeTex(48, 48, (ctx, w, h) => {
+  ctx.fillStyle = '#f2e8cf';
+  ctx.fillRect(0, 0, w, h);
+  // Subtle vertical canvas seam lines
+  ctx.fillStyle = '#dfd0af';
+  for (let x = 6; x < w; x += 8) ctx.fillRect(x, 0, 1, h);
+  // Border ink
+  ctx.strokeStyle = '#5a4332';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, w - 2, h - 2);
+  // Red Portuguese Cross of Christ
+  ctx.fillStyle = '#a82c26';
+  ctx.fillRect(19, 10, 10, 28);
+  ctx.fillRect(10, 19, 28, 10);
+  ctx.fillRect(16, 8, 16, 4);
+  ctx.fillRect(16, 36, 16, 4);
+  ctx.fillRect(8, 16, 4, 16);
+  ctx.fillRect(36, 16, 4, 16);
+  ctx.fillStyle = '#f4ebd4';
+  ctx.fillRect(22, 13, 4, 22);
+  ctx.fillRect(13, 22, 22, 4);
+}, 1, 1);
+
+const awningTex = makeTex(32, 16, (ctx, w, h) => {
+  for (let x = 0; x < w; x += 8) {
+    ctx.fillStyle = (x / 8) % 2 === 0 ? '#ae3b32' : '#f0e5cc';
+    ctx.fillRect(x, 0, 8, h);
+  }
+  ctx.fillStyle = '#241d22';
+  ctx.fillRect(0, h - 2, w, 2);
+}, 2, 1);
+
+// Pixel character sprite generator (32x48 crisp sprite with #241d22 outline)
+function makeCharSprite(coatColor, hatColor, hairColor, pantsColor, hasPlume = false) {
+  const c = document.createElement('canvas');
+  c.width = 24; c.height = 36;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const p = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); };
+
+  // Boots & legs
+  p(8, 30, 3, 5, '#241d22'); p(13, 30, 3, 5, '#241d22');
+  p(9, 31, 2, 3, '#3b281c'); p(13, 31, 2, 3, '#3b281c');
+  p(8, 24, 8, 7, '#241d22');
+  p(9, 24, 3, 6, pantsColor); p(12, 24, 3, 6, pantsColor);
+  // Torso / doublet
+  p(6, 14, 12, 12, '#241d22');
+  p(7, 15, 10, 10, coatColor);
+  p(11, 15, 2, 9, '#f2e4c2'); // shirt front
+  p(7, 22, 10, 2, '#5c3c22'); // belt
+  p(11, 22, 2, 2, '#f2c85c'); // buckle
+  // Arms
+  p(4, 15, 3, 8, '#241d22'); p(5, 16, 2, 6, coatColor);
+  p(17, 15, 3, 8, '#241d22'); p(17, 16, 2, 6, coatColor);
+  p(5, 22, 2, 2, '#f0be96'); p(17, 22, 2, 2, '#f0be96');
+  // Head
+  p(7, 6, 10, 9, '#241d22');
+  p(8, 7, 8, 7, '#f2c29b');
+  p(8, 7, 8, 2, hairColor);
+  p(8, 9, 2, 3, hairColor);
+  p(14, 9, 2, 3, hairColor);
+  // Eyes
+  p(9, 10, 2, 2, '#241d22'); p(13, 10, 2, 2, '#241d22');
+  // Hat
+  p(5, 4, 14, 4, '#241d22');
+  p(6, 5, 12, 2, hatColor);
+  p(8, 2, 8, 3, hatColor);
+  if (hasPlume) {
+    p(15, 1, 5, 3, '#fff3d4');
+    p(17, 0, 3, 2, '#e6b85c');
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Pixel tree foliage billboard
+function makeTreeSprite(type) {
+  const c = document.createElement('canvas');
+  c.width = 48; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  if (type === 'cypress') {
+    ctx.fillStyle = '#4a311e'; ctx.fillRect(22, 46, 4, 16);
+    const cols = ['#1a3520', '#2b5531', '#3f7641', '#5a944e'];
+    for (let y = 6; y < 50; y++) {
+      const t = (y - 6) / 44;
+      const hw = Math.max(2, Math.round(Math.sin(Math.pow(t, 0.72) * Math.PI) * 10));
+      ctx.fillStyle = cols[0]; ctx.fillRect(24 - hw - 1, y, hw * 2 + 2, 1);
+      ctx.fillStyle = cols[1]; ctx.fillRect(24 - hw, y, hw * 2, 1);
+      if (hw > 3) {
+        ctx.fillStyle = cols[2]; ctx.fillRect(24 - hw + 1, y, Math.max(1, hw), 1);
+        ctx.fillStyle = cols[3]; ctx.fillRect(24 - hw + 2, y, Math.max(1, Math.floor(hw * 0.45)), 1);
+      }
+    }
+  } else {
+    ctx.fillStyle = '#241d22'; ctx.fillRect(21, 36, 6, 24);
+    ctx.fillStyle = '#5c3c24'; ctx.fillRect(22, 36, 4, 24);
+    const blobs = [[24, 24, 16], [14, 28, 10], [34, 27, 10], [18, 16, 10], [30, 17, 10]];
+    for (const [bx, by, br] of blobs) {
+      ctx.fillStyle = '#1b3522'; ctx.beginPath(); ctx.arc(bx, by, br + 1, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const [bx, by, br] of blobs) {
+      ctx.fillStyle = '#335d3b'; ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#56874f'; ctx.beginPath(); ctx.arc(bx - 2, by - 2, br * 0.7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#80ad64'; ctx.beginPath(); ctx.arc(bx - 4, by - 4, br * 0.35, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Lighting — front-left sun illuminates building facades, sails & cobbles vividly!
+const sunColor = mood === 'day' ? 0xfffaf0 : 0xffd08e;
+const sunIntensity = mood === 'day' ? 2.1 : 2.3;
+const sun = new THREE.DirectionalLight(sunColor, sunIntensity);
+sun.position.set(mood === 'day' ? 14 : -12, mood === 'day' ? 24 : 16, mood === 'day' ? 22 : 24);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -28;
+sun.shadow.camera.right = 28;
+sun.shadow.camera.top = 28;
+sun.shadow.camera.bottom = -28;
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+const hemi = new THREE.HemisphereLight(
+  mood === 'day' ? 0xdcf0ff : 0xffe0be,
+  mood === 'day' ? 0x5c6e88 : 0x523e5e,
+  mood === 'day' ? 1.35 : 1.05
+);
+scene.add(hemi);
+scene.add(new THREE.AmbientLight(mood === 'day' ? 0xdde8f4 : 0x806058, mood === 'day' ? 0.55 : 0.48));
+
+// Warm tavern & lantern point lights (pop beautifully in golden hour!)
+const lampIntensity = mood === 'day' ? 1.2 : 8.5;
+function addLantern(x, y, z) {
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 0.14), new THREE.MeshLambertMaterial({ color: 0x2a242b }));
+  post.position.set(x, y + 1.1, z);
+  post.castShadow = true;
+  scene.add(post);
+  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.4, 0.36), new THREE.MeshBasicMaterial({ color: 0xffe094 }));
+  bulb.position.set(x, y + 2.35, z);
+  scene.add(bulb);
+  const pt = new THREE.PointLight(0xffb454, lampIntensity, 11, 1.5);
+  pt.position.set(x, y + 2.3, z);
+  scene.add(pt);
+}
+
+// Build Quay Plaza & Waterfront
+function box(w, h, d, x, y, z, mat) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y + h / 2, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+
+const cobbleMat = new THREE.MeshLambertMaterial({ map: cobbleTex });
+const seawallMat = new THREE.MeshLambertMaterial({ map: seawallTex });
+const roofMat = new THREE.MeshLambertMaterial({ map: roofTex });
+const trimMat = new THREE.MeshLambertMaterial({ color: 0xc9c3b8 });
+const plankMat = new THREE.MeshLambertMaterial({ map: plankTex });
+const darkWoodMat = new THREE.MeshLambertMaterial({ color: 0x4b2f1d });
+const lit = mood === 'golden';
+
+// Main Quay + Side Pier Terrace
+box(26, 1.8, 13, -3.0, -0.2, -5.5, seawallMat);
+const plazaTop = new THREE.Mesh(new THREE.BoxGeometry(26.1, 0.18, 13.1), cobbleMat);
+plazaTop.position.set(-3.0, 1.65, -5.5);
+plazaTop.receiveShadow = true;
+scene.add(plazaTop);
+
+box(10, 1.8, 12, -11.0, -0.2, 6.5, seawallMat);
+const sideTop = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.18, 12.1), cobbleMat);
+sideTop.position.set(-11.0, 1.65, 6.5);
+sideTop.receiveShadow = true;
+scene.add(sideTop);
+
+// Coping stones along quay edges
+box(20.2, 0.25, 0.45, 0.0, 1.65, 1.0, trimMat);
+box(0.45, 0.25, 12.0, -6.0, 1.65, 6.5, trimMat);
+
+// Breakwater + Stone Lighthouse on the right horizon
+box(9.0, 1.3, 3.0, 14.0, -0.2, -8.5, seawallMat);
+const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.5, 6.8, 10), new THREE.MeshLambertMaterial({ color: 0xe6dfd0 }));
+lhBase.position.set(17.2, 4.4, -8.5);
+lhBase.castShadow = true;
+scene.add(lhBase);
+const lhBand = new THREE.Mesh(new THREE.CylinderGeometry(1.22, 1.3, 1.2, 10), new THREE.MeshLambertMaterial({ color: 0xa63a32 }));
+lhBand.position.set(17.2, 5.2, -8.5);
+scene.add(lhBand);
+const lhLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.95, 8), new THREE.MeshBasicMaterial({ color: 0xffe49c }));
+lhLamp.position.set(17.2, 8.2, -8.5);
+scene.add(lhLamp);
+const lhCap = new THREE.Mesh(new THREE.ConeGeometry(1.15, 1.3, 8), roofMat);
+lhCap.position.set(17.2, 9.3, -8.5);
+scene.add(lhCap);
+
+// Buildings
+function addBuilding(x, z, w, h, d, wallHex, trimHex, hasBellTower = false, isLit = false) {
+  const wallMat = new THREE.MeshLambertMaterial({ map: makeWallTex(wallHex, trimHex, isLit) });
+  box(w, h, d, x, 1.72, z, wallMat);
+  box(w + 0.3, 0.28, d + 0.3, x, 1.72 + h, z, trimMat);
+  const shape = new THREE.Shape();
+  shape.moveTo(-d / 2 - 0.45, 0);
+  shape.lineTo(0, 2.2);
+  shape.lineTo(d / 2 + 0.45, 0);
+  shape.closePath();
+  const rg = new THREE.ExtrudeGeometry(shape, { depth: w + 0.7, bevelEnabled: false });
+  rg.rotateY(Math.PI / 2);
+  rg.translate(-(w + 0.7) / 2, 0, 0);
+  const roof = new THREE.Mesh(rg, roofMat);
+  roof.position.set(x, 1.72 + h + 0.25, z);
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+  scene.add(roof);
+
+  if (hasBellTower) {
+    box(2.8, 3.6, 2.8, x - w * 0.22, 1.72 + h + 0.2, z - 0.4, wallMat);
+    const dome = new THREE.Mesh(new THREE.ConeGeometry(2.15, 2.6, 4), new THREE.MeshLambertMaterial({ color: 0x3b6796 }));
+    dome.rotation.y = Math.PI / 4;
+    dome.position.set(x - w * 0.22, 1.72 + h + 5.1, z - 0.4);
+    dome.castShadow = true;
+    scene.add(dome);
+    // Gold cross finial
+    box(0.14, 1.0, 0.14, x - w * 0.22, 1.72 + h + 6.3, z - 0.4, new THREE.MeshBasicMaterial({ color: 0xf4ca64 }));
+  }
+}
+
+addBuilding(-8.2, -7.8, 7.6, 5.2, 5.0, '#eae1d0', '#33679e', true, lit);  // Navigator Guild
+addBuilding(-0.2, -8.2, 6.8, 4.1, 4.6, '#dfc59c', '#3c6b94', false, true); // Harbor Tavern
+addBuilding(6.6, -7.4, 5.6, 3.8, 4.4, '#e5dccb', '#9c4536', false, lit);   // Merchant Exchange
+addBuilding(-11.4, 2.8, 5.2, 3.6, 6.0, '#e3d9c6', '#33679e', false, lit);  // Harbor Warehouse
+// Background hillside terrace & cypress silhouettes
+const hillMat = new THREE.MeshLambertMaterial({ color: mood === 'day' ? 0x5c8046 : 0x546840 });
+box(38, 4.0, 8, -2, -0.2, -16.2, hillMat);
+box(28, 3.2, 5, -6, 3.8, -17.5, hillMat);
+
+// Wooden Harbor Pier & Stairs
+for (let i = 0; i < 4; i++) {
+  box(2.6, 0.28, 0.65, 1.5, 0.72 + (3 - i) * 0.24, 1.2 + i * 0.42, trimMat);
+}
+box(3.0, 0.28, 9.6, 1.5, 0.72, 6.6, plankMat);
+for (const pz of [3.2, 5.8, 8.4, 10.8]) {
+  for (const px of [0.25, 2.75]) {
+    box(0.32, 1.9, 0.32, px, -0.4, pz, darkWoodMat);
+  }
+}
+// Market stall & cargo
+const awning = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.25, 2.3), new THREE.MeshLambertMaterial({ map: awningTex }));
+awning.position.set(-4.6, 3.75, -1.6);
+awning.rotation.x = 0.22;
+awning.castShadow = true;
+scene.add(awning);
+for (const ox of [-6.2, -3.0]) {
+  for (const oz of [-2.5, -0.7]) box(0.14, 2.1, 0.14, ox, 1.72, oz, darkWoodMat);
+}
+for (const [bx, by, bz] of [[-2.0, 1.72, -2.0], [-1.3, 1.72, -1.7], [-6.8, 1.72, 4.6], [2.2, 1.0, 7.6], [0.8, 1.0, 4.5]]) {
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.82, 8), darkWoodMat);
+  barrel.position.set(bx, by + 0.41, bz);
+  barrel.castShadow = true;
+  scene.add(barrel);
+}
+box(0.9, 0.72, 0.9, -4.4, 1.72, -1.8, plankMat);
+box(0.7, 0.62, 0.7, -4.1, 2.44, -1.8, new THREE.MeshLambertMaterial({ color: 0xc29e6c }));
+
+// Lanterns
+addLantern(3.4, 1.72, 0.2);
+addLantern(-3.0, 1.72, 0.2);
+addLantern(-6.8, 1.72, 8.2);
+addLantern(1.5, 1.0, 10.6);
+
+// 3D Pixel-Textured Portuguese Caravel Fleet
+const ships = [];
+function buildCaravel(x, z, rotY, scale = 1.0, sailsOpen = true) {
+  const g = new THREE.Group();
+  g.position.set(x, 0.15, z);
+  g.rotation.y = rotY;
+  g.scale.setScalar(scale);
+
+  const hullMat = new THREE.MeshLambertMaterial({ map: hullTex });
+  const sailMat = new THREE.MeshLambertMaterial({ map: sailTex, side: THREE.DoubleSide });
+
+  const keel = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.35, 6.2), hullMat);
+  keel.position.y = 0.55; keel.castShadow = true; g.add(keel);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.2, 5.8), plankMat);
+  deck.position.y = 1.25; g.add(deck);
+  // Stern castle
+  const stern = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.35, 2.1), hullMat);
+  stern.position.set(0, 1.85, -2.0); stern.castShadow = true; g.add(stern);
+  // Stern glowing lantern window
+  const sWin = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.45, 0.08), new THREE.MeshBasicMaterial({ color: 0xffd274 }));
+  sWin.position.set(0, 2.0, -3.06); g.add(sWin);
+  // Bow sprit
+  const bow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 2.6), darkWoodMat);
+  bow.position.set(0, 1.75, 3.8); bow.rotation.x = -0.35; g.add(bow);
+
+  // Main mast + sail
+  const mast = new THREE.Mesh(new THREE.BoxGeometry(0.22, 6.0, 0.22), darkWoodMat);
+  mast.position.set(0, 4.1, 0.2); mast.castShadow = true; g.add(mast);
+  const foreMast = new THREE.Mesh(new THREE.BoxGeometry(0.18, 4.6, 0.18), darkWoodMat);
+  foreMast.position.set(0, 3.4, 2.0); foreMast.castShadow = true; g.add(foreMast);
+  const mizMast = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.8, 0.15), darkWoodMat);
+  mizMast.position.set(0, 4.1, -1.9); g.add(mizMast);
+
+  if (sailsOpen) {
+    // Curved billowing pixel sail
+    const sGeo = new THREE.PlaneGeometry(3.5, 3.4, 6, 4);
+    const pos = sGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const sy = pos.getY(i) / 1.7;
+      const sx = pos.getX(i) / 1.75;
+      pos.setZ(i, Math.cos(sx * 1.1) * Math.cos(sy * 1.1) * 0.65);
+    }
+    sGeo.computeVertexNormals();
+    const mainSail = new THREE.Mesh(sGeo, sailMat);
+    mainSail.position.set(0, 4.7, 0.35);
+    mainSail.castShadow = true;
+    g.add(mainSail);
+
+    const fGeo = new THREE.PlaneGeometry(2.5, 2.3, 4, 3);
+    const fPos = fGeo.attributes.position;
+    for (let i = 0; i < fPos.count; i++) {
+      fPos.setZ(i, Math.cos(fPos.getX(i) / 1.25) * 0.45);
+    }
+    fGeo.computeVertexNormals();
+    const foreSail = new THREE.Mesh(fGeo, sailMat);
+    foreSail.position.set(0, 4.0, 2.15);
+    foreSail.castShadow = true;
+    g.add(foreSail);
+  } else {
+    const furled = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.42, 0.42), new THREE.MeshLambertMaterial({ color: 0xeee2c5 }));
+    furled.position.set(0, 5.2, 0.3); g.add(furled);
+    const furled2 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.35, 0.35), new THREE.MeshLambertMaterial({ color: 0xeee2c5 }));
+    furled2.position.set(0, 4.1, 2.1); g.add(furled2);
+  }
+  // Red pennant
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.42), new THREE.MeshBasicMaterial({ color: 0xb63228, side: THREE.DoubleSide }));
+  flag.position.set(0.65, 6.9, 0.2); g.add(flag);
+
+  scene.add(g);
+  ships.push(g);
+}
+
+buildCaravel(6.4, 7.6, -0.45, 1.05, true);
+buildCaravel(11.6, 0.8, 0.15, 0.86, false);
+
+// 2D Pixel-Art Characters & Mediterranean Trees (Billboards casting real shadows!)
+function addBillboard(tex, x, y, z, w, h) {
+  const mat = new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  m.position.set(x, y + h / 2, z);
+  m.castShadow = true;
+  m.lookAt(camera.position.x, m.position.y, camera.position.z);
+  scene.add(m);
+  return m;
+}
+
+const oliveTex = makeTreeSprite('olive');
+const cypressTex = makeTreeSprite('cypress');
+addBillboard(oliveTex, -8.2, 1.72, -1.6, 4.2, 5.4);
+addBillboard(cypressTex, -5.2, 1.72, -5.0, 2.8, 5.2);
+addBillboard(cypressTex, 3.6, 1.72, -5.4, 2.6, 4.9);
+addBillboard(oliveTex, 10.6, 1.72, -5.0, 3.8, 4.9);
+
+// Joao (crimson doublet + plumed hat), sailor, merchant
+const joaoTex = makeCharSprite('#a62d28', '#2c3d62', '#d8a654', '#384664', true);
+const sailorTex = makeCharSprite('#365d82', '#9e382e', '#5c3c24', '#d8cfb8', false);
+const merchTex = makeCharSprite('#496a3d', '#6e4c2a', '#64442c', '#4a3d34', false);
+addBillboard(joaoTex, 1.4, 1.75, -0.2, 1.35, 2.0);
+addBillboard(sailorTex, 1.6, 1.0, 6.2, 1.25, 1.9);
+addBillboard(merchTex, -3.8, 1.75, -0.6, 1.25, 1.9);
+
+// Real-Time Stepped 7 FPS Pixel Water Shader (Pixel Barista Water & 2.5D style!)
+const waterUniforms = {
+  uTime: { value: 0 },
+  uSunDir: { value: sun.position.clone().normalize() },
+  uDeepColor: { value: new THREE.Color(mood === 'day' ? 0x165178 : 0x173c5c) },
+  uMidColor: { value: new THREE.Color(mood === 'day' ? 0x267e99 : 0x256b82) },
+  uShallowColor: { value: new THREE.Color(mood === 'day' ? 0x45aab0 : 0x3b8f96) },
+  uFoamColor: { value: new THREE.Color(mood === 'day' ? 0xeaf4f2 : 0xf4e4c8) },
+  uGlintColor: { value: new THREE.Color(mood === 'day' ? 0xf8f6dc : 0xffca78) },
+};
+const waterGeo = new THREE.PlaneGeometry(140, 140, 1, 1);
+waterGeo.rotateX(-Math.PI / 2);
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms,
+  vertexShader: `
+    varying vec3 vWorld;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    uniform vec3 uDeepColor, uMidColor, uShallowColor, uFoamColor, uGlintColor;
+    varying vec3 vWorld;
+
+    float bayer2(vec2 p) {
+      vec2 q = mod(floor(p), 2.0);
+      return (q.x + 2.0 * q.y - 2.0 * q.x * q.y) * 0.25;
+    }
+
+    void main() {
+      // Quantize world coords & time to 7 FPS stepped pixel craft
+      float t7 = floor(uTime * 7.0) / 7.0;
+      vec2 p = floor(vWorld.xz * 4.5) / 4.5;
+      float th = bayer2(vWorld.xz * 4.5);
+
+      // Approximate coastal distance to L-shaped quay & breakwater
+      float dQuayMain = max(max(p.x - 10.0, -16.0 - p.x), max(p.y - 1.0, -12.0 - p.y));
+      float dQuaySide = max(max(p.x + 6.0, -16.0 - p.x), max(p.y - 12.5, -1.0 - p.y));
+      float dPier = max(max(abs(p.x - 1.5) - 1.5, abs(p.y - 6.6) - 4.8), -10.0);
+      float dCoast = min(min(dQuayMain, dQuaySide), dPier);
+
+      // Depth gradient with 2x2 Bayer dithering
+      float shallow = clamp(1.0 - dCoast / 7.5, 0.0, 1.0);
+      float mid = clamp(1.0 - dCoast / 24.0, 0.0, 1.0);
+      vec3 col = uDeepColor;
+      if (mid > th * 0.9 + 0.1) col = uMidColor;
+      if (shallow > th * 0.75 + 0.25) col = uShallowColor;
+
+      // Anisotropic elongated wavelets parallel to coast (gentle, natural spacing — never polka-dots!)
+      float w1 = sin(p.x * 0.42 + t7 * 2.1 + sin(p.y * 0.35) * 1.4) * cos(p.y * 1.2 - t7 * 1.3);
+      if (w1 > 0.78) col = mix(col, uGlintColor, 0.45);
+      else if (w1 > 0.48 && th < 0.45) col = mix(col, uShallowColor, 0.42);
+
+      // Animated stepped white shoreline foam hugging seawall & pier
+      float surge = sin(t7 * 3.0 + p.x * 0.35) * 0.24;
+      if (dCoast < 0.58 + surge && dCoast > -0.1) {
+        col = mix(col, uFoamColor, 0.90);
+      } else if (dCoast < 1.15 + surge * 0.6 && th < 0.38 && sin(p.x * 1.4 - t7 * 2.5) > -0.1) {
+        col = mix(col, uFoamColor, 0.62);
+      }
+
+      // Soft contact foam ring under moored ships
+      float dShip1 = length((p - vec2(6.4, 7.6)) * vec2(1.0, 0.48)) - 2.3;
+      if (dShip1 < 0.5 && dShip1 > -0.2 && (dShip1 < 0.2 || th < 0.36)) {
+        col = mix(col, uFoamColor, 0.85);
+      }
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+waterMesh.position.y = 0.0;
+scene.add(waterMesh);
+
+// Screen-space pixel post-processing quad (subtle 1px depth outline + warm HD-2D polish)
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tColor: { value: rt.texture },
+    tDepth: { value: rt.depthTexture },
+    uTexel: { value: new THREE.Vector2(1 / LOW_W, 1 / LOW_H) },
+    uMood: { value: mood === 'day' ? 0.0 : 1.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D tColor;
+    uniform sampler2D tDepth;
+    uniform vec2 uTexel;
+    uniform float uMood;
+    varying vec2 vUv;
+
+    float linDepth(float d) {
+      float z = d * 2.0 - 1.0;
+      return (2.0 * 1.0 * 160.0) / (160.0 + 1.0 - z * (160.0 - 1.0));
+    }
+
+    void main() {
+      vec3 col = texture2D(tColor, vUv).rgb;
+      float dc = linDepth(texture2D(tDepth, vUv).r);
+      float dx = linDepth(texture2D(tDepth, vUv + vec2(uTexel.x, 0.0)).r);
+      float dy = linDepth(texture2D(tDepth, vUv + vec2(0.0, uTexel.y)).r);
+      float edge = max(abs(dc - dx), abs(dc - dy));
+      // Unified subtle 1px dark charcoal-plum structural ink (#241d22)
+      if (edge > 0.72 && dc < 120.0) {
+        col = mix(col, vec3(0.141, 0.114, 0.133), 0.72);
+      }
+      // Subtle HD-2D vignette & golden sun rim
+      vec2 uvC = vUv - 0.5;
+      float vig = 1.0 - dot(uvC, uvC) * 0.45;
+      col *= vig;
+      if (uMood > 0.5) {
+        col += vec3(0.08, 0.04, 0.0) * smoothstep(0.6, 0.0, length(vUv - vec2(0.18, 0.82)));
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+function renderFrame(t) {
+  waterUniforms.uTime.value = t;
+  const t7 = Math.floor(t * 7.0) / 7.0;
+  ships[0].position.y = 0.15 + Math.sin(t7 * 2.2) * 0.08;
+  ships[0].rotation.z = Math.sin(t7 * 1.8) * 0.025;
+  ships[1].position.y = 0.12 + Math.cos(t7 * 2.0) * 0.07;
+
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+}
+
+renderFrame(1.4);
+window.__READY__ = true;
+
+let start = performance.now();
+function loop(now) {
+  renderFrame((now - start) / 1000 + 1.4);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

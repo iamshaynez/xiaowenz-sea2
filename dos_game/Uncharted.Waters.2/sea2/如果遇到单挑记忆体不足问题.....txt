@@ -1,0 +1,36 @@
+解决大2pc版单条内存不足的问题
+
+作者 金圭子
+
+1.在你的windows系统文件夹的system32目录下，找到一个叫autoexec.nt的文件，另外拷个地方（比如就拷贝到大航海2的目录里面） 
+2.用记事本或者其他文本编辑器打开这个文件。中间大多数都是以REM开头的，只有三句不是，是以lh开头的： 
+REM Install CD ROM extensions 
+lh %SystemRoot%\system32\mscdexnt.exe 
+
+REM Install network redirector (load before dosx.exe) 
+lh %SystemRoot%\system32\redir 
+
+REM Install DPMI support 
+lh %SystemRoot%\system32\dosx 
+
+看介绍，这三个东西分别是cdrom支持、网络支持（dos……(-_-b)）、DOS/4GW支持（玩过dos游戏的人知道这个是什么吧），大航海2都不需要，所以全部在前面加上rem和空格，成为： 
+REM Install CD ROM extensions 
+rem lh %SystemRoot%\system32\mscdexnt.exe 
+
+REM Install network redirector (load before dosx.exe) 
+rem lh %SystemRoot%\system32\redir 
+
+REM Install DPMI support 
+rem lh %SystemRoot%\system32\dosx 
+
+然后存盘退出，然后右击大航海2目录的可执行文件koukai2.com，选属性，第二个程序标签栏，点高级，然后第一个“Autoexec文件名”处，填入你现在这个文件的位置。然后确定。
+
+＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝
+本文直接来源是EveWind论坛，转载请说明～
+另补充关于声音问题的解答：由于是DOS游戏，大航海时代2在windows环境下不可能正常发声，如果需要音乐，请使用DOS-Box或者VDMSound~
+
+＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝＝
+红茶茶坊http://blacktea.ys168.com是杨威利的红茶的个人网络硬盘空间，请不要在留言板提问～～
+有关于大航海的任何问题欢迎到http://bbs.evewind.com提问
+
+                                                杨威利的红茶   敬上

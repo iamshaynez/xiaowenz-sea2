@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>大航海时代 II · 原版内核</title>
+  <style>
+    html, body { margin: 0; background: #141018; color: #cfc6b8; font: 12px/1.4 ui-monospace, Menlo, monospace; }
+    #stage { display: flex; gap: 12px; padding: 12px; align-items: flex-start; }
+    canvas#screen { width: 960px; height: 600px; image-rendering: pixelated; background: #000; outline: 1px solid #3a3140; }
+    pre#log { width: 460px; height: 600px; margin: 0; overflow: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="screen" width="640" height="400"></canvas>
+    <pre id="log"></pre>
+  </div>
+  <script type="module" src="./kernel.ts"></script>
+</body>
+</html>
