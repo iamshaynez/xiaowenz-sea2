@@ -158,30 +158,48 @@ export class InputGate {
     this.dos.ci.sendKeyEvent(code, false);
   }
 
-  /** Step menu cursor via UP/DOWN until DG[0xA160] == targetIdx, then confirm with Enter. */
-  async selectMenuItem(targetIdx: number): Promise<void> {
+  /** Step menu cursor via UP/DOWN (with LEFT/RIGHT fallback) until DG[0xA160] == targetIdx, then confirm with Enter. */
+  async selectMenuItem(targetIdx: number, expectedCount?: number): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
-    const st0 = this.obs.readState();
-    const count = st0.menu_count ?? 0;
+    let st0 = this.obs.readState();
+    let count = st0.menu_count ?? 0;
+    const needWait = (c: number) => expectedCount !== undefined ? c !== expectedCount : (c <= 0 || targetIdx >= c);
+    // If a sub-screen (e.g. 10-slot ledger or 6-hero gallery) is still fading in / initializing menu_count, wait cleanly
+    for (let w = 0; w < 60 && needWait(count); w++) {
+      await sleep(75);
+      if (token !== this.macroToken) return;
+      st0 = this.obs.readState();
+      count = st0.menu_count ?? 0;
+    }
     const disabled = st0.menu_disabled ?? 0;
     if (count <= 0 || targetIdx < 0 || targetIdx >= count) return;
+    if (expectedCount !== undefined && count !== expectedCount) return;
     if ((disabled & (1 << targetIdx)) !== 0) return;
 
-    const startScene = this.obs.scene;
-    for (let attempt = 0; attempt < count + 2; attempt++) {
-      if (token !== this.macroToken || this.obs.scene !== startScene) return;
-      const cur = this.obs.readState().menu_index ?? 0;
+    for (let attempt = 0; attempt < count + 3; attempt++) {
+      if (token !== this.macroToken) return;
+      const st = this.obs.readState();
+      if ((st.menu_count ?? 0) !== count) return;
+      const cur = st.menu_index ?? 0;
       if (cur === targetIdx) break;
       const dir = cur < targetIdx ? Key.DOWN : Key.UP;
       await this.tapKey(dir);
-      await sleep(STEP_GAP_MS);
-      // Guard against stuck cursor (menu closed or transition occurred)
-      if (token !== this.macroToken || this.obs.scene !== startScene) return;
+      await sleep(STEP_GAP_MS + 35);
+      if (token !== this.macroToken) return;
+      const after = this.obs.readState();
+      if ((after.menu_count ?? 0) !== count) return;
+      if ((after.menu_index ?? 0) === cur) {
+        const hdir = cur < targetIdx ? Key.RIGHT : Key.LEFT;
+        await this.tapKey(hdir);
+        await sleep(STEP_GAP_MS + 35);
+      }
     }
 
-    if (token !== this.macroToken || this.obs.scene !== startScene) return;
-    const finalIdx = this.obs.readState().menu_index ?? -1;
+    if (token !== this.macroToken) return;
+    const finalSt = this.obs.readState();
+    if ((finalSt.menu_count ?? 0) !== count) return;
+    const finalIdx = finalSt.menu_index ?? -1;
     if (finalIdx === targetIdx) {
       await this.tapKey(Key.ENTER);
     }
@@ -195,6 +213,35 @@ export class InputGate {
   async cancel(): Promise<void> {
     this.cancelMacro();
     await this.tapKey(Key.ESC);
+  }
+
+  /** Exit name_grid_init (menu_count == 0x75) keeping the hero's default name across 1 or 2 passes. */
+  async finishNameGridWithDefault(): Promise<void> {
+    if (!this.dos || !this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    for (let w = 0; w < 45; w++) {
+      if (token !== this.macroToken) return;
+      if ((this.obs.readState().menu_count ?? 0) === 0x75) break;
+      await sleep(80);
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      if (token !== this.macroToken) return;
+      if ((this.obs.readState().menu_count ?? 0) !== 0x75) return;
+      for (let step = 0; step < 10; step++) {
+        if (token !== this.macroToken) return;
+        const st = this.obs.readState();
+        if ((st.menu_count ?? 0) !== 0x75) break;
+        const cur = st.menu_index ?? 10;
+        if (cur === 0) {
+          await this.tapKey(Key.ENTER, 85);
+          await sleep(450);
+          break;
+        }
+        await this.tapKey(Key.LEFT, 80);
+        await sleep(160);
+      }
+      if ((this.obs.readState().menu_count ?? 0) !== 0x75) return;
+    }
   }
 
   /** One-click Dock macro: opens sea_menu (ESC) and selects 靠港 (index 2). */

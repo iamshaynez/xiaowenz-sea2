@@ -101,12 +101,15 @@ html, body {
   white-space: nowrap;
 }
 
-/* ===== Original DOS 640x400 fallback container ===== */
+/* ===== Original DOS 640x400 fallback container (smooth zero-flash fade) ===== */
 #dos-frame-wrap {
   position: absolute;
   inset: 0;
   z-index: 5;
-  display: none;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -145,11 +148,21 @@ canvas#dos-fallback {
 
 /* View mode states */
 #stage.show-fallback #dos-frame-wrap {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
-#stage.show-fallback #scene-gl,
-#stage.show-fallback #scene-fx {
-  display: none;
+#stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: radial-gradient(circle at center, rgba(16, 12, 18, 0.18) 0%, rgba(12, 9, 14, 0.52) 100%);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+#stage.transition-dim::after {
+  opacity: 1;
 }
 
 /* Town / Sea / Battle / Duel modes: native 1280x720 Renaissance Oil WebGL layers */
@@ -559,26 +572,73 @@ canvas#dos-fallback {
   100% { opacity: 0.45; transform: translateY(3px); }
 }
 
-/* Booting status banner */
+/* Full-bleed Renaissance boot curtain (stays visible until auto-boot lands on Title) */
 #boot-banner {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: 50;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: rgba(20, 16, 22, 0.9);
-  gap: 14px;
+  background:
+    linear-gradient(180deg, rgba(14, 10, 16, 0.35) 0%, rgba(14, 10, 16, 0.72) 100%),
+    url('../assets/renaissance/scenes/title_color.webp') center/cover no-repeat,
+    #141016;
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.45s ease;
+}
+#boot-banner.done {
+  opacity: 0;
+  pointer-events: none;
+}
+.boot-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 28px 52px 24px;
+  background: rgba(20, 15, 22, 0.80);
+  backdrop-filter: blur(8px);
+  border: 2px solid var(--brass);
+  outline: 2px solid var(--ink);
+  box-shadow: inset 0 0 0 1px rgba(242, 207, 126, 0.25), 0 18px 48px rgba(0, 0, 0, 0.72);
+}
+.boot-eyebrow {
+  font-size: 12px;
+  letter-spacing: 5px;
+  color: var(--brass-hi);
 }
 #boot-banner .boot-title {
-  font-size: 30px;
-  letter-spacing: 4px;
-  color: var(--gold);
+  font-size: 46px;
+  letter-spacing: 8px;
+  color: #fff3c6;
+  text-shadow: 0 4px 0 var(--ink);
+}
+.boot-bar {
+  width: 280px;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--brass-dark);
+  overflow: hidden;
+  position: relative;
+}
+.boot-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, var(--brass-hi), var(--gold), transparent);
+  animation: boot-sweep 1.5s ease-in-out infinite;
+}
+@keyframes boot-sweep {
+  0%   { left: -45%; }
+  100% { left: 100%; }
 }
 #boot-banner .boot-sub {
-  font-size: 16px;
-  color: var(--muted);
+  font-size: 15px;
+  letter-spacing: 1px;
+  color: #e6d7b8;
 }
 
 /* ===== Lisbon Town HUD (F1-F4 rail, door hint, minimap) ===== */
@@ -2094,3 +2154,416 @@ html[data-layout='mobile-portrait'] .drawer-tab {
   padding: 5px 12px;
   font-size: 17px;
 }
+
+/* ===== Remastered Save/Load 10-Slot Captain's Ledger & New Game 6-Hero Gallery ===== */
+#saveload-screen,
+#newgame-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 62px 32px 24px;
+  background: linear-gradient(180deg, rgba(16, 12, 18, 0.72) 0%, rgba(16, 12, 18, 0.86) 100%);
+  backdrop-filter: blur(6px);
+  box-sizing: border-box;
+  pointer-events: auto;
+  overflow-y: auto;
+}
+.setup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(212, 174, 102, 0.45);
+}
+.setup-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  color: #fff3c6;
+  text-shadow: 0 2px 0 var(--ink);
+}
+.setup-sub {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 1px;
+  color: #cdbda0;
+}
+.setup-back-btn,
+.setup-btn {
+  appearance: none;
+  font-family: inherit;
+  font-size: 14px;
+  letter-spacing: 1px;
+  color: var(--cream);
+  background: #2b212a;
+  border: 2px solid var(--brass-dark);
+  padding: 7px 16px;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 2px 0 var(--ink);
+}
+.setup-back-btn:hover,
+.setup-btn:hover {
+  border-color: var(--brass-hi);
+  color: var(--gold);
+  background: #3d2e39;
+}
+.setup-btn.primary {
+  background: linear-gradient(180deg, #9f732a 0%, #6d4d18 100%);
+  border-color: var(--brass-hi);
+  color: #fff6d6;
+  font-weight: 700;
+}
+.setup-btn.primary:hover {
+  filter: brightness(1.1);
+}
+
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.slot-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  padding: 10px 14px;
+  min-height: 82px;
+  background: rgba(28, 22, 28, 0.90);
+  border: 2px solid #4c3c46;
+  color: var(--cream);
+  font-family: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color 0.14s ease, transform 0.12s ease, background 0.14s ease;
+}
+.slot-card:hover,
+.slot-card.selected {
+  border-color: var(--brass-hi);
+  background: rgba(54, 40, 32, 0.94);
+  box-shadow: 0 0 16px rgba(242, 207, 126, 0.22);
+}
+.slot-card.empty {
+  opacity: 0.72;
+}
+.slot-num {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--brass-hi);
+  min-width: 28px;
+}
+.slot-avatar {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  object-fit: cover;
+  object-position: top center;
+  border-radius: 50%;
+  border: 2px solid var(--brass);
+  background: #1a1419;
+}
+.slot-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slot-row-top,
+.slot-row-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slot-hero {
+  font-size: 17px;
+  font-weight: 700;
+  color: #fff4d2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slot-port {
+  font-size: 12px;
+  padding: 2px 8px;
+  background: var(--azulejo);
+  color: #fff;
+  border: 1px solid var(--ink);
+  white-space: nowrap;
+}
+.slot-date {
+  font-size: 13px;
+  color: #cabaa0;
+}
+.slot-gold {
+  font-size: 13px;
+  color: var(--gold);
+}
+.slot-empty-text {
+  font-size: 15px;
+  color: #8f828a;
+  letter-spacing: 2px;
+}
+
+.setup-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 9, 14, 0.72);
+  padding: 16px;
+}
+.setup-modal {
+  min-width: 340px;
+  max-width: 480px;
+  padding: 22px 26px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+}
+.setup-modal-title {
+  font-size: 22px;
+  color: var(--gold);
+  letter-spacing: 2px;
+}
+.setup-modal-msg {
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--cream);
+}
+.setup-modal-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+/* 6-Hero Gallery */
+.hero-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.hero-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 12px;
+  background: rgba(28, 22, 28, 0.90);
+  border: 2px solid #4c3c46;
+  color: var(--cream);
+  font-family: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+.hero-card:hover,
+.hero-card.selected {
+  border-color: var(--brass-hi);
+  background: rgba(56, 40, 30, 0.95);
+  box-shadow: 0 0 18px rgba(242, 207, 126, 0.25);
+  transform: translateY(-2px);
+}
+.hero-card-img {
+  width: 92px;
+  height: 118px;
+  flex: 0 0 92px;
+  object-fit: cover;
+  object-position: top center;
+  border: 2px solid var(--brass);
+  background: #171216;
+}
+.hero-card-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hero-card-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff3cc;
+}
+.hero-card-tags {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--brass-hi);
+}
+.hero-card-tags span {
+  padding: 1px 6px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--brass-dark);
+}
+.hero-card-bio {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d6c8b2;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hero-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 18px;
+}
+.hd-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--gold);
+  white-space: nowrap;
+}
+.hd-stats {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.hd-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 13px;
+}
+.hd-lbl { color: #b7a892; }
+.hd-val { color: #fff6dc; font-weight: 700; }
+
+.hero-confirm-panel {
+  max-width: 780px;
+  width: 100%;
+  margin: auto;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.hc-main {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+}
+.hc-portrait {
+  width: 180px;
+  height: 226px;
+  flex: 0 0 180px;
+  object-fit: cover;
+  object-position: top center;
+  border: 3px solid var(--brass);
+  background: #171216;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+.hc-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.hc-name {
+  font-size: 28px;
+  font-weight: 700;
+  color: #fff3c6;
+}
+.hc-badge {
+  font-size: 13px;
+  color: var(--brass-hi);
+  padding: 2px 8px;
+  border: 1px solid var(--brass-dark);
+  background: rgba(0, 0, 0, 0.3);
+}
+.hc-bio {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #e4d6bf;
+}
+.hc-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.stat-bar-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.stat-name { color: #cbbba2; }
+.stat-bar-track {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid #493843;
+}
+.stat-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #9f732a, #f2cf7e);
+}
+.stat-val { color: #fff5da; font-weight: 700; text-align: right; }
+
+/* Mobile Portrait & Landscape adaptations for Boot, Save/Load, New Game */
+html[data-layout='mobile-portrait'] #boot-banner {
+  top: 0;
+  height: 100dvh;
+}
+html[data-layout='mobile-portrait'] .boot-card {
+  padding: 22px 24px;
+  max-width: 90vw;
+}
+html[data-layout='mobile-portrait'] #boot-banner .boot-title { font-size: 30px; letter-spacing: 5px; }
+html[data-layout='mobile-portrait'] .boot-bar { width: 210px; }
+
+html[data-layout='mobile-portrait'] #saveload-screen,
+html[data-layout='mobile-portrait'] #newgame-screen {
+  padding: 46px 10px 20px;
+  gap: 10px;
+}
+html[data-layout='mobile-portrait'] .setup-title { font-size: 18px; letter-spacing: 1px; }
+html[data-layout='mobile-portrait'] .setup-sub { font-size: 11px; }
+html[data-layout='mobile-portrait'] .slot-grid { grid-template-columns: 1fr; gap: 8px; }
+html[data-layout='mobile-portrait'] .slot-card { min-height: 70px; padding: 8px 10px; gap: 10px; }
+html[data-layout='mobile-portrait'] .slot-avatar { width: 44px; height: 44px; flex: 0 0 44px; }
+html[data-layout='mobile-portrait'] .hero-grid { grid-template-columns: 1fr; gap: 8px; }
+html[data-layout='mobile-portrait'] .hero-card-img { width: 70px; height: 88px; flex: 0 0 70px; }
+html[data-layout='mobile-portrait'] .hero-detail-bar { flex-direction: column; align-items: stretch; gap: 8px; }
+html[data-layout='mobile-portrait'] .hc-main { flex-direction: column; gap: 12px; }
+html[data-layout='mobile-portrait'] .hc-portrait { width: 124px; height: 156px; flex: 0 0 124px; }
+html[data-layout='mobile-portrait'] .setup-modal { min-width: 0; width: 92vw; padding: 18px 16px; }
+
+html[data-layout='mobile-landscape'] #saveload-screen,
+html[data-layout='mobile-landscape'] #newgame-screen {
+  padding: 42px 14px 12px;
+  gap: 8px;
+}
+html[data-layout='mobile-landscape'] .setup-title { font-size: 18px; }
+html[data-layout='mobile-landscape'] .slot-card { min-height: 58px; padding: 6px 10px; }
+html[data-layout='mobile-landscape'] .slot-avatar { width: 38px; height: 38px; flex: 0 0 38px; }
+html[data-layout='mobile-landscape'] .hero-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+html[data-layout='mobile-landscape'] .hero-card { padding: 7px; gap: 8px; }
+html[data-layout='mobile-landscape'] .hero-card-img { width: 56px; height: 72px; flex: 0 0 56px; }
+html[data-layout='mobile-landscape'] .hero-card-bio { display: none; }
+html[data-layout='mobile-landscape'] .hc-portrait { width: 112px; height: 140px; flex: 0 0 112px; }

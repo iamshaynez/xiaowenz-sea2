@@ -231,6 +231,45 @@ export interface DuelSnapshot {
   logLines: string[];
 }
 
+export type FallbackKind = 'none' | 'transition' | 'interactive_dos';
+
+export interface SaveSlotEntry {
+  index: number;
+  empty: boolean;
+  dateText: string;
+  portIndex: number;
+  portName: string;
+  heroIndex: number;
+  heroName: string;
+  money: number;
+}
+
+export interface SaveLoadSnapshot {
+  mode: 'load' | 'save';
+  stage: 'list' | 'confirm' | 'empty_notice';
+  ready: boolean;
+  cursor: number;
+  slots: SaveSlotEntry[];
+}
+
+export interface HeroProfileCard {
+  index: number;
+  name: string;
+  age: number;
+  nationality: string;
+  stats7: number[];
+  bio: string;
+}
+
+export interface NewGameSnapshot {
+  stage: 'pick_hero' | 'confirm_hero' | 'name_entry' | 'confirm_final';
+  ready: boolean;
+  cursor: number;
+  selectedHero: number;
+  heroes: HeroProfileCard[];
+  allowDosNameGrid: boolean;
+}
+
 export interface ModelSnapshot {
   scene: string;
   scope: string;
@@ -245,6 +284,8 @@ export interface ModelSnapshot {
   economy: PortEconomySnapshot | null;
   fleet: FleetShipSnapshot[];
   party: PartyMemberSnapshot[];
+  saveLoad: SaveLoadSnapshot | null;
+  newGame: NewGameSnapshot | null;
   menu: ActiveMenu;
   dialogue: DialogueState;
   portraits: { left: PortraitState | null; right: PortraitState | null };
@@ -259,11 +300,21 @@ export interface ModelSnapshot {
     anyKnownWait: boolean;
   };
   covered: boolean;
+  fallbackKind: FallbackKind;
   fallbackReason: string;
   lost: number;
   armed: boolean;
   lastUpdatedAt: number;
 }
+
+const HERO_BIOS = [
+  '葡萄牙公爵之子，性格熱血正直。為了尋找失落的祭司約翰之國與證明自我，毅然駕船駛向未知大洋。',
+  '前西班牙海軍軍官，因家門遭海盜所害而辭去軍職，化身為復仇的紅髮女海盜，縱橫地中海與新大陸。',
+  '英格蘭出身的私掠船長與海軍騎士，在狂風巨浪與砲火間為國家而戰，書寫海上傳奇。',
+  '荷蘭出身的製圖師與學者，以繪製完整世界海圖與探索古代遺跡為畢生使命。',
+  '熱愛自由與冒險的義大利航海家，憑藉過人的勇氣與機智，在七海之中追尋財富、名聲與真相。',
+  '奧斯曼帝國的遠航商人，精通交易與投資之道。立志打造橫跨東西方海域的偉大商業帝國。',
+];
 
 const DOOR_TO_FACILITY: Record<number, string> = {
   0: 'market', 1: 'tavern', 2: 'shipyard', 3: 'harbor', 4: 'inn', 5: 'palace',
@@ -414,9 +465,94 @@ export class GameModel {
   private prevDuelEnemyHp = -1;
   private lastDmgPlayer = 0;
   private lastDmgEnemy = 0;
+  private kernelCi: { fsReadFile(path: string): Promise<Uint8Array> } | null = null;
+  private saveSlotsCache: SaveSlotEntry[] = Array.from({ length: 10 }, (_, index) => ({
+    index, empty: true, dateText: '', portIndex: 0xff, portName: '', heroIndex: 0, heroName: '', money: 0,
+  }));
+  private lastSaveLoadMode: 'load' | 'save' | null = null;
+  private saveSlotsRefreshing = false;
+  private lastSaveSlotsFetchAt = 0;
+  private reachedTitleOnce = false;
+  private lastMenuResultAt = 0;
+  private seenNameGridInNewGame = false;
+  private useDosNameGrid = false;
+  private lastNewGameActive = false;
 
   attach(obs: Observer): void {
     this.obs = obs;
+  }
+
+  attachKernel(ci: { fsReadFile(path: string): Promise<Uint8Array> }): void {
+    this.kernelCi = ci;
+    void this.refreshSaveSlots();
+  }
+
+  setUseDosNameGrid(allow: boolean): void {
+    this.useDosNameGrid = allow;
+  }
+
+  async refreshSaveSlots(): Promise<void> {
+    if (!this.kernelCi || this.saveSlotsRefreshing) return;
+    this.saveSlotsRefreshing = true;
+    this.lastSaveSlotsFetchAt = performance.now();
+    try {
+      const buf = await this.kernelCi.fsReadFile('GAME/KOUKAI2.DAT');
+      const raw = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      const parsed: SaveSlotEntry[] = [];
+      for (let s = 0; s < 10; s++) {
+        const hOff = 1 + s * 15;
+        if (hOff + 15 > raw.length || raw[hOff] === 0) {
+          parsed.push({
+            index: s, empty: true, dateText: '', portIndex: 0xff, portName: '', heroIndex: 0, heroName: '', money: 0,
+          });
+          continue;
+        }
+        const portHdr = raw[hOff + 12];
+        let heroIndex = 0;
+        let money = 0;
+        let portIndex = portHdr;
+        let dateText = '';
+        let heroName = '';
+        const base = 0x97 + s * 0x8074;
+        if (base + 0x1500 <= raw.length) {
+          heroIndex = raw[base + (0x12b5 - 0xca4)] ?? 0;
+          money = u32(raw, base + (0x12ae - 0xca4));
+          portIndex = raw[base + (0xcae - 0xca4)] ?? portHdr;
+          const yr = 1501 + (raw[base + (0xcaa - 0xca4)] ?? 0);
+          const mo = 1 + (raw[base + (0xcab - 0xca4)] ?? 0);
+          const dy = 1 + (raw[base + (0xcac - 0xca4)] ?? 0);
+          dateText = `${yr}/${mo}/${dy}`;
+          const cOff = base + (0x12b6 - 0xca4) + heroIndex * 50;
+          if (this.obs && cOff + 26 <= raw.length) {
+            const first = this.obs.decodeKoeiTw(raw.subarray(cOff, cOff + 13));
+            const last = this.obs.decodeKoeiTw(raw.subarray(cOff + 13, cOff + 26));
+            heroName = last ? `${first}・${last}` : first;
+          }
+        }
+        let portName = '';
+        if (portIndex === 0xff) {
+          portName = '海上';
+        } else if (this.obs && this.obs.armed && portIndex < 130) {
+          const pn = this.obs.readDgroup(0x5f54 + portIndex * 22 + 4, 15);
+          portName = this.obs.decodeKoeiTw(pn);
+        }
+        parsed.push({
+          index: s,
+          empty: false,
+          dateText,
+          portIndex,
+          portName: portName || (portIndex < 130 ? `港#${portIndex}` : '海上'),
+          heroIndex,
+          heroName: heroName || `提督#${heroIndex + 1}`,
+          money,
+        });
+      }
+      this.saveSlotsCache = parsed;
+    } catch {
+      // KOUKAI2.DAT not written yet or busy
+    } finally {
+      this.saveSlotsRefreshing = false;
+    }
   }
 
   setBackdropProbe(probe: (key: string) => boolean): void {
@@ -586,9 +722,15 @@ export class GameModel {
         case 'menu_result': {
           this.menu.open = false;
           this.menuOpenDepth = -1;
+          this.lastMenuResultAt = performance.now();
           if (this.scene === 'battle') {
             this.clearDialogue();
           }
+          break;
+        }
+        case 'save_game':
+        case 'load_game': {
+          void this.refreshSaveSlots();
           break;
         }
         case 'window_draw': {
@@ -1383,7 +1525,9 @@ export class GameModel {
       const joined = lines.join(' ');
       return /失敗|溺死|遇難|破產|沉沒/.test(joined) ? 'story_shipwreck' : 'story_ending_voyage';
     }
-    if (this.scene === 'sea') return 'event_ocean';
+    if (this.scene === 'sea') {
+      return hud.portIndex < 130 ? this.resolveStoryBackdrop(hud, lines) : 'event_ocean';
+    }
     if (this.scene === 'battle') return 'event_ocean';
     return 'harbor';
   }
@@ -1395,6 +1539,118 @@ export class GameModel {
     const fleet = this.readFleet(hud.heroIndex);
     const party = this.readParty(hud.heroIndex);
     const waitState = this.detectWaitState();
+    const stack = this.obs?.armed ? this.obs.stack() : [];
+    const st = this.obs?.armed ? this.obs.readState() : {};
+    const menuCursor = st.menu_index ?? this.menu.cursor;
+    const now = performance.now();
+
+    if (this.scene === 'title' && this.menu.open && this.menu.count === 4) {
+      this.reachedTitleOnce = true;
+    }
+
+    // Save / Load 10-slot Ledger detection from stack
+    let saveLoadMode: 'load' | 'save' | null = null;
+    for (let i = 0; i < Math.min(stack.length, 16); i++) {
+      const [sStr, oStr] = stack[i].split(':');
+      const seg = parseInt(sStr, 16);
+      const off = parseInt(oStr, 16);
+      if (seg === 0x0fea) {
+        if (off >= 0x6c9f && off < 0x6e50) { saveLoadMode = 'load'; break; }
+        if (off >= 0x6e50 && off < 0x7042) { saveLoadMode = 'save'; break; }
+      }
+    }
+    if (saveLoadMode && (saveLoadMode !== this.lastSaveLoadMode || now - this.lastSaveSlotsFetchAt > 4000)) {
+      void this.refreshSaveSlots();
+    }
+    this.lastSaveLoadMode = saveLoadMode;
+    let saveLoad: SaveLoadSnapshot | null = null;
+    if (saveLoadMode) {
+      const liveMenuCount = st.menu_count ?? this.menu.count;
+      const stage: SaveLoadSnapshot['stage'] = waitState.boxWaiting
+        ? 'empty_notice'
+        : (this.menu.open && liveMenuCount === 2) || (liveMenuCount === 2 && waitState.atMenu)
+          ? 'confirm'
+          : 'list';
+      // Refresh port names from DGROUP once armed in case cache was parsed early
+      const slots = this.saveSlotsCache.map((sl) => {
+        if (sl.empty || (sl.portName && !sl.portName.startsWith('港#'))) return sl;
+        if (sl.portIndex === 0xff) return { ...sl, portName: '海上' };
+        if (this.obs?.armed && sl.portIndex < 130) {
+          const pn = this.obs.readDgroup(0x5f54 + sl.portIndex * 22 + 4, 15);
+          const decoded = this.obs.decodeKoeiTw(pn);
+          if (decoded) return { ...sl, portName: decoded };
+        }
+        return sl;
+      });
+      const slReady = stage !== 'list' || liveMenuCount === 10;
+      saveLoad = { mode: saveLoadMode, stage, ready: slReady, cursor: slReady ? menuCursor : 0, slots };
+    }
+
+    // New Game (profile_card / name_entry) detection from stack
+    let inNewGame = this.scene === 'new_game';
+    let inNameGrid = false;
+    for (let i = 0; i < Math.min(stack.length, 16); i++) {
+      const [sStr, oStr] = stack[i].split(':');
+      const seg = parseInt(sStr, 16);
+      const off = parseInt(oStr, 16);
+      if (seg === 0x2e09 && off >= 0x26a5 && off < 0x2aa0) { inNameGrid = true; inNewGame = true; }
+      if (seg === 0x0fea && off >= 0x663a && off < 0x697a) { inNewGame = true; }
+    }
+    let newGame: NewGameSnapshot | null = null;
+    if (inNewGame && !saveLoad) {
+      const liveMenuCount = st.menu_count ?? this.menu.count;
+      if (inNameGrid) this.seenNameGridInNewGame = true;
+      if (liveMenuCount === 6 && !inNameGrid) {
+        this.seenNameGridInNewGame = false;
+        this.useDosNameGrid = false;
+      }
+      if (!inNameGrid) this.useDosNameGrid = false;
+      const stage: NewGameSnapshot['stage'] = inNameGrid
+        ? 'name_entry'
+        : (liveMenuCount === 6)
+          ? 'pick_hero'
+          : (liveMenuCount === 2)
+            ? (this.seenNameGridInNewGame ? 'confirm_final' : 'confirm_hero')
+            : (this.seenNameGridInNewGame ? 'confirm_final' : 'pick_hero');
+      const heroes: HeroProfileCard[] = [];
+      for (let i = 0; i < 6; i++) {
+        const cr = this.obs?.armed ? this.obs.readDgroup(0x12b6 + i * 50, 50) : new Uint8Array(0);
+        const first = cr.length >= 13 ? this.obs!.decodeKoeiTw(cr.subarray(0, 13)) : `主角${i + 1}`;
+        const last = cr.length >= 26 ? this.obs!.decodeKoeiTw(cr.subarray(13, 26)) : '';
+        const age = cr.length > 0x2a ? cr[0x2a] : 18;
+        const natIdx = cr.length > 0x31 ? (cr[0x31] & 0x0f) : i;
+        const stats7 = cr.length >= 0x23
+          ? [cr[0x1c], cr[0x1d], cr[0x1e], cr[0x1f], cr[0x20], cr[0x21], cr[0x22]]
+          : [70, 70, 70, 70, 70, 70, 70];
+        heroes.push({
+          index: i,
+          name: last ? `${first}・${last}` : first,
+          age,
+          nationality: NATIONALITIES[natIdx] ?? NATIONALITIES[i] ?? '其他',
+          stats7,
+          bio: HERO_BIOS[i] ?? '',
+        });
+      }
+      const selectedHero = this.obs?.armed ? (this.obs.readDgroup(0x12b5, 1)[0] ?? menuCursor) : 0;
+      const ngReady = stage === 'pick_hero'
+        ? liveMenuCount === 6
+        : stage === 'name_entry'
+          ? true
+          : liveMenuCount === 2;
+      newGame = {
+        stage,
+        ready: ngReady,
+        cursor: ngReady ? menuCursor : 0,
+        selectedHero: Math.max(0, Math.min(5, selectedHero)),
+        heroes,
+        allowDosNameGrid: this.useDosNameGrid,
+      };
+      this.lastNewGameActive = true;
+    } else if (this.lastNewGameActive) {
+      this.seenNameGridInNewGame = false;
+      this.useDosNameGrid = false;
+      this.lastNewGameActive = false;
+    }
 
     // Merge glyph-only dialogue lines when print_str has not provided them
     if (this.glyphDirty && this.dialogue.rawLines.length === 0) {
@@ -1411,8 +1667,8 @@ export class GameModel {
       rawLines: [...this.dialogue.rawLines],
     };
 
-    const isSeaScene = this.scene === 'sea'
-      || ((this.scene === 'command_menu' || this.scene === 'fleet_menu') && hud.portIndex === 0xff);
+    const isSeaScene = hud.portIndex === 0xff
+      && (this.scene === 'sea' || this.scene === 'command_menu' || this.scene === 'fleet_menu');
     const sea = isSeaScene ? this.readSea(hud.heroIndex, fleet) : null;
     const isBattleScene = this.scene === 'battle' && !this.frames.includes('duel');
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
@@ -1420,86 +1676,141 @@ export class GameModel {
     const duel = isDuelScene ? this.readDuel(hud.heroIndex, dialogueCopy) : null;
     const townBackdropKey = resolveTownBackdropKey(hud.portIndex, hud.cultureRegion);
 
-    // Coverage predicate: ONLY return true when the remaster UI faithfully represents the current screen.
+    // Coverage predicate & zero-flash fallback classification
     let covered = false;
-    let fallbackReason = 'scene_not_covered';
+    let fallbackKind: FallbackKind = 'transition';
+    let fallbackReason = 'scene_transition';
 
     if (!this.obs?.armed) {
       fallbackReason = 'observer_booting';
+      fallbackKind = 'transition';
+    } else if (saveLoad) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (newGame) {
+      if (newGame.stage === 'name_entry' && newGame.allowDosNameGrid) {
+        covered = false;
+        fallbackKind = 'interactive_dos';
+        fallbackReason = 'name_entry_dos';
+      } else {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
+      }
     } else if (this.scene === 'title') {
       const hasMainMenu = this.menu.open && this.menu.count === 4 && this.menu.items.length >= 4
         && compactMenuLabel(this.menu.items[0]).includes('繼續');
-      if (hasMainMenu && !this.frames.includes('slot_select') && !this.frames.includes('new_game')) {
+      if (hasMainMenu) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
-      } else {
+      } else if (this.reachedTitleOnce && !this.frames.includes('slot_select') && waitState.atMenu && (now - this.lastMenuResultAt > 350)) {
+        // Environment settings (demo_or_option) inside title menu
         fallbackReason = 'title_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else {
+        fallbackReason = 'title_transition';
+        fallbackKind = 'transition';
       }
     } else if (this.scene === 'port' && hud.portIndex < 130) {
-      // ALL 130 ports render as living 2.5D Renaissance oil panoramas (famous cities + 7 cultural regions)
       if (!this.menu.open && !waitState.listWaiting && !this.inSubWindow) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
-      } else {
+      } else if (waitState.listWaiting || (this.inSubWindow && (waitState.atMenu || waitState.boxWaiting))) {
         fallbackReason = 'port_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else {
+        fallbackReason = 'port_transition';
+        fallbackKind = 'transition';
       }
     } else if ((this.scene === 'command_menu' || this.scene === 'system_menu') && hud.portIndex < 130) {
-      // Keep town panorama behind F4 command / system menu
       if (this.menu.open && !waitState.listWaiting && !this.inSubWindow) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
+      } else if (this.scene === 'system_menu' && !this.menu.open && waitState.atMenu && (now - this.lastMenuResultAt > 350)) {
+        fallbackReason = 'system_options';
+        fallbackKind = 'interactive_dos';
       } else {
-        fallbackReason = 'port_menu_subscreen';
+        fallbackReason = 'port_menu_transition';
+        fallbackKind = 'transition';
       }
     } else if (isSeaScene && sea) {
       if (!waitState.listWaiting && !this.inSubWindow) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
       } else {
         fallbackReason = 'sea_subscreen';
+        fallbackKind = 'interactive_dos';
       }
     } else if (isDuelScene && duel) {
       covered = true;
+      fallbackKind = 'none';
       fallbackReason = '';
     } else if (isBattleScene && battle && battle.fleets.length > 0) {
       if (!waitState.listWaiting && !this.inSubWindow) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
       } else {
         fallbackReason = 'battle_subscreen';
+        fallbackKind = 'interactive_dos';
       }
     } else if (this.scene === 'encounter') {
       if (!waitState.listWaiting && !this.inSubWindow && (this.menu.open || dialogueCopy.open)) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
-      } else {
+      } else if (waitState.listWaiting || (this.inSubWindow && waitState.atMenu)) {
         fallbackReason = 'encounter_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else {
+        fallbackReason = 'encounter_transition';
+        fallbackKind = 'transition';
       }
     } else if (this.scene === 'game_over') {
       if (!waitState.listWaiting && !this.inSubWindow && (this.menu.open || dialogueCopy.open)) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
       } else {
-        fallbackReason = 'game_over_subscreen';
+        fallbackReason = 'game_over_transition';
+        fallbackKind = 'transition';
       }
     } else if (this.scene === 'story') {
-      // Story dialogue/portraits are covered over thematic oil backdrop unless a list_menu or name grid took over
       if (!waitState.listWaiting && !this.inSubWindow) {
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
       } else {
         fallbackReason = 'story_subscreen';
+        fallbackKind = 'interactive_dos';
       }
     } else if (COVERED_FACILITIES.has(this.scene)) {
       if (this.backdropProbe && !this.backdropProbe(this.scene)) {
         fallbackReason = 'missing_backdrop';
-      } else if (!waitState.listWaiting && !this.inSubWindow && (this.menu.open || dialogueCopy.open)) {
-        // Top-level facility command menu or welcome dialogue box ONLY; deep sub-screens fall back seamlessly
+        fallbackKind = 'transition';
+      } else if (!waitState.listWaiting && !this.inSubWindow) {
+        // Keep the Renaissance oil facility backdrop steady during top-level menu, dialogue, and exit transitions!
         covered = true;
+        fallbackKind = 'none';
         fallbackReason = '';
-      } else {
+      } else if (waitState.listWaiting || (this.inSubWindow && (waitState.atMenu || waitState.boxWaiting))) {
         fallbackReason = waitState.listWaiting ? 'facility_list_subscreen' : 'facility_subscreen';
+        fallbackKind = 'interactive_dos';
+      } else {
+        fallbackReason = 'facility_transition';
+        fallbackKind = 'transition';
       }
+    } else if (this.scene === 'info_menu' || this.scene === 'fleet_menu') {
+      fallbackReason = 'fleet_subscreen';
+      fallbackKind = 'interactive_dos';
+    } else {
+      fallbackReason = 'scene_transition';
+      fallbackKind = 'transition';
     }
 
     return {
@@ -1516,6 +1827,8 @@ export class GameModel {
       economy,
       fleet,
       party,
+      saveLoad,
+      newGame,
       menu: {
         ...this.menu,
         items: this.menu.count > 0 ? this.menu.items.slice(0, this.menu.count) : [...this.menu.items],
@@ -1530,6 +1843,7 @@ export class GameModel {
       musicId: this.musicId,
       waitState,
       covered,
+      fallbackKind,
       fallbackReason,
       lost: this.obs?.lost ?? 0,
       armed: this.obs?.armed ?? false,

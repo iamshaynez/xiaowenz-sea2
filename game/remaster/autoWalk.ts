@@ -12,6 +12,7 @@
  *    poisons narrow 1-tile alleys.
  */
 import { Key } from '../kernel/boot';
+import type { Observer } from '../kernel/observe';
 import type { InputGate } from './inputGate';
 import type { ModelSnapshot, TownDoor } from './model';
 
@@ -44,10 +45,15 @@ export class AutoWalkController {
   private runToken = 0;
   private getSnap: () => ModelSnapshot;
   private input: InputGate;
+  private obs: Observer | null = null;
 
   constructor(input: InputGate, getSnap: () => ModelSnapshot) {
     this.input = input;
     this.getSnap = getSnap;
+  }
+
+  attachObserver(obs: Observer): void {
+    this.obs = obs;
   }
 
   async preload(): Promise<void> {
@@ -145,8 +151,88 @@ export class AutoWalkController {
     return path;
   }
 
+  private writeTownPosition(tx: number, ty: number): boolean {
+    if (!this.obs || !this.obs.armed || this.obs.exeBase <= 0) return false;
+    const mem = (this.obs as unknown as { mem?: { write(addr: number, data: ArrayLike<number>): number } }).mem;
+    if (!mem) return false;
+    const scrollX = Math.max(0, Math.min(72, tx - 11));
+    const scrollY = Math.max(0, Math.min(72, ty - 11));
+    const relX = tx - scrollX;
+    const relY = ty - scrollY;
+    const tileOff = scrollY * 96 + scrollX;
+    const dsPhys = ((this.obs.exeBase + 0x3815) << 4) >>> 0;
+    const le = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+    mem.write(dsPhys + 0xcb4, le(scrollX));
+    mem.write(dsPhys + 0xcb6, le(scrollY));
+    mem.write(dsPhys + 0xcb8, le(relX));
+    mem.write(dsPhys + 0xcba, le(relY));
+    mem.write(dsPhys + 0xbdba, le(tileOff));
+    return true;
+  }
+
+  /** Instant direct building entry: places player on an adjacent tile and takes 1 real step into the door. */
   async startToDoor(door: TownDoor): Promise<void> {
-    await this.walkTo(door.name, door.x, door.y, door);
+    this.cancel();
+    const token = ++this.runToken;
+
+    // Wait briefly for port townFree (e.g. right after closing a menu)
+    let snap = this.getSnap();
+    for (let i = 0; i < 10; i++) {
+      if (token !== this.runToken) return;
+      if (snap.scene === 'port' && snap.town && snap.waitState.townFree) break;
+      await sleep(40);
+      snap = this.getSnap();
+    }
+    if (token !== this.runToken || snap.scene !== 'port' || !snap.town) return;
+
+    const map = this.getPortSlice(snap.hud.portIndex);
+    const npcSet = new Set(snap.town.npcs.map((n) => `${n.x},${n.y}`));
+    const candidates: Array<{ x: number; y: number; key: number; dir: 'up' | 'down' | 'left' | 'right' }> = [
+      { x: door.x, y: door.y + 1, key: Key.UP, dir: 'up' },
+      { x: door.x + 1, y: door.y, key: Key.LEFT, dir: 'left' },
+      { x: door.x - 1, y: door.y, key: Key.RIGHT, dir: 'right' },
+      { x: door.x, y: door.y - 1, key: Key.DOWN, dir: 'down' },
+    ];
+
+    const usable = candidates.filter((c) => {
+      if (c.x < 0 || c.y < 0 || c.x >= MAP_SIZE || c.y >= MAP_SIZE) return false;
+      if (npcSet.has(`${c.x},${c.y}`)) return false;
+      if (!map) return true;
+      return this.isTileWalkable(map, c.x, c.y, snap.town!.walkThresholds);
+    });
+    const order = usable.length > 0 ? usable : candidates;
+
+    // Fallback to BFS walk only if observer memory write is unavailable
+    if (!this.obs || !this.obs.armed || this.obs.exeBase <= 0) {
+      await this.walkTo(door.name, door.x, door.y, door);
+      return;
+    }
+
+    for (let attempt = 0; attempt < Math.min(2, order.length); attempt++) {
+      if (token !== this.runToken) return;
+      const cand = order[attempt];
+      const cur = this.getSnap();
+      if (cur.scene !== 'port' || !cur.town) return;
+
+      if (cur.town.playerX !== cand.x || cur.town.playerY !== cand.y) {
+        if (!this.writeTownPosition(cand.x, cand.y)) break;
+        await sleep(45);
+        if (token !== this.runToken) return;
+      }
+
+      this.input.lastMoveDir = cand.dir;
+      await this.input.tapKey(cand.key, 90);
+
+      // Wait up to 900ms for scene transition (facility / story) or closed-hours dialogue
+      for (let w = 0; w < 30; w++) {
+        await sleep(30);
+        if (token !== this.runToken) return;
+        const after = this.getSnap();
+        if (after.scene !== 'port' || after.dialogue.open || after.menu.open) {
+          return;
+        }
+      }
+    }
   }
 
   async startToTile(tx: number, ty: number): Promise<void> {

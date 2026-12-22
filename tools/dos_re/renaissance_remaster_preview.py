@@ -66,24 +66,10 @@ def ensure_vite():
     raise SystemExit("vite dev server did not start on 5277")
 
 
-def boot_to_title(page, tap, wait_js) -> None:
+def boot_to_title(page, _tap, wait_js) -> None:
     page.goto(URL + "?nosave=1", wait_until="load")
-    page.wait_for_function("() => window.__DOS__ && window.__DOS__.ready", timeout=120000)
-    page.wait_for_timeout(4500)
-    for _ in range(18):
-        if page.evaluate("() => Boolean(window.__DOS__.observer && window.__DOS__.observer.armed)"):
-            break
-        tap(256, after_ms=1100)
-    page.wait_for_function("() => window.__DOS__.observer && window.__DOS__.observer.armed", timeout=35000)
-    if not wait_js("window.__REMASTER__.getSnapshot().scene === 'title' && window.__REMASTER__.getSnapshot().menu.open", 6):
-        wait_js("window.__DOS__.observer.hookHits('wait_input') > 0", 30)
-        if page.evaluate("() => window.__REMASTER__.getSnapshot().scene") != "title":
-            page.wait_for_timeout(600)
-            for ch in "12345":
-                tap(ord(ch), after_ms=260)
-            tap(257, after_ms=1400)
-    if not wait_js("window.__REMASTER__.getSnapshot().scene === 'title' && window.__REMASTER__.getSnapshot().menu.open", 25):
-        raise SystemExit("did not reach title")
+    if not wait_js("window.__REMASTER__ && window.__REMASTER__.getSnapshot().scene === 'title' && window.__REMASTER__.getSnapshot().menu.open", 90):
+        raise SystemExit("did not reach title via auto-boot")
     page.wait_for_timeout(800)
 
 

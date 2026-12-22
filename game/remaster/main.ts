@@ -11,7 +11,7 @@
  *   - Sea: Live rolling 128x128 GPU SDF ocean + oil ships & cultural ports
  *   - Battle: Native 1280x720 Renaissance oil ships over exact DG+0x9C06 hex lattice
  */
-import { bootKernel, type KernelHandle } from '../kernel/boot';
+import { Key, bootKernel, type KernelHandle } from '../kernel/boot';
 import { AutoWalkController } from './autoWalk';
 import { BattleIsoRenderer } from './battleIsoRenderer';
 import { DuelRenderer } from './duelRenderer';
@@ -101,6 +101,9 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   onCancelAutoWalk: () => {
     autoWalk.cancel();
   },
+  onUseDosNameGrid: (allow) => {
+    model.setUseDosNameGrid(allow);
+  },
   onToggleTouchPad: () => {
     const next = touchPad.toggleUserOverride(touchPad.isVisible());
     overlay.setTouchPadActive(next);
@@ -114,7 +117,12 @@ input.setDrawerCallbacks(
 );
 input.bindKeyboard();
 
-let lastCovered = false;
+let wantDosCapture = false;
+let interactiveDosSince = 0;
+let freshDosFrames = 0;
+let dosOverlayVisible = false;
+let lastBackdropKey = 'title';
+let bootCompleted = false;
 let kernel: KernelHandle | null = null;
 const startTime = performance.now();
 let prevFrameTime = startTime;
@@ -171,6 +179,7 @@ function updateSeaLabels(labels: PortScreenLabel[], show: boolean): void {
   },
   getViewMode: () => 'remaster',
   getLayoutMode: () => layoutMode,
+  isFallbackVisible: () => dosOverlayVisible,
   setTouchPadVisible: (v: boolean | null) => {
     touchPad.setUserOverride(v);
     overlay.setTouchPadActive(Boolean(v));
@@ -189,9 +198,12 @@ function updateSeaLabels(labels: PortScreenLabel[], show: boolean): void {
 
 function describeFallback(reason: string, scene: string): string {
   switch (reason) {
-    case 'title_subscreen': return '原版選單 · 選擇存檔 / 建立提督 / 環境設定';
+    case 'name_entry_dos': return '原版字表 · 請選擇文字輸入姓名（完成後點「結束」）';
+    case 'title_subscreen': return '環境設定（ESC 返回）';
+    case 'system_options': return '環境設定（ESC 返回）';
     case 'facility_list_subscreen':
     case 'facility_subscreen': return `原版子畫面 · ${scene || '設施'}（ESC 返回）`;
+    case 'fleet_subscreen': return '原版艦隊 / 情報畫面（ESC 返回）';
     case 'sea_subscreen': return '原版航海子畫面（ESC 返回海圖）';
     case 'battle_subscreen': return '原版海戰子畫面（ESC 返回戰場）';
     case 'encounter_subscreen': return '原版戰果・命名・積載畫面（Enter / ESC 操作）';
@@ -206,29 +218,51 @@ function renderLoop(): void {
   prevFrameTime = now;
   const timeSec = (now - startTime) / 1000;
   const snap = model.snapshot();
-  lastCovered = snap.covered;
 
-  const showFallback = !snap.covered;
-  const isTown = snap.covered
+  if (!bootCompleted && snap.covered && (snap.scene === 'title' || snap.scene === 'port' || snap.scene === 'sea')) {
+    bootCompleted = true;
+    overlay.setBootCompleted(true);
+  }
+
+  // Zero-flash hysteresis gate: NEVER expose DOS during boot or transient gaps!
+  wantDosCapture = bootCompleted && snap.fallbackKind === 'interactive_dos';
+  if (wantDosCapture) {
+    if (interactiveDosSince === 0) interactiveDosSince = now;
+    if (now - interactiveDosSince >= 280 && freshDosFrames >= 2) {
+      dosOverlayVisible = true;
+    }
+  } else {
+    interactiveDosSince = 0;
+    freshDosFrames = 0;
+    dosOverlayVisible = false;
+  }
+
+  const isTransition = bootCompleted && snap.fallbackKind === 'transition';
+  const showRemasterBg = !dosOverlayVisible;
+
+  const isTown = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered
     && (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu')
     && snap.hud.portIndex < 130 && !!snap.town;
-  const isSea = snap.covered && !!snap.sea
-    && (snap.scene === 'sea' || ((snap.scene === 'command_menu' || snap.scene === 'fleet_menu') && snap.hud.portIndex === 0xff));
-  const isBattle = snap.covered && !!snap.battle && snap.scene === 'battle';
-  const isDuel = snap.covered && snap.scene === 'duel' && !!snap.duel;
+  const isSea = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && !!snap.sea
+    && snap.hud.portIndex === 0xff
+    && (snap.scene === 'sea' || snap.scene === 'command_menu' || snap.scene === 'fleet_menu');
+  const isBattle = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && !!snap.battle && snap.scene === 'battle';
+  const isDuel = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && snap.scene === 'duel' && !!snap.duel;
 
-  stageEl.classList.toggle('show-fallback', showFallback);
+  stageEl.classList.toggle('show-fallback', dosOverlayVisible);
+  stageEl.classList.toggle('transition-dim', isTransition);
   stageEl.classList.toggle('town-active', isTown);
   stageEl.classList.toggle('sea-active', isSea);
   stageEl.classList.toggle('battle-active', isBattle);
   stageEl.classList.toggle('duel-active', isDuel);
 
-  if (showFallback && dosTagEl) {
+  if (dosOverlayVisible && dosTagEl) {
     dosTagEl.textContent = describeFallback(snap.fallbackReason, snap.scene);
   }
 
   const route = autoWalk.getActiveRoute();
   if (isTown) {
+    lastBackdropKey = snap.townBackdropKey;
     if (snap.hud.portIndex !== lastPrefetchedPort) {
       lastPrefetchedPort = snap.hud.portIndex;
       renderer.prefetch([snap.townBackdropKey, 'harbor', 'tavern', 'market']);
@@ -244,23 +278,67 @@ function renderLoop(): void {
     battleIso.render(renderer.getWebGLRenderer(), snap, snap.battle, timeSec, false);
     updateSeaLabels([], false);
   } else if (isDuel && snap.duel) {
+    lastBackdropKey = 'duel_deck';
     renderer.render('duel_deck', timeSec, snap.hud.mood, snap.hud.cultureRegion, false, false);
     duelRen.render(renderer.getFxContext(), snap.duel, timeSec, false);
     updateSeaLabels([], false);
-  } else if (snap.covered) {
-    renderer.render(snap.backdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
+  } else if (showRemasterBg) {
+    const key = snap.covered ? snap.backdropKey : lastBackdropKey;
+    if (snap.covered) lastBackdropKey = key;
+    renderer.render(key, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
     updateSeaLabels([], false);
   } else {
     updateSeaLabels([], false);
   }
-  overlay.render(snap, timeSec, route);
+  overlay.render(snap, timeSec, route, dosOverlayVisible);
 
   const isMobileLayout = layoutMode !== 'desktop';
-  const autoShowPad = isMobileLayout && (!snap.covered || isBattle) && !overlay.isDrawerOpen();
+  const autoShowPad = isMobileLayout && (dosOverlayVisible || isBattle) && !overlay.isDrawerOpen();
   touchPad.update(autoShowPad);
   overlay.setTouchPadActive(touchPad.isVisible());
 
   requestAnimationFrame(renderLoop);
+}
+
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Silently skip DOS boot logo, opening intro & copy-protection prompt behind the oil boot curtain. */
+async function runAutoBootToTitle(): Promise<void> {
+  let triedPwdAtHits = -1;
+  await delay(1800);
+  for (let i = 0; i < 65; i++) {
+    if (bootCompleted) return;
+    const obs = kernel?.observer;
+    const snap = model.snapshot();
+    if (snap.covered && (snap.scene === 'title' || snap.scene === 'port' || snap.scene === 'sea')) {
+      bootCompleted = true;
+      overlay.setBootCompleted(true);
+      return;
+    }
+    if (!obs || !obs.armed) {
+      overlay.setBootMessage('正在載入 1994 原版核心並略過開場動畫…');
+      await input.tapKey(Key.ESC, 85);
+      await delay(850);
+      continue;
+    }
+    const wiHits = obs.hookHits('wait_input');
+    if (wiHits > 0 && wiHits !== triedPwdAtHits && snap.scene !== 'title') {
+      triedPwdAtHits = wiHits;
+      overlay.setBootMessage('正在進入航海標題畫面…');
+      for (const code of [Key['1'], Key['2'], Key['3'], Key['4'], Key['5']]) {
+        await input.tapKey(code, 65);
+        await delay(170);
+      }
+      await input.tapKey(Key.ENTER, 85);
+      await delay(1100);
+      continue;
+    }
+    overlay.setBootMessage('正在準備航海日誌與港口名錄…');
+    await delay(400);
+  }
+  // Safety valve: reveal after max wait so user is never permanently stuck
+  bootCompleted = true;
+  overlay.setBootCompleted(true);
 }
 
 async function start(): Promise<void> {
@@ -278,17 +356,19 @@ async function start(): Promise<void> {
     useRaf: true,
     noSave: query.get('nosave') === '1',
     exposeDebugGlobals: true,
-    shouldCaptureFrame: () => !lastCovered,
+    shouldCaptureFrame: () => wantDosCapture,
     onFrame: (img) => {
       if (img.width !== dosCanvas.width || img.height !== dosCanvas.height) {
         dosCanvas.width = img.width;
         dosCanvas.height = img.height;
       }
       dosCtx.putImageData(img, 0, 0);
+      if (wantDosCapture) freshDosFrames += 1;
     },
     onObserver: (obs) => {
       model.attach(obs);
       input.attachObserver(obs);
+      autoWalk.attachObserver(obs);
     },
     onTick: (events) => {
       if (events.length > 0) model.ingest(events);
@@ -300,7 +380,9 @@ async function start(): Promise<void> {
     },
   });
   input.attach(kernel);
+  model.attachKernel(kernel.ci);
   overlay.setKernelReady(true);
+  void runAutoBootToTitle();
 }
 
 start().catch((e) => {
