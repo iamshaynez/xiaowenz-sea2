@@ -974,7 +974,7 @@ export class UIOverlay {
     const pPort = resolvePortraitAsset(Math.max(0, d.playerCharId), this.portraitMode, '', d.isPlayerAttacking);
     const ePort = d.enemyCharId >= 0
       ? resolvePortraitAsset(d.enemyCharId, this.portraitMode, '', !d.isPlayerAttacking)
-      : { src: '../assets/renaissance/portraits/kao_24.png', isDos: false, isOil: true };
+      : { src: '../assets/renaissance/portraits/kao_24.webp', isDos: false, isOil: true };
 
     const bar = document.createElement('div');
     bar.id = 'duel-vs-bar';

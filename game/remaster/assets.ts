@@ -220,23 +220,20 @@ function detectEmotion(text: string): PortraitEmotion | null {
 
 export function resolvePortraitAsset(
   charId: number,
-  mode: 'hd' | 'dos',
+  _mode: 'hd' | 'dos' = 'hd',
   dialogueText?: string,
   isActiveSpeaker = false,
 ): { src: string; isDos: boolean; isOil: boolean } {
   const safeId = Math.max(0, Math.min(127, charId));
   const pad = String(safeId).padStart(2, '0');
-  if (mode === 'dos') {
-    return { src: `../assets/portraits/dos_kao_${pad}.png`, isDos: true, isOil: false };
-  }
   if (isActiveSpeaker && safeId >= 0 && safeId <= 5 && dialogueText) {
     const emo = detectEmotion(dialogueText);
     if (emo) {
-      return { src: `../assets/renaissance/portraits/expr_${pad}_${emo}.png`, isDos: false, isOil: true };
+      return { src: `../assets/renaissance/portraits/expr_${pad}_${emo}.webp`, isDos: false, isOil: true };
     }
   }
   if (safeId === 0) {
-    return { src: '../assets/renaissance/portraits/kao_00_joao.png', isDos: false, isOil: true };
+    return { src: '../assets/renaissance/portraits/kao_00_joao.webp', isDos: false, isOil: true };
   }
-  return { src: `../assets/renaissance/portraits/kao_${pad}.png`, isDos: false, isOil: true };
+  return { src: `../assets/renaissance/portraits/kao_${pad}.webp`, isDos: false, isOil: true };
 }

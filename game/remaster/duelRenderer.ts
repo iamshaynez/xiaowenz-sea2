@@ -33,7 +33,7 @@ export class DuelRenderer {
       });
     const keys = [...PLAYER_KEYS, ...ENEMY_KEYS];
     await Promise.all(keys.map(async (k) => {
-      this.imgs[k] = await loadImg(`../assets/renaissance/duel/${k}.png`);
+      this.imgs[k] = await loadImg(`../assets/renaissance/duel/${k}.webp`);
     }));
   }
 

@@ -142,7 +142,7 @@ export class BattleIsoRenderer {
 
     const shipAndFxKeys = SEA_TEXTURE_KEYS.filter((k) => !k.startsWith('port_'));
     await Promise.all(shipAndFxKeys.map(async (k) => {
-      this.imgs[k] = await loadImg(`../assets/renaissance/sea/${k}.png`);
+      this.imgs[k] = await loadImg(`../assets/renaissance/sea/${k}.webp`);
     }));
   }
 

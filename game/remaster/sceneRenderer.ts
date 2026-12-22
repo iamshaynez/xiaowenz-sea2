@@ -359,9 +359,9 @@ export class SceneRenderer {
     this.loadingKeys.add(key);
     try {
       const [color, depth, normal] = await Promise.all([
-        this.loadTex(`${spec.basePath}_color.png`, true),
-        this.loadTex(`${spec.basePath}_depth.png`, false),
-        this.loadTex(`${spec.basePath}_normal.png`, false),
+        this.loadTex(`${spec.basePath}_color.webp`, true),
+        this.loadTex(`${spec.basePath}_depth.webp`, false),
+        this.loadTex(`${spec.basePath}_normal.webp`, false),
       ]);
       if (!color) return;
       const img = color.image as HTMLImageElement;

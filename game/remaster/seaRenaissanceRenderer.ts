@@ -427,7 +427,7 @@ export class SeaRenaissanceRenderer {
     if (wcRes.ok) this.windCur = (await wcRes.json()) as WindCurData;
 
     await Promise.all(SEA_TEXTURE_KEYS.map(async (k) => {
-      const t = await loadTex(`../assets/renaissance/sea/${k}.png`);
+      const t = await loadTex(`../assets/renaissance/sea/${k}.webp`);
       if (t) this.textures[k] = t;
     }));
 
