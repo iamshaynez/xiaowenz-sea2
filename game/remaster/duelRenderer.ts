@@ -4,7 +4,7 @@
  * Draws the 12 high-resolution transparent oil duelist poses on `#scene-fx`
  * directly over the Depth-2.5D `duel_deck` WebGL backdrop:
  *   - Player (facing right): duel_p_{idle,slash,thrust,heavy,parry,dodge,hit,down}
- *   - Enemy  (facing left):  duel_e_{idle,slash,parry,hit}
+ *   - Enemy  (facing left):  duel_e_{idle,slash,thrust,heavy,parry,dodge,hit,down}
  *
  * Strictly read-only: driven 100% by `DuelSnapshot` from `MAIN.EXE`.
  */
@@ -18,6 +18,7 @@ const PLAYER_KEYS = [
 
 const ENEMY_KEYS = [
   'duel_e_idle', 'duel_e_slash', 'duel_e_parry', 'duel_e_hit',
+  'duel_e_thrust', 'duel_e_heavy', 'duel_e_dodge', 'duel_e_down',
 ] as const;
 
 export class DuelRenderer {
@@ -52,9 +53,17 @@ export class DuelRenderer {
   }
 
   private resolveEnemyPose(duel: DuelSnapshot): string {
-    if (duel.enemyHit || (duel.finished && duel.enemyHp <= 0)) return 'duel_e_hit';
+    if (duel.finished && duel.enemyHp <= 0) return 'duel_e_down';
+    if (duel.enemyHit) return 'duel_e_hit';
     if (duel.enemyLunge !== 0 || duel.playerHit) {
-      return duel.isPlayerAttacking ? 'duel_e_parry' : 'duel_e_slash';
+      if (!duel.isPlayerAttacking) {
+        // enemyMove is low 2 bits of kernel duel exchange history (0/1/2): cycle 3 attack poses
+        if (duel.enemyMove === 1) return 'duel_e_thrust';
+        if (duel.enemyMove === 2 || duel.enemyMove === 3) return 'duel_e_heavy';
+        return 'duel_e_slash';
+      }
+      // Enemy defending against player's attack
+      return duel.playerMove === 2 ? 'duel_e_dodge' : 'duel_e_parry';
     }
     return duel.isPlayerAttacking ? 'duel_e_parry' : 'duel_e_idle';
   }

@@ -18,7 +18,7 @@ import { AutoWalkController } from './autoWalk';
 import { BattleIsoRenderer } from './battleIsoRenderer';
 import { DuelRenderer } from './duelRenderer';
 import { InputGate } from './inputGate';
-import { GameModel, type ModelSnapshot } from './model';
+import { GameModel, type ModelSnapshot, facilityLabel } from './model';
 import { SceneRenderer } from './sceneRenderer';
 import { SeaRenaissanceRenderer, type PortScreenLabel } from './seaRenaissanceRenderer';
 import { TouchPad } from './touchPad';
@@ -32,6 +32,7 @@ const fxCanvas = document.getElementById('scene-fx') as HTMLCanvasElement;
 const dosCanvas = document.getElementById('dos-fallback') as HTMLCanvasElement;
 const dosCtx = dosCanvas.getContext('2d')!;
 const dosTagEl = document.getElementById('dos-frame-tag') as HTMLElement | null;
+const dosBlurEl = document.getElementById('dos-backdrop-blur') as HTMLElement | null;
 const seaLabelsEl = document.getElementById('sea-port-labels') as HTMLElement;
 const uiLayer = document.getElementById('ui-layer') as HTMLElement;
 const controlStrip = document.getElementById('control-strip') as HTMLElement;
@@ -173,6 +174,8 @@ function updateSeaLabels(labels: PortScreenLabel[], show: boolean): void {
   }
 }
 
+let lastDosBlurKey = '';
+
 function describeFallback(reason: string, scene: string): string {
   switch (reason) {
     case 'name_entry_dos': return '原版字表 · 請選擇文字輸入姓名（完成後點「結束」，可用右上角「手柄」）';
@@ -180,10 +183,16 @@ function describeFallback(reason: string, scene: string): string {
     case 'numeric_pad': return '原版數量鍵盤 · 輸入數字後按 Enter 決定（點「手柄」→「鍵盤」可用螢幕數字鍵）';
     case 'title_subscreen': return '環境設定（ESC 返回）';
     case 'system_options': return '環境設定（ESC 返回）';
-    case 'character_select': return '原版列表選擇畫面 · Enter 選擇 / ESC 返回';
-    case 'list_menu': return '原版列表畫面 · Enter 選擇 / ESC 返回';
+    case 'character_select':
+      return facilityLabel(scene) !== scene
+        ? `${facilityLabel(scene)} · 原版選擇畫面（Enter 選擇 / ESC 返回）`
+        : '原版列表選擇畫面 · Enter 選擇 / ESC 返回';
+    case 'list_menu':
+      return facilityLabel(scene) !== scene
+        ? `${facilityLabel(scene)} · 原版列表畫面（Enter 選擇 / ESC 返回）`
+        : '原版列表畫面 · Enter 選擇 / ESC 返回';
     case 'facility_list_subscreen':
-    case 'facility_subscreen': return `原版設施子畫面 · ${scene || '設施'}（ESC 返回，點「手柄」可用螢幕按鍵）`;
+    case 'facility_subscreen': return `原版設施子畫面 · ${scene ? facilityLabel(scene) : '設施'}（ESC 返回，點「手柄」可用螢幕按鍵）`;
     case 'fleet_subscreen': return '原版艦隊 / 情報畫面（ESC 返回）';
     case 'info_subscreen': return '原版情報畫面（ESC 返回）';
     case 'sea_subscreen': return '原版航海子畫面（ESC 返回海圖）';
@@ -193,7 +202,7 @@ function describeFallback(reason: string, scene: string): string {
     case 'story_subscreen': return '原版劇情選項畫面（方向鍵 + Enter 操作）';
     case 'port_subscreen':
     case 'menu_subscreen': return '原版子選單畫面（ESC 返回）';
-    default: return `原版畫面 · 1994 MAIN.EXE${scene ? ' · ' + scene : ''}`;
+    default: return `原版畫面 · ${scene ? facilityLabel(scene) : '1994 內核'}（ESC 返回 / Enter 確認）`;
   }
 }
 
@@ -269,6 +278,13 @@ function renderLoop(): void {
 
   if (dosOverlayVisible && dosTagEl) {
     dosTagEl.textContent = describeFallback(snap.fallbackReason, snap.scene);
+    if (dosBlurEl) {
+      const bgKey = snap.townBackdropKey || 'lisbon';
+      if (bgKey !== lastDosBlurKey) {
+        lastDosBlurKey = bgKey;
+        dosBlurEl.style.backgroundImage = `url('../assets/renaissance/towns/${bgKey}_color.webp')`;
+      }
+    }
   }
 
   const route = autoWalk.getActiveRoute();

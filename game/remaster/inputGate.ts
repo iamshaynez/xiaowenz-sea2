@@ -340,41 +340,52 @@ export class InputGate {
   }
 
   /** Exit name_grid_init (menu_count == 0x75) keeping the hero's default name (結束 = index 0). */
+  /** Exit name_grid_init (menu_count == 0x75) with 結束 (index 0 = keep default name).
+   *  Uses key_raw-confirmed taps and ESC table/candidate-list toggling so it never gets lost in candidate list. */
   async finishNameGridWithDefault(): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
-    for (let w = 0; w < 50; w++) {
+    for (let w = 0; w < 60; w++) {
       if (token !== this.macroToken) return;
       if (this.readLiveMenuCount() === 0x75) break;
       await sleep(80);
     }
-    await sleep(150);
-    for (let step = 0; step < 40; step++) {
+    await sleep(350);
+
+    for (let step = 0; step < 60; step++) {
       if (token !== this.macroToken) return;
       if (this.readLiveMenuCount() !== 0x75) return;
       const cur = this.readLiveCursor();
+
       if (cur === 0) {
-        await this.tapKey(Key.ENTER, 85);
-        await sleep(400);
-        // Should leave name grid (or show confirm prompt); if still in grid, press once more via loop
+        // 結束 = column 0, row 0 (returns 2 -> keeps default name). Confirm delivery and grid exit.
+        await this.tapConfirmed(Key.ENTER, token);
+        await sleep(450);
+        if (token !== this.macroToken) return;
         if (this.readLiveMenuCount() !== 0x75) return;
-        break;
+        continue; // Enter was consumed by animation; re-evaluate and confirm again
       }
-      const key = cur >= 5 ? Key.LEFT : Key.UP;
-      await this.tapKey(key, 80);
-      await sleep(220);
-      if (this.readLiveCursor() === cur) {
-        await this.tapKey(cur >= 5 ? Key.UP : Key.LEFT, 80);
-        await sleep(220);
-      }
-    }
-    // Handle possible extra pass cleanly
-    if (this.readLiveMenuCount() === 0x75) {
-      for (let step = 0; step < 30; step++) {
+
+      // Try keys that monotonically decrease cursor index toward 0 (col*5 + row layout).
+      const candidates = cur % 5 === 0 ? [Key.LEFT, Key.UP, Key.DOWN, Key.RIGHT] : [Key.UP, Key.LEFT, Key.RIGHT, Key.DOWN];
+      let progressed = false;
+      for (const key of candidates) {
         if (token !== this.macroToken || this.readLiveMenuCount() !== 0x75) return;
-        if (this.readLiveCursor() === 0) { await this.tapKey(Key.ENTER, 85); await sleep(300); return; }
-        await this.tapKey(Key.LEFT, 80);
-        await sleep(120);
+        const curBefore = this.readLiveCursor();
+        const delivered = await this.tapConfirmed(key, token);
+        if (!delivered) continue;
+        if (this.readLiveMenuCount() !== 0x75) return;
+        const after = this.readLiveCursor();
+        if (after >= 0 && after < curBefore) {
+          progressed = true;
+          break;
+        }
+      }
+
+      if (!progressed) {
+        // ESC inside name grid toggles between main table and candidate list (never closes the grid).
+        await this.tapConfirmed(Key.ESC, token);
+        await sleep(350);
       }
     }
   }

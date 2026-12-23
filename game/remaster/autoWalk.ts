@@ -203,6 +203,8 @@ export class AutoWalkController {
     let stepsDone = 0;
     let stallAt = '';
     let stallCount = 0;
+    let bestDist = Number.POSITIVE_INFINITY;
+    let sinceImprove = 0;
 
     const s0 = this.getSnap();
     if (!s0.town || s0.scene !== 'port') return;
@@ -221,6 +223,7 @@ export class AutoWalkController {
       return;
     }
 
+    bestDist = Math.abs(s0.town.playerX - goalX) + Math.abs(s0.town.playerY - goalY);
     this.activeRoute = { label, goalX, goalY, door, path };
 
     while (Date.now() - startedAt < ROUTE_TIMEOUT_MS && stepsDone < 320) {
@@ -253,6 +256,20 @@ export class AutoWalkController {
 
       const px = snap.town.playerX;
       const py = snap.town.playerY;
+      // Net-progress watchdog: lateral slides or NPC shuffles move off-tile (resetting naive per-tile stall counters)
+      // without ever getting closer to goal. Count only improvements to best Manhattan distance as real progress.
+      const distNow = Math.abs(px - goalX) + Math.abs(py - goalY);
+      if (distNow < bestDist) {
+        bestDist = distNow;
+        sinceImprove = 0;
+      } else {
+        sinceImprove += 1;
+        if (sinceImprove >= 22) {
+          // Boxed in by NPCs / oscillating between adjacent tiles for ~20s: hand control back cleanly
+          this.activeRoute = null;
+          return;
+        }
+      }
       if (px === goalX && py === goalY) {
         // Reached the goal tile; for a door the original town_after_step fires on arrival.
         this.activeRoute = null;

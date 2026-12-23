@@ -214,11 +214,42 @@ class PD:
         self.tap(ENTER, 80)
         time.sleep(0.85)
 
+    def wait_facility_menu(self, scene_name: str, count: int, timeout: float = 65.0) -> bool:
+        """Passively wait for a verified top menu inside a facility. NEVER press Enter into a facility menu."""
+        t0 = time.time()
+        last_key = 0.0
+        while time.time() - t0 < timeout:
+            s = self.snap()
+            if (s["scene"] == scene_name and s["covered"] and s["menu"]["open"] and s["menu"]["verified"]
+                    and s["menu"]["items"] and len(s["menu"]["items"]) == count):
+                return True
+            # Only advance pure story / non-menu text boxes before menu opens (never inside facility menu loop)
+            now = time.time()
+            if (s["scene"] == "story" or (s["waitState"]["boxWaiting"] and not s["menu"]["open"] and not s["menuHandlerOnStack"])) and now - last_key > 1.35:
+                last_key = now
+                if self.page.query_selector("#dialogue-box"):
+                    self.advance_once()
+                else:
+                    self.press_confirmed(ENTER, 0.6)
+            else:
+                time.sleep(0.35)
+        s = self.snap()
+        return s["scene"] == scene_name and s["menu"]["open"] and s["menu"]["verified"] and len(s["menu"]["items"]) == count
+
     def advance_until(self, js_pred: str, timeout: float = 90.0) -> bool:
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.wait_js(js_pred, timeout=0.4, poll=0.2):
                 return True
+            # Never press Enter blindly while already inside a facility waiting for its menu to draw:
+            # pressing Enter right as menu_loop starts would select cursor item 0 (e.g. Harbor 出航!).
+            st = self.snap()
+            in_fac_menu_pending = st["scene"] in (
+                "harbor", "market", "tavern", "shipyard", "inn", "palace", "guild", "bank", "shop", "church", "fortune_teller", "npc_house"
+            ) and not st["waitState"]["boxWaiting"] and st["scene"] != "story"
+            if in_fac_menu_pending:
+                time.sleep(0.35)
+                continue
             self.advance_once()
         return False
 
@@ -452,6 +483,10 @@ def group_newgame(env: Env):
         env.check(g, "Catalina (hero 1) New Game via UI -> Sevilla port 1, townFree", ok and s["hud"]["portIndex"] == 1 and s["hud"]["heroIndex"] == 1 and "卡特琳娜" in s["hud"]["heroName"],
                   f"port={s['hud']['portIndex']} {s['hud']['portName']} hero={s['hud']['heroIndex']} {s['hud']['heroName']}")
         pd.shot("ng_02_sevilla_port")
+        if not ok or not s.get("town"):
+            # Never continue sending walk/menu keys into an unfinished New Game flow
+            env.check(g, "newgame aborted cleanly after failed New Game flow (subsequent steps skipped safely)", False)
+            return
 
         # Inn (door 4) is open 24h per disassembled table
         inn_door = next((d for d in s["town"]["doors"] if d["doorId"] == 4), None)
@@ -460,7 +495,7 @@ def group_newgame(env: Env):
         before_day = s["hud"]["day"]
         reached = pd.walk_to_door_via_ui(4, ("inn",), timeout=100)
         # advance inn greeting until menu open verified
-        inn_menu = pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'inn' && s.menu.open && s.menu.verified && s.menu.items.length === 3; }", timeout=40)
+        inn_menu = pd.wait_facility_menu("inn", 3, timeout=65)
         env.check(g, "walked by real keys into Inn and got verified menu (閒聊/支持度/就寢)", reached == "inn" and inn_menu,
                   f"reached={reached} items={pd.snap()['menu']['items']}")
         pd.shot("ng_03_inn_menu")
@@ -491,7 +526,7 @@ def group_newgame(env: Env):
         # Now walk to Market: pre-entry comfort cutscene may play once, then market menu opens
         m_lines2: list[str] = []
         m_scene = pd.walk_to_door_via_ui(0, ("market",), timeout=110, max_story_events=3, collect_lines=m_lines2)
-        m_ok = pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'market' && s.covered && s.menu.open && s.menu.verified && s.menu.items.length === 4; }", timeout=45)
+        m_ok = pd.wait_facility_menu("market", 4, timeout=65)
         env.check(g, "after following plot hint, walked into Market and got verified 4-item menu", m_scene == "market" and m_ok,
                   f"scene={pd.snap()['scene']} items={pd.snap()['menu']['items']} preLines={m_lines2[:3]}")
         if m_ok:
@@ -506,6 +541,13 @@ def group_newgame(env: Env):
             pd.shot("ng_05_market_price_dos")
             env.check(g, "Market 物價 shows original price table screen on DOS fallback", fb_ok and pd.snap()["fallbackKind"] == "interactive_dos",
                       f"fb={pd.snap()['fallbackKind']} scene={pd.snap()['scene']}")
+            frame_ui = pd.eval("""() => ({
+                tag: (document.getElementById('dos-frame-tag')||{}).textContent || '',
+                blurBg: (document.getElementById('dos-backdrop-blur')||{style:{}}).style.backgroundImage || '',
+            })""")
+            env.check(g, "DOS fallback shows Chinese facility title tag and blurred oil painting backdrop",
+                      "市集" in frame_ui["tag"] and "market" not in frame_ui["tag"] and "_color.webp" in frame_ui["blurBg"],
+                      str(frame_ui))
             t0 = time.time()
             while time.time() - t0 < 35:
                 st = pd.snap()
@@ -631,11 +673,19 @@ def group_heroes(env: Env):
                       ok and s["hud"]["heroIndex"] == idx and s["hud"]["portIndex"] == port_idx,
                       f"hero={s['hud']['heroIndex']} {s['hud']['heroName']} port={s['hud']['portIndex']} {s['hud']['portName']} scene={s['scene']}")
             pd.shot(f"hero_{idx}_{port_idx}_town")
+            expected_bg = {0: 'lisbon', 1: 'city_seville', 2: 'city_istanbul', 29: 'city_london', 33: 'city_amsterdam', 8: 'city_genoa'}[port_idx]
+            bg0 = s.get("backdropKey")
+            tbg0 = s.get("townBackdropKey")
+            time.sleep(1.6)
+            tbg1 = pd.snap().get("townBackdropKey")
+            env.check(g, f"hero {idx} ({name}) mother port renders its own dedicated panorama (consistent & stable)",
+                      bg0 == expected_bg and tbg0 == expected_bg and tbg1 == expected_bg and s["covered"],
+                      f"backdropKey={bg0} townBackdropKey0={tbg0} townBackdropKeyAfter={tbg1} expected={expected_bg}")
 
             # Walk into market (door 0) via UI rail click to trigger opening story
             story_seen = False
             story_lines: list[str] = []
-            t_end = time.time() + 95
+            t_end = time.time() + 120
             last_nav = 0.0
             back_ok = False
             while time.time() < t_end:
@@ -685,6 +735,13 @@ def group_heroes(env: Env):
                       story_seen and back_ok and len([l for l in story_lines if norm(l)]) >= 1,
                       f"storySeen={story_seen} backToPlay={back_ok} sampleLines={story_lines[:3]}")
             pd.shot(f"hero_{idx}_after_story")
+            bg_http_ok = pd.eval("""async (key) => {
+                try {
+                    const r = await fetch(`./assets/renaissance/towns/${key}_color.webp`);
+                    return r.status === 200;
+                } catch (e) { return false; }
+            }""", expected_bg)
+            env.check(g, f"hero {idx} town oil color webp loads over HTTP 200", bg_http_ok is True, f"key={expected_bg}")
             env.check(g, f"hero {idx} zero console/page errors", len(pd.errors) == 0, str(pd.errors[:2]))
         finally:
             pd.close()
@@ -710,10 +767,14 @@ def group_sea_battle(env: Env):
 
         # Enter harbor via real walking (door 3)
         h_scene = pd.walk_to_door_via_ui(3, ("harbor",), timeout=90)
-        h_menu = pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'harbor' && s.covered && s.menu.open && s.menu.verified && s.menu.items.length === 3; }", timeout=45)
+        h_menu = pd.wait_facility_menu("harbor", 3, timeout=65)
         env.check(g, "walk into Kochi Harbor with verified 3-item menu (出航/補給/船塢)", h_scene == "harbor" and h_menu,
                   f"scene={pd.snap()['scene']} items={pd.snap()['menu']['items']}")
         pd.shot("sb_01_harbor_oil")
+        if not (h_scene == "harbor" and h_menu):
+            # Recover cleanly before clicking 出航: never blindly press Enter while not in a verified harbor menu
+            env.check(g, "aborted early: not in verified harbor menu before 出航 (safe skip, no blind Enter)", False)
+            return
 
         def depart_harbor_to_sea(timeout: float = 60) -> bool:
             pd.click_menu_label("出航", "#facility-menu")
@@ -863,7 +924,10 @@ def group_sea_battle(env: Env):
         # Walk to harbor (door 3) of whichever port we docked in, depart again for battle test
         pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.covered && s.waitState.townFree; }", timeout=40)
         h2 = pd.walk_to_door_via_ui(3, ("harbor",), timeout=100)
-        pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'harbor' && s.menu.open && s.menu.verified && s.menu.items.length === 3; }", timeout=40)
+        h2_menu = pd.wait_facility_menu("harbor", 3, timeout=65)
+        if not h2_menu:
+            env.check(g, "second harbor visit got verified 3-item menu before departure", False, f"scene={pd.snap()['scene']} items={pd.snap()['menu']['items']}")
+            return
         at_sea2 = depart_harbor_to_sea(timeout=60)
         env.check(g, "walked to Harbor after docking and departed back to sea for battle phase", h2 == "harbor" and at_sea2,
                   f"h2={h2} scene={pd.snap()['scene']} portIndex={pd.snap()['hud']['portIndex']}")
@@ -1158,6 +1222,22 @@ def group_sea_battle(env: Env):
         t0 = time.time()
         clicks = 0
         duel_last_state = ""
+        duel_imgs_ok = pd.eval("""async () => {
+            const keys = ['duel_p_idle','duel_p_slash','duel_p_thrust','duel_p_heavy','duel_p_parry','duel_p_dodge','duel_p_hit','duel_p_down',
+                          'duel_e_idle','duel_e_slash','duel_e_thrust','duel_e_heavy','duel_e_parry','duel_e_dodge','duel_e_hit','duel_e_down'];
+            const res = await Promise.all(keys.map(k => new Promise(r => {
+                const im = new Image();
+                im.onload = () => r(k + ':' + (im.naturalWidth > 0));
+                im.onerror = () => r(k + ':ERR');
+                im.src = `./assets/renaissance/duel/${k}.webp`;
+            })));
+            return res;
+        }""")
+        bad_imgs = [x for x in duel_imgs_ok if not x.endswith(":true")]
+        env.check(g, "all 16 duel sprites (8 player + 8 enemy poses) load as valid images", len(bad_imgs) == 0 and len(duel_imgs_ok) == 16,
+                  f"bad={bad_imgs}")
+        enemy_move_hist = {}
+        duel_shots_taken = set()
         while time.time() - t0 < 200:
             s = pd.snap()
             in_duel_stack = pd.eval("""() => window.__DOS__.observer.stack().slice(0, 20).some(x => { const [a,b] = x.split(':'); return parseInt(a,16) === 0x0fea && parseInt(b,16) >= 0x2af8 && parseInt(b,16) < 0x2dea; })""")
@@ -1165,6 +1245,17 @@ def group_sea_battle(env: Env):
                 break
             d = s.get("duel") or {}
             duel_last_state = f"HP {d.get('playerHp')}/{d.get('enemyHp')} pAtk={d.get('isPlayerAttacking')} mc={s['menu']['count']} mOpen={s['menu']['open']}"
+            em = d.get("enemyMove")
+            if em is not None:
+                enemy_move_hist[str(em)] = enemy_move_hist.get(str(em), 0) + 1
+            for tag, cond in (
+                ("enemy_atk", (not d.get("isPlayerAttacking")) and (d.get("enemyLunge") != 0 or d.get("playerHit"))),
+                ("player_atk", bool(d.get("isPlayerAttacking") and (d.get("playerLunge") != 0 or d.get("enemyHit")))),
+                ("finish", bool(d.get("finished"))),
+            ):
+                if cond and tag not in duel_shots_taken and len(duel_shots_taken) < 3:
+                    duel_shots_taken.add(tag)
+                    pd.shot(f"sb_09b_duel_action_{tag}")
             cards = pd.page.query_selector_all("#duel-move-deck .duel-move-card:not([disabled])") if s["menu"]["open"] else []
             if cards:
                 card = cards[clicks % len(cards)]
@@ -1184,6 +1275,8 @@ def group_sea_battle(env: Env):
                     pass
             pd.press_confirmed(ENTER, 0.9)
         outcome = pd.eval("() => window.__DOS__.observer.readDgroup(0x9bfb, 1)[0]")
+        env.report_extra["duel_enemyMove_histogram"] = enemy_move_hist
+        print(f"   enemyMove histogram during duel: {enemy_move_hist}", flush=True)
         env.check(g, "duel played via UI move cards and finished into battle/encounter with outcome set",
                   pd.snap()["scene"] != "duel" and outcome != 0,
                   f"{duel_last_state} outcome={outcome} cardClicks={clicks} sceneNow={pd.snap()['scene']}")

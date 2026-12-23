@@ -362,6 +362,12 @@ const FACILITY_TITLES: Record<string, string> = {
   info_menu: '情報總覽',
   system_menu: '系統功能',
   info: '隨身物',
+  story: '劇情事件',
+  battle: '海上決戰',
+  duel: '甲板單挑',
+  encounter: '海上遭遇',
+  sea: '航海',
+  title: '主選單',
 };
 
 export function facilityLabel(scene: string): string {
@@ -1730,7 +1736,7 @@ export class GameModel {
   private resolveBackdropKey(hud: HudSnapshot, lines: string[]): string {
     if (this.scene === 'title') return 'title';
     if (this.scene === 'port' || ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130)) {
-      return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion);
+      return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
     }
     if (COVERED_FACILITIES.has(this.scene)) {
       if (!this.backdropProbe || this.backdropProbe(this.scene)) return this.scene;
@@ -1964,7 +1970,7 @@ export class GameModel {
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
     const isDuelScene = this.scene === 'duel';
     const duel = isDuelScene ? this.readDuel(hud.heroIndex, dialogueCopy, now) : null;
-    const townBackdropKey = resolveTownBackdropKey(hud.portIndex, hud.cultureRegion);
+    const townBackdropKey = resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
 
     const menuView: ActiveMenu = {
       ...this.menu,

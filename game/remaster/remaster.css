@@ -2706,3 +2706,17 @@ html[data-layout='desktop'] #sea-compass-wrap {
   z-index: 18;
 }
 .compass-btn:disabled, .town-fn-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* DOS fallback framed over blurred current oil painting (purely decorative; never changes canvas coords) */
+#dos-frame-wrap { overflow: hidden; }
+#dos-backdrop-blur {
+  position: absolute;
+  inset: -36px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(26px) brightness(0.42) saturate(0.9);
+  z-index: 0;
+  pointer-events: none;
+}
+#dos-frame-border { position: relative; z-index: 1; }
+#dos-frame-tag { position: relative; z-index: 1; }

@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 
-ROOT = "/Volumes/XW2TB/Development/xiaowenz-sea2"
+ROOT = os.environ.get("UW2_ROOT") or os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 BASE = os.path.join(ROOT, "game", "public", "assets", "renaissance")
 DOS_KAO_DIR = os.path.join(ROOT, "out", "dos_ref", "dos_kao")
 SCENES_DIR = os.path.join(BASE, "scenes")
@@ -280,36 +280,33 @@ def save_rgba_grid(items: list[tuple[str, str]], out_path: str, cols: int = 4, c
 
 
 def build_contact_sheets() -> None:
-    scene_items = [
-        (f.replace("_color.png", ""), os.path.join(SCENES_DIR, f))
-        for f in sorted(os.listdir(SCENES_DIR))
-        if f.endswith("_color.png")
-    ]
+    def list_stems(d: str, suffix: str) -> list[tuple[str, str]]:
+        items = []
+        pngs = {f[:-len(suffix) - 4] for f in os.listdir(d) if f.endswith(suffix + ".png")}
+        webps = {f[:-len(suffix) - 5] for f in os.listdir(d) if f.endswith(suffix + ".webp")}
+        for stem in sorted(pngs | webps):
+            ext = ".png" if stem in pngs else ".webp"
+            items.append((stem, os.path.join(d, stem + suffix + ext)))
+        return items
+
+    scene_items = list_stems(SCENES_DIR, "_color")
     save_rgb_grid(scene_items, os.path.join(OUT_DIR, "01_scenes_contact.png"), cols=2, cw=480, ch=270)
 
-    town_items = [
-        (f.replace("_color.png", ""), os.path.join(TOWNS_DIR, f))
-        for f in sorted(os.listdir(TOWNS_DIR))
-        if f.endswith("_color.png")
-    ]
+    town_items = list_stems(TOWNS_DIR, "_color")
     save_rgb_grid(town_items, os.path.join(OUT_DIR, "03_towns_contact.png"), cols=2, cw=480, ch=270)
 
-    sea_items = [
-        (f"sea/{f.replace('.png', '')}", os.path.join(SEA_DIR, f))
-        for f in sorted(os.listdir(SEA_DIR))
-        if f.endswith(".png")
-    ] + [
-        (f"duel/{f.replace('.png', '')}", os.path.join(DUEL_DIR, f))
-        for f in sorted(os.listdir(DUEL_DIR))
-        if f.endswith(".png")
-    ]
+    def list_plain(d: str, prefix: str) -> list[tuple[str, str]]:
+        out = []
+        stems = {f[:-4] for f in os.listdir(d) if f.endswith(".png")} | {f[:-5] for f in os.listdir(d) if f.endswith(".webp")}
+        for st in sorted(stems):
+            ext = ".png" if os.path.exists(os.path.join(d, st + ".png")) else ".webp"
+            out.append((prefix + st, os.path.join(d, st + ext)))
+        return out
+
+    sea_items = list_plain(SEA_DIR, "sea/") + list_plain(DUEL_DIR, "duel/")
     save_rgba_grid(sea_items, os.path.join(OUT_DIR, "02_sea_and_duel_contact.png"), cols=4, cw=240, ch=220)
 
-    port_items = [
-        (f.replace(".png", ""), os.path.join(PORTRAITS_DIR, f))
-        for f in sorted(os.listdir(PORTRAITS_DIR))
-        if f.endswith(".png")
-    ]
+    port_items = list_plain(PORTRAITS_DIR, "")
     save_rgba_grid(port_items, os.path.join(OUT_DIR, "04_portraits_contact.png"), cols=4, cw=220, ch=240)
 
 

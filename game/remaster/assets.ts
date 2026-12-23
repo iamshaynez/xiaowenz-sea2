@@ -10,7 +10,7 @@ export interface OilAssetSpec {
   mode: OilMode;
 }
 
-/** 21 scenes + 13 town panoramas = 34 native Depth-2.5D oil bundles. */
+/** 21 scene paintings + 46 town panoramas (13 original + 33 generated) = 67 native Depth-2.5D oil bundles. */
 export const OIL_CATALOG: Record<string, OilAssetSpec> = {
   // Title & oceanic / narrative full-bleed paintings
   title:                 { basePath: '../assets/renaissance/scenes/title',                 mode: 'title' },
@@ -51,19 +51,55 @@ export const OIL_CATALOG: Record<string, OilAssetSpec> = {
   story_royal_audience:  { basePath: '../assets/renaissance/scenes/story_royal_audience',  mode: 'interior' },
   story_discovery_ruins: { basePath: '../assets/renaissance/scenes/story_discovery_ruins', mode: 'interior' },
   story_banquet:         { basePath: '../assets/renaissance/scenes/story_banquet',         mode: 'interior' },
+
+  // Generated famous-city panoramas (17 keys)
+  city_aden: { basePath: '../assets/renaissance/towns/city_aden', mode: 'town' },
+  city_amsterdam: { basePath: '../assets/renaissance/towns/city_amsterdam', mode: 'town' },
+  city_antwerp: { basePath: '../assets/renaissance/towns/city_antwerp', mode: 'town' },
+  city_athens: { basePath: '../assets/renaissance/towns/city_athens', mode: 'town' },
+  city_barcelona: { basePath: '../assets/renaissance/towns/city_barcelona', mode: 'town' },
+  city_basra: { basePath: '../assets/renaissance/towns/city_basra', mode: 'town' },
+  city_genoa: { basePath: '../assets/renaissance/towns/city_genoa', mode: 'town' },
+  city_goa: { basePath: '../assets/renaissance/towns/city_goa', mode: 'town' },
+  city_hamburg: { basePath: '../assets/renaissance/towns/city_hamburg', mode: 'town' },
+  city_havana: { basePath: '../assets/renaissance/towns/city_havana', mode: 'town' },
+  city_macau: { basePath: '../assets/renaissance/towns/city_macau', mode: 'town' },
+  city_malacca: { basePath: '../assets/renaissance/towns/city_malacca', mode: 'town' },
+  city_marseille: { basePath: '../assets/renaissance/towns/city_marseille', mode: 'town' },
+  city_naples: { basePath: '../assets/renaissance/towns/city_naples', mode: 'town' },
+  city_quanzhou: { basePath: '../assets/renaissance/towns/city_quanzhou', mode: 'town' },
+  city_santodomingo: { basePath: '../assets/renaissance/towns/city_santodomingo', mode: 'town' },
+  city_seville: { basePath: '../assets/renaissance/towns/city_seville', mode: 'town' },
+  // Generated cultural-region variant panoramas (12 keys)
+  region_0_med_a: { basePath: '../assets/renaissance/towns/region_0_med_a', mode: 'town' },
+  region_0_north: { basePath: '../assets/renaissance/towns/region_0_north', mode: 'town' },
+  region_1_mideast_a: { basePath: '../assets/renaissance/towns/region_1_mideast_a', mode: 'town' },
+  region_1_mideast_b: { basePath: '../assets/renaissance/towns/region_1_mideast_b', mode: 'town' },
+  region_2_africa_a: { basePath: '../assets/renaissance/towns/region_2_africa_a', mode: 'town' },
+  region_2_africa_b: { basePath: '../assets/renaissance/towns/region_2_africa_b', mode: 'town' },
+  region_3_india_a: { basePath: '../assets/renaissance/towns/region_3_india_a', mode: 'town' },
+  region_3_india_b: { basePath: '../assets/renaissance/towns/region_3_india_b', mode: 'town' },
+  region_4_seasia_a: { basePath: '../assets/renaissance/towns/region_4_seasia_a', mode: 'town' },
+  region_5_eastasia_a: { basePath: '../assets/renaissance/towns/region_5_eastasia_a', mode: 'town' },
+  region_6_newworld_a: { basePath: '../assets/renaissance/towns/region_6_newworld_a', mode: 'town' },
+  region_6_newworld_b: { basePath: '../assets/renaissance/towns/region_6_newworld_b', mode: 'town' },
+  // Generated supply-village panoramas (4 keys for portIndex 100..129)
+  supply_village_arid: { basePath: '../assets/renaissance/towns/supply_village_arid', mode: 'town' },
+  supply_village_east: { basePath: '../assets/renaissance/towns/supply_village_east', mode: 'town' },
+  supply_village_newworld: { basePath: '../assets/renaissance/towns/supply_village_newworld', mode: 'town' },
+  supply_village_west: { basePath: '../assets/renaissance/towns/supply_village_west', mode: 'town' },
 };
 
 /** Exact 1994 portIndex -> famous city panorama override. */
+/** Exact 1994 portIndex -> famous city panorama override (24 ports incl. all 6 protagonists home ports). */
 export const TOWN_CITY_OVERRIDES: Record<number, string> = {
-  0: 'lisbon',
-  2: 'city_istanbul',
-  13: 'city_venice',
-  18: 'city_alexandria',
-  29: 'city_london',
-  82: 'city_kochi',
-  99: 'city_nagasaki',
+  0: 'lisbon', 1: 'city_seville', 2: 'city_istanbul', 3: 'city_barcelona',
+  7: 'city_marseille', 8: 'city_genoa', 10: 'city_naples', 13: 'city_venice',
+  16: 'city_athens', 18: 'city_alexandria', 29: 'city_london', 32: 'city_antwerp',
+  33: 'city_amsterdam', 35: 'city_hamburg', 44: 'city_havana', 48: 'city_santodomingo',
+  72: 'city_aden', 76: 'city_basra', 82: 'city_kochi', 85: 'city_goa',
+  86: 'city_malacca', 94: 'city_quanzhou', 95: 'city_macau', 99: 'city_nagasaki',
 };
-
 export const TOWN_REGION_KEYS = [
   'lisbon',
   'region_1_mideast',
@@ -74,8 +110,37 @@ export const TOWN_REGION_KEYS = [
   'region_6_newworld',
 ] as const;
 
-export function resolveTownBackdropKey(portIndex: number, cultureRegion: number): string {
+/** Deterministic region variant pools for non-override ports (keys all registered in OIL_CATALOG). */
+export const REGION_VARIANT_POOLS: Record<number, readonly string[]> = {
+  1: ['region_1_mideast', 'region_1_mideast_a', 'region_1_mideast_b'],
+  2: ['region_2_africa', 'region_2_africa_a', 'region_2_africa_b'],
+  3: ['region_3_india', 'region_3_india_a', 'region_3_india_b'],
+  4: ['region_4_seasia', 'region_4_seasia_a'],
+  5: ['region_5_eastasia', 'region_5_eastasia_a'],
+  6: ['region_6_newworld', 'region_6_newworld_a', 'region_6_newworld_b'],
+};
+
+const MED_VARIANT_POOL = ['region_0_med_a', 'lisbon'] as const;
+
+export function resolveTownBackdropKey(portIndex: number, cultureRegion: number, areaId?: number): string {
+  // Supply villages (100..129) show small settlement paintings rather than big-city panoramas
+  if (portIndex >= 100 && portIndex < 130) {
+    if (cultureRegion === 6) return 'supply_village_newworld';
+    if (cultureRegion === 1 || cultureRegion === 2) return 'supply_village_arid';
+    if (cultureRegion === 3 || cultureRegion === 4 || cultureRegion === 5) return 'supply_village_east';
+    return 'supply_village_west';
+  }
   if (portIndex in TOWN_CITY_OVERRIDES) return TOWN_CITY_OVERRIDES[portIndex];
+  if (cultureRegion === 0) {
+    // Northern Europe (areaId 1) non-override ports get the Northern harbor panorama rather than Lisbon
+    if (areaId === 1) return 'region_0_north';
+    return MED_VARIANT_POOL[Math.abs(portIndex * 7) % MED_VARIANT_POOL.length];
+  }
+  const pool = REGION_VARIANT_POOLS[cultureRegion];
+  if (pool && pool.length > 0) {
+    // Stable hash on portIndex only: identical across frames and page reloads (never flickers)
+    return pool[Math.abs(portIndex * 7) % pool.length];
+  }
   return TOWN_REGION_KEYS[cultureRegion] ?? 'lisbon';
 }
 
