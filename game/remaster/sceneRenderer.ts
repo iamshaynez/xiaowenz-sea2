@@ -78,6 +78,7 @@ export class SceneRenderer {
   private oilMat: THREE.ShaderMaterial;
   private quad: THREE.Mesh;
   private fx: CanvasRenderingContext2D;
+  private fxCanvasEl: HTMLCanvasElement;
   private dummyColor: THREE.DataTexture;
   private loader = new THREE.TextureLoader();
 
@@ -96,7 +97,7 @@ export class SceneRenderer {
   private particles: Particle[] = [];
 
   constructor(glCanvas: HTMLCanvasElement, fxCanvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: false, preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(SCENE_W, SCENE_H, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -106,6 +107,7 @@ export class SceneRenderer {
     fxCanvas.height = SCENE_H;
 
     this.fx = fxCanvas.getContext('2d')!;
+    this.fxCanvasEl = fxCanvas;
     this.dummyColor = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
     this.dummyColor.needsUpdate = true;
 
@@ -129,6 +131,7 @@ export class SceneRenderer {
         uMode: { value: 0 }, // 0=title, 1=town, 2=interior
         uTime: { value: 0 },
         uMood: { value: 0 },
+        uPomSteps: { value: 12 },
         uParallax: { value: new THREE.Vector2(0, 0) },
         uAspect: { value: SCENE_W / SCENE_H },
         uTexAspect: { value: 16 / 9 },
@@ -142,7 +145,7 @@ export class SceneRenderer {
       fragmentShader: `
         uniform sampler2D tColor, tDepth, tNormal;
         uniform int uMode;
-        uniform float uTime, uMood, uAspect, uTexAspect, uSplitShift, uHasWater;
+        uniform float uTime, uMood, uAspect, uTexAspect, uSplitShift, uHasWater, uPomSteps;
         uniform vec2 uParallax;
         uniform vec3 uLightH, uLightL;
         uniform vec4 uWaterZone;
@@ -162,14 +165,14 @@ export class SceneRenderer {
         }
 
         vec2 pomUv(vec2 baseUv, vec2 dir, float strength) {
-          float layers = 12.0;
+          float layers = max(1.0, uPomSteps);
           float layerDepth = 1.0 / layers;
           float curDepth = 0.0;
           vec2 deltaUv = dir * strength / layers;
           vec2 uv = baseUv;
           float mapDepth = 1.0 - texture2D(tDepth, uv).r;
           for (int i = 0; i < 12; i++) {
-            if (curDepth >= mapDepth) break;
+            if (float(i) >= uPomSteps || curDepth >= mapDepth) break;
             uv -= deltaUv;
             mapDepth = 1.0 - texture2D(tDepth, clamp(uv, 0.002, 0.998)).r;
             curDepth += layerDepth;
@@ -472,6 +475,21 @@ export class SceneRenderer {
         ctx.fill();
       }
     }
+  }
+
+  /** Saver mode uses 4 POM layers (vs 10 in smooth) and no MSAA/backbuffer retention. */
+  setPowerSaver(saver: boolean): void {
+    this.oilMat.uniforms.uPomSteps.value = saver ? 4 : 10;
+  }
+
+  getPomSteps(): number {
+    return this.oilMat.uniforms.uPomSteps.value as number;
+  }
+
+  /** Hide the full-screen 2D FX canvas from compositing when unused (only duel draws on it). */
+  setFxOverlayVisible(visible: boolean): void {
+    const want = visible ? '' : 'none';
+    if (this.fxCanvasEl.style.display !== want) this.fxCanvasEl.style.display = want;
   }
 
   render(

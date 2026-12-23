@@ -148,13 +148,16 @@ class PD:
         time.sleep(0.25)
 
     def boot_title(self, timeout: float = 95.0) -> bool:
-        return self.wait_js(
+        t0 = time.time()
+        ok = self.wait_js(
             "() => window.__REMASTER__ && window.__REMASTER__.isBootCompleted()"
             " && window.__REMASTER__.getSnapshot().scene === 'title'"
             " && window.__REMASTER__.getSnapshot().menu.open"
             " && window.__REMASTER__.getSnapshot().menu.verified",
             timeout,
         )
+        self.boot_seconds = round(time.time() - t0, 2)
+        return ok
 
     def click_menu_label(self, needle: str, selector: str = "#title-menu-box, #facility-menu") -> bool:
         js = """([sel, needle]) => {
@@ -266,36 +269,40 @@ class PD:
             return False
 
         self.last_fail = ""
+        self.ng_forbidden_seen = False
+        self.ng_direct_seconds = None
+        self.ng_default_name = ""
         if not self.click_menu_label("開始新航海", "#title-menu-box"):
             return fail("click_start_new")
         if not self.wait_js("() => { const n = window.__REMASTER__.getSnapshot().newGame; return n && n.stage === 'pick_hero' && n.ready; }", 25):
             return fail("wait_pick_hero")
-        time.sleep(0.4)
+        time.sleep(0.3)
+        # Spy that NO legacy rename modal or confirm overlay is ever mounted during one-click flow
+        self.eval("""() => {
+            window.__ngForbiddenSeen = false;
+            const w = window;
+            if (w.__ngSpyObs) w.__ngSpyObs.disconnect();
+            w.__ngSpyObs = new MutationObserver(() => {
+                if (document.querySelector('#btn-keep-default-name') || document.querySelector('.hero-confirm-panel')
+                    || document.querySelector('#btn-custom-name-dos') || document.querySelector('#btn-ng-confirm-yes')) {
+                    w.__ngForbiddenSeen = true;
+                }
+            });
+            const root = document.getElementById('ui-layer') || document.body;
+            w.__ngSpyObs.observe(root, {childList: true, subtree: true});
+        }""")
+        t0 = time.time()
         try:
             self.page.click(f'.hero-card[data-hero-index="{hero_idx}"]', timeout=8000)
         except Exception:
             return fail("click_hero_card")
-        if not self.wait_js(f"() => {{ const n = window.__REMASTER__.getSnapshot().newGame; return n && n.stage === 'confirm_hero' && n.selectedHero === {hero_idx} && n.ready; }}", 20):
-            return fail("wait_confirm_hero")
-        try:
-            self.page.click("#btn-ng-confirm-yes", timeout=8000)
-        except Exception:
-            return fail("click_confirm_hero")
-        if not self.wait_js("() => { const n = window.__REMASTER__.getSnapshot().newGame; return n && n.stage === 'name_entry'; }", 20):
-            return fail("wait_name_entry")
-        time.sleep(0.5)
-        try:
-            self.page.click("#btn-keep-default-name", timeout=8000)
-        except Exception:
-            return fail("click_keep_default_name")
-        if not self.wait_js("() => { const n = window.__REMASTER__.getSnapshot().newGame; return n && n.stage === 'confirm_final' && n.ready; }", 25):
-            return fail("wait_confirm_final")
-        time.sleep(0.4)
-        try:
-            self.page.click("#btn-ng-confirm-yes", timeout=8000)
-        except Exception:
-            return fail("click_confirm_final")
-        if not self.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.covered && s.waitState.townFree; }", timeout=120):
+        # PASSIVE wait: our startNewGameDirect macro drives every step via confirmed keys itself.
+        # Do NOT call advance_once() here (would race Enter into name grid / confirm prompts).
+        ok = self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.covered && s.waitState.townFree && !s.newGame; }", timeout=135, poll=0.5)
+        self.ng_direct_seconds = round(time.time() - t0, 2)
+        self.ng_forbidden_seen = bool(self.eval("() => !!window.__ngForbiddenSeen"))
+        self.ng_default_name = self.snap()["hud"]["heroName"]
+        if not ok:
             return fail("prologue_to_town")
         return True
 
@@ -453,9 +460,11 @@ class PD:
         """From free town, open F4 -> 功能 -> given system_menu item via UI clicks."""
         if not self.ensure_free_town(20):
             return False
-        if not self.page.query_selector("#town-save-btn"):
+        # Wait until town UI rail is actually mounted (after DOS fade-out / drawer close transitions),
+        # never do a single instantaneous querySelector that can miss the brief unmounted window.
+        if not self.wait_js("() => { const b = document.getElementById('town-save-btn'); return !!(b && b.offsetParent !== null) && !window.__REMASTER__.isFallbackVisible(); }", 10):
             return False
-        self.page.click("#town-save-btn", timeout=8000)
+        self.eval("() => { const b = document.getElementById('town-save-btn'); if (b) b.click(); }")
         if not self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'command_menu' && s.menu.open && s.menu.verified && s.menu.items.length === 6; }", 15):
             return False
         if not self.click_menu_label("功能", "#facility-menu"):
@@ -468,12 +477,76 @@ class PD:
 # ----------------------------------------------------------------------------------------------
 # Group 1: New Game Catalina + facilities + save persistence across reload
 # ----------------------------------------------------------------------------------------------
+def harbor_depart_to_sea(pd: PD, timeout: float = 60.0, tag: str = "") -> bool:
+        # Harbor 出航 in kernel 1FD9:7CE1 draws the fleet status table (DOS facility subscreen) and
+        # then opens yes_no_prompt '能航行N天，出發嗎？' (0x48EC, 2 items 是/否). While on that DOS
+        # facility subscreen #btn-yesno-yes is intentionally absent; answer with a real confirmed
+        # Enter ONLY after menu_loop is active and the prompt has settled, and if a prompt was
+        # dismissed/cancelled back to the harbor top 3-item menu, click 出航 again (never loop idle).
+        last_click_out = 0.0
+        first_seen_yesno = 0.0
+        last_key = 0.0
+        last_detail = ""
+        pd.click_menu_label("出航", "#facility-menu")
+        last_click_out = time.time()
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            s = pd.snap()
+            if s["scene"] == "sea" and s["hud"]["portIndex"] == 0xFF and s["covered"]:
+                return True
+            now = time.time()
+            last_detail = f"sc={s['scene']} mc={s['menu']['count']} mi={s['menu']['cursor']} open={s['menu']['open']} kind={s['menu']['kind']} cov={s['covered']} st={s['waitState']}"
+
+            # Harbor top 3-item menu still showing -> click 出航 again after a quiet gap
+            if s["scene"] == "harbor" and s["menu"]["open"] and s["menu"]["count"] == 3 and not s["waitState"]["boxWaiting"]:
+                first_seen_yesno = 0.0
+                if now - last_click_out > 3.2:
+                    pd.click_menu_label("出航", "#facility-menu")
+                    last_click_out = now
+                    time.sleep(0.8)
+                else:
+                    time.sleep(0.35)
+                continue
+
+            if pd.page.query_selector("#btn-yesno-yes"):
+                try:
+                    pd.page.click("#btn-yesno-yes", timeout=1500)
+                    time.sleep(1.2)
+                    continue
+                except Exception:
+                    pass
+
+            if s["menu"]["open"] and s["menu"]["count"] == 2 and s["menu"]["kind"] == "yesno":
+                if first_seen_yesno == 0.0:
+                    first_seen_yesno = now
+                # menu_loop (0FEA:3F50..0x3F6F) active on stack means cursor handler entered its key loop
+                in_menu_loop = pd.eval("() => window.__OBS__.stack().slice(0, 24).some(f => f.startsWith('0FEA:3F') && parseInt(f.split(':')[1], 16) >= 0x3f50 && parseInt(f.split(':')[1], 16) < 0x3f70)")
+                if in_menu_loop and now - first_seen_yesno >= 0.45 and now - last_key > 2.0:
+                    last_key = now
+                    pd.press_confirmed(ENTER, 0.8)
+                else:
+                    time.sleep(0.3)
+                continue
+
+            first_seen_yesno = 0.0
+            # story / text page before departure
+            if s["scene"] == "story" or s["waitState"]["boxWaiting"]:
+                if now - last_key > 1.2:
+                    last_key = now
+                    pd.advance_once()
+                continue
+            time.sleep(0.4)
+        print(f"   depart_harbor_to_sea({tag}) timeout detail: {last_detail}", flush=True)
+        return False
+
+
 def group_newgame(env: Env):
     g = "newgame"
     pd = PD(env, query="")  # NO nosave: exercises real IndexedDB persistence!
     pd.group = g
     try:
         env.check(g, "auto-boot root '/' to verified covered title (saves enabled)", pd.boot_title())
+        env.check(g, "fast direct MAIN.EXE boot skips OPEN.EXE intro and reaches verified title (< 20s)", (getattr(pd, 'boot_seconds', 999) is not None and pd.boot_seconds < 20.0), f"bootSeconds={getattr(pd, 'boot_seconds', None)}")
         s = pd.snap()
         env.check(g, "title menu has exact 4 items (no phantom 5th)", len(s["menu"]["items"]) == 4 and "繼續" in norm(s["menu"]["items"][0]), str(s["menu"]["items"]))
         pd.shot("ng_01_title")
@@ -482,6 +555,8 @@ def group_newgame(env: Env):
         s = pd.snap()
         env.check(g, "Catalina (hero 1) New Game via UI -> Sevilla port 1, townFree", ok and s["hud"]["portIndex"] == 1 and s["hud"]["heroIndex"] == 1 and "卡特琳娜" in s["hud"]["heroName"],
                   f"port={s['hud']['portIndex']} {s['hud']['portName']} hero={s['hud']['heroIndex']} {s['hud']['heroName']}")
+        env.check(g, "one-click hero card uses default name with zero rename/confirm modals (< 60s to port)", ok and not pd.ng_forbidden_seen and pd.ng_default_name == "卡特琳娜・艾蘭茨" and (pd.ng_direct_seconds is not None and pd.ng_direct_seconds < 60.0),
+                  f"defaultName={pd.ng_default_name} forbiddenModal={pd.ng_forbidden_seen} elapsed={pd.ng_direct_seconds}s")
         pd.shot("ng_02_sevilla_port")
         if not ok or not s.get("town"):
             # Never continue sending walk/menu keys into an unfinished New Game flow
@@ -493,11 +568,15 @@ def group_newgame(env: Env):
         env.check(g, "Inn door marked open 24h in UI hint model (matches 0xB8C0)", inn_door is not None and inn_door["isOpen"] is True)
 
         before_day = s["hud"]["day"]
+        t_inn0 = time.time()
         reached = pd.walk_to_door_via_ui(4, ("inn",), timeout=100)
+        inn_elapsed = time.time() - t_inn0
         # advance inn greeting until menu open verified
         inn_menu = pd.wait_facility_menu("inn", 3, timeout=65)
-        env.check(g, "walked by real keys into Inn and got verified menu (閒聊/支持度/就寢)", reached == "inn" and inn_menu,
+        env.check(g, "instant-moved into Inn and got verified menu (閒聊/支持度/就寢)", reached == "inn" and inn_menu,
                   f"reached={reached} items={pd.snap()['menu']['items']}")
+        env.check(g, "clicking town nav instant-moves adjacent and steps into Inn fast (< 8s vs multi-tile walk)",
+                  reached == "inn" and inn_menu and inn_elapsed < 8.0, f"elapsed={inn_elapsed:.2f}s reached={reached}")
         pd.shot("ng_03_inn_menu")
 
         pd.click_menu_label("就寢", "#facility-menu")
@@ -508,8 +587,73 @@ def group_newgame(env: Env):
                   f"day {before_day} -> {s_after['hud']['day']} time={s_after['hud']['timeText']} slept={slept}")
         pd.shot("ng_04_after_inn_sleep")
 
+        # Closed-door instant travel: fortune teller door 11 opens only h >= 16 (closed at 08:00).
+        # Hero position must jump adjacent to door 11, kernel must REFUSE entry (hours rule), town must recover.
+        ft_door = next((d for d in (s_after.get("town") or {}).get("doors", []) if d["doorId"] == 11), None)
+        closed_pos_ok = False
+        closed_refused_ok = False
+        ft_detail = ""
+        if ft_door and not ft_door["isOpen"]:
+            try:
+                pd.page.click('.town-nav-btn[data-door-id="11"]', timeout=5000)
+            except Exception:
+                pd.eval("() => window.__REMASTER__.navigateToDoor(11)")
+            t_ft0 = time.time()
+            saw_ft_enter = False
+            best_d = 9999
+            while time.time() - t_ft0 < 6.0:
+                sf = pd.snap()
+                if sf["scene"] in ("fortune_teller", "fortune") or (sf.get("scenes") and "fortune_teller" in sf["scenes"]):
+                    saw_ft_enter = True
+                if sf.get("town"):
+                    best_d = min(best_d, abs(sf["town"]["playerX"] - ft_door["x"]) + abs(sf["town"]["playerY"] - ft_door["y"]))
+                if sf.get("town") and (abs(sf["town"]["playerX"] - ft_door["x"]) + abs(sf["town"]["playerY"] - ft_door["y"])) <= 4 and (sf["waitState"]["townFree"] or sf["waitState"]["boxWaiting"]):
+                    break
+                time.sleep(0.15)
+            closed_pos_ok = best_d <= 4
+            closed_refused_ok = (not saw_ft_enter) and (pd.snap()["scene"] == "port")
+            # Cleanly dismiss any closed-door notice box back to free town before continuing main story
+            t_rc = time.time()
+            while time.time() - t_rc < 20.0:
+                sr = pd.snap()
+                if sr["scene"] == "port" and sr["waitState"]["townFree"] and not sr["waitState"]["boxWaiting"]:
+                    break
+                pd.advance_once()
+            ft_detail = f"bestDist={best_d} sawFortuneScene={saw_ft_enter} endScene={pd.snap()['scene']} townFree={pd.snap()['waitState']['townFree']}"
+        else:
+            ft_detail = f"door 11 missing or unexpectedly open: {ft_door}"
+        env.check(g, "instant jump to closed door 11 lands next to it and kernel hours rule refuses entry",
+                  closed_pos_ok and closed_refused_ok, ft_detail)
+
         # Catalina Ch.1 authentic flow: Market door triggers Sandor hint event; follow it to HQ (door 7),
         # then return to Market -> brief comfort cutscene -> market opens. All via remaster UI + real keys.
+        # Verify instant entry stops immediately when door story triggers and NEVER pages dialogue itself.
+        try:
+            pd.page.click('.town-nav-btn[data-door-id="0"]', timeout=5000)
+        except Exception:
+            pd.eval("() => window.__REMASTER__.navigateToDoor(0)")
+        st_seen_early = False
+        st_untouched_ok = False
+        st_early_detail = ""
+        t_st0 = time.time()
+        while time.time() - t_st0 < 8.0:
+            ss = pd.snap()
+            if ss["scene"] == "story":
+                st_seen_early = True
+                route_cleared = not pd.eval("() => !!window.__REMASTER__.getAutoWalkRoute()")
+                l_before = list(ss["dialogue"]["lines"])
+                time.sleep(1.6)  # send zero keys: player must be the one to advance story
+                ss2 = pd.snap()
+                l_after = list(ss2["dialogue"]["lines"])
+                st_untouched_ok = (route_cleared and ss2["scene"] == "story" and l_before == l_after and len(l_after) > 0)
+                st_early_detail = f"routeCleared={route_cleared} stillStory={ss2['scene'] == 'story'} unchanged={l_before == l_after} sample={l_after[:2]}"
+                break
+            if ss["scene"] == "market":
+                st_early_detail = "entered market directly without story"
+                break
+            time.sleep(0.2)
+        env.check(g, "instant step onto Market door stops on original story and leaves dialogue untouched for player",
+                  st_seen_early and st_untouched_ok, st_early_detail or f"timeout scene={pd.snap()['scene']}")
         m_in1, st1_seen, m_lines1 = pd.follow_door_episode(0, "market", timeout=100)
         m_join1 = norm(" ".join(m_lines1))
         env.check(g, "post-sleep walk to Market door triggers original door event (or opens market)",
@@ -584,11 +728,15 @@ def group_newgame(env: Env):
             pd.page.click('.slot-card[data-slot-index="9"]', timeout=8000)
         except Exception as _e:
             pd.shot("ng_fail_click_slot9")
-        pd.wait_js("() => !!document.getElementById('saveload-confirm-yes')", 15)
-        modal_txt = pd.eval("() => (document.getElementById('saveload-confirm-modal')||{}).textContent || ''")
-        env.check(g, "save slot #10 confirm modal names #10 and Catalina", "#10" in modal_txt and "卡特琳娜" in modal_txt, modal_txt[:90])
+        has_modal = pd.wait_js("() => !!document.getElementById('saveload-confirm-yes')", 15)
+        modal_txt = pd.eval("() => (document.getElementById('saveload-confirm-modal')||{}).textContent || ''") if has_modal else ""
+        env.check(g, "save slot #10 confirm modal names #10 and Catalina", bool(has_modal) and "#10" in modal_txt and "卡特琳娜" in modal_txt, modal_txt[:90])
         pre_day, pre_money = pd.snap()["hud"]["day"], pd.snap()["hud"]["money"]
-        pd.page.click("#saveload-confirm-yes", timeout=8000)
+        try:
+            if has_modal:
+                pd.page.click("#saveload-confirm-yes", timeout=8000)
+        except Exception as _e:
+            print(f"   confirm save click err: {str(_e)[:100]}", flush=True)
         saved_ok = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.covered && (s.scene === 'system_menu' || s.scene === 'command_menu' || s.scene === 'port'); }", 45)
         env.check(g, "save writes complete back to game UI", saved_ok)
 
@@ -670,8 +818,8 @@ def group_heroes(env: Env):
             ok = b and pd.do_new_game(idx)
             s = pd.snap()
             env.check(g, f"hero {idx} ({name}) new game via UI -> mother port {port_name} ({port_idx})",
-                      ok and s["hud"]["heroIndex"] == idx and s["hud"]["portIndex"] == port_idx,
-                      f"hero={s['hud']['heroIndex']} {s['hud']['heroName']} port={s['hud']['portIndex']} {s['hud']['portName']} scene={s['scene']}")
+                      ok and s["hud"]["heroIndex"] == idx and s["hud"]["portIndex"] == port_idx and getattr(pd, 'ng_forbidden_seen', True) is False,
+                      f"hero={s['hud']['heroIndex']} {s['hud']['heroName']} port={s['hud']['portIndex']} {s['hud']['portName']} defaultName={getattr(pd, 'ng_default_name', '')} modal={getattr(pd, 'ng_forbidden_seen', None)} sec={getattr(pd, 'ng_direct_seconds', None)}")
             pd.shot(f"hero_{idx}_{port_idx}_town")
             expected_bg = {0: 'lisbon', 1: 'city_seville', 2: 'city_istanbul', 29: 'city_london', 33: 'city_amsterdam', 8: 'city_genoa'}[port_idx]
             bg0 = s.get("backdropKey")
@@ -771,41 +919,52 @@ def group_sea_battle(env: Env):
         env.check(g, "walk into Kochi Harbor with verified 3-item menu (出航/補給/船塢)", h_scene == "harbor" and h_menu,
                   f"scene={pd.snap()['scene']} items={pd.snap()['menu']['items']}")
         pd.shot("sb_01_harbor_oil")
-        if not (h_scene == "harbor" and h_menu):
+
+        # Supply water & food via the real quick-supply UI (100%裝滿, default 全艦隊, pure real keys, zero RAM
+        # injection) so both slot #7 ships (originally ship0 water=0/food=4267 and ship1 water=4216/food=0)
+        # have balanced supplies for the whole manual-sail/dock/battle session even at fixed 12000 cycles.
+        qs_precheck_ok = False
+        qs_precheck_detail = ""
+        try:
+            has_qs_btn = pd.wait_js('() => { const b = document.querySelector(".qs-pct-btn[data-pct=\"100\"]"); return !!(b && !b.disabled); }', 6)
+            if has_qs_btn:
+                pd.page.click('.qs-pct-btn[data-pct="100"]', timeout=5000)
+            else:
+                # Same QuickSupply controller entry the button onclick calls (pure real keys, zero RAM writes)
+                pd.eval("() => window.__REMASTER__.quickSupplyRun(100, 'all')")
+            qs_done = pd.wait_js("() => { const q = window.__REMASTER__.getQuickSupplyState(); return q && (q.phase === 'done' || q.phase === 'cancelled'); }", 75)
+            qst = pd.eval("() => window.__REMASTER__.getQuickSupplyState()")
+            qs_precheck_detail = f"uiBtn={bool(has_qs_btn)} phase={qst and qst.get('phase')} scope={qst and qst.get('scope')} note={qst and qst.get('note')}"
+            if qs_done and qst.get("phase") == "done":
+                qs_precheck_ok = bool(qst.get("scope") == "all" and qst.get("summaries") and all(x.get("aligned") for x in qst["summaries"]))
+            for _ in range(3):
+                if pd.snap()["scene"] == "harbor" and pd.snap()["menu"]["open"] and pd.snap()["menu"]["count"] == 3:
+                    break
+                if pd.page.query_selector("#qs-exit-btn"):
+                    try:
+                        pd.page.click("#qs-exit-btn", timeout=3000)
+                    except Exception:
+                        pd.page.evaluate("() => window.__REMASTER__.tapKey(256, 80)")
+                else:
+                    pd.page.evaluate("() => window.__REMASTER__.tapKey(256, 80)")
+                time.sleep(1.2)
+            pd.wait_facility_menu("harbor", 3, timeout=20)
+        except Exception as _qse:
+            qs_precheck_detail = f"exc: {str(_qse)[:120]}"
+            pd.shot("sb_fail_pre_supply")
+        env.check(g, "pre-sail full quick supply (100%裝滿, all fleet) via UI aligns water/food and returns to harbor menu",
+                  qs_precheck_ok and pd.snap()["scene"] == "harbor" and pd.snap()["menu"]["open"] and pd.snap()["menu"]["count"] == 3,
+                  f"{qs_precheck_detail} endScene={pd.snap()['scene']} mc={pd.snap()['menu']['count']}")
+
+        if not (pd.snap()["scene"] == "harbor" and pd.snap()["menu"]["open"]):
             # Recover cleanly before clicking 出航: never blindly press Enter while not in a verified harbor menu
             env.check(g, "aborted early: not in verified harbor menu before 出航 (safe skip, no blind Enter)", False)
             return
 
-        def depart_harbor_to_sea(timeout: float = 60) -> bool:
-            pd.click_menu_label("出航", "#facility-menu")
-            t0 = time.time()
-            last_key = 0.0
-            while time.time() - t0 < timeout:
-                s = pd.snap()
-                if s["scene"] == "sea" and s["hud"]["portIndex"] == 0xFF and s["covered"]:
-                    return True
-                if pd.page.query_selector("#btn-yesno-yes"):
-                    try:
-                        pd.page.click("#btn-yesno-yes", timeout=1500)
-                        time.sleep(0.8)
-                        continue
-                    except Exception:
-                        pass
-                if s["menu"]["open"] and s["menu"]["count"] == 2 and s["menu"]["kind"] == "yesno":
-                    if time.time() - last_key > 1.2:
-                        last_key = time.time()
-                        pd.press_confirmed(ENTER, 0.6)
-                    continue
-                # story / text page before departure
-                if s["scene"] == "story" or s["waitState"]["boxWaiting"]:
-                    if time.time() - last_key > 1.2:
-                        last_key = time.time()
-                        pd.advance_once()
-                    continue
-                time.sleep(0.4)
-            return False
+        def depart_harbor_to_sea(timeout: float = 60, tag: str = "") -> bool:
+            return harbor_depart_to_sea(pd, timeout, tag)
 
-        departed = depart_harbor_to_sea()
+        departed = depart_harbor_to_sea(timeout=60, tag='first')
         s = pd.snap()
         env.check(g, "harbor 出航 via UI -> sea scene covered (Renaissance ocean rendered)", departed and s.get("sea") is not None and not pd.eval("() => window.__REMASTER__.isFallbackVisible()"),
                   f"scene={s['scene']} portIndex={s['hud']['portIndex']} seaPos={(s['sea']['playerX'], s['sea']['playerY']) if s.get('sea') else None}")
@@ -845,25 +1004,37 @@ def group_sea_battle(env: Env):
 
         # Dock back to a port via the real UI #btn-dock-port button (dockAtPort macro).
         # Never blind-press Enter while the macro's menu is open -- give macro 5s windows of exclusive control.
+        # Load exact 2160x1080 world water/land map for read-only ray verification during manual steering
+        pd.eval("""async () => {
+            if (!window.__wmSea) {
+                window.__wmSea = new Uint8Array(await (await fetch('/data/worldmap_2160x1080.bin')).arrayBuffer());
+            }
+        }""")
         kochi_docked = False
         t_end = time.time() + 120
         last_steer = 0.0
         last_dock_click = 0.0
+        last_menu_open_at = 0.0
         last_yes_click = 0.0
         last_key = 0.0
+        prev_menu_open = False
         while time.time() < t_end:
             s = pd.snap()
             if s["scene"] == "port" and s["hud"]["portIndex"] < 130 and s["covered"]:
                 kochi_docked = True
                 break
             now = time.time()
+            menu_open_now = bool(s["menu"]["open"])
+            if menu_open_now and not prev_menu_open:
+                last_menu_open_at = now
+            prev_menu_open = menu_open_now
+
             if s["scene"] == "story" or (s["waitState"]["boxWaiting"] and not s["menu"]["open"] and not s["menuHandlerOnStack"]):
                 if now - last_key > 1.4:
                     last_key = now
                     pd.press_confirmed(ENTER, 0.6)
                 time.sleep(0.3)
                 continue
-            # Arrival / yes_no prompts get their own affirmative UI button; answer on a 1.4s cadence
             if pd.page.query_selector("#btn-yesno-yes"):
                 if now - last_yes_click > 1.4:
                     last_yes_click = now
@@ -875,19 +1046,26 @@ def group_sea_battle(env: Env):
                         pd.press_confirmed(ENTER, 0.6)
                 time.sleep(0.4)
                 continue
-            if s["menu"]["open"]:
-                # Let dockAtPort / selectMenuItem macros work undisturbed for 5s windows
+            if menu_open_now and s["menu"]["kind"] == "yesno" and s["menu"]["count"] == 2 and s["waitState"]["atMenu"]:
+                if now - last_key > 2.0:
+                    last_key = now
+                    pd.press_confirmed(ENTER, 0.8)
+                time.sleep(0.35)
+                continue
+            if menu_open_now:
                 if now - last_dock_click < 5.0:
                     time.sleep(0.5)
                     continue
                 if s["scene"] == "command_menu" and s["menu"]["items"]:
                     last_dock_click = now
-                    pd.click_menu_label("靠港", "#facility-menu")
-                    time.sleep(1.0)
-                    continue
+                    if pd.click_menu_label("靠港", "#facility-menu"):
+                        time.sleep(1.2)
+                        continue
+                if now - last_menu_open_at > 8.0:
+                    pd.press_confirmed(ESC, 0.5)
+                    last_menu_open_at = now
                 time.sleep(0.5)
                 continue
-            # Free sea, no menu open
             has_dock_btn = pd.page.query_selector("#btn-dock-port") is not None
             if has_dock_btn:
                 if now - last_dock_click > 4.5:
@@ -898,23 +1076,66 @@ def group_sea_battle(env: Env):
                         print(f"   dock btn click err: {str(ex)[:120]}", flush=True)
                 time.sleep(0.6)
                 continue
-            # Steer toward nearest port in nearbyPorts (Kochi preferred), changing heading at most once per 4.5s
             sea = s.get("sea")
-            if sea and now - last_steer > 4.5:
-                kochi_xy = pd.eval("() => { const b = window.__DOS__.observer.readDgroup(0x5f54 + 82*22, 4); return [b[0] | (b[1]<<8), b[2] | (b[3]<<8)]; }")
-                cand = [p for p in sea["nearbyPorts"] if p["id"] == 82] or sea["nearbyPorts"] or [{"x": kochi_xy[0], "y": kochi_xy[1]}]
-                if cand:
-                    kp = min(cand, key=lambda p: (p["x"] - sea["playerX"]) ** 2 + (p["y"] - sea["playerY"]) ** 2)
-                    dx, dy = kp["x"] - sea["playerX"], kp["y"] - sea["playerY"]
-                    if dx > 1080: dx -= 2160
-                    if dx < -1080: dx += 2160
-                    import math
-                    ang = math.atan2(dx, -dy)
-                    h8 = int(round((ang % (2 * math.pi)) / (math.pi / 4))) % 8
-                    keys8 = ["8", "9", "6", "3", "2", "1", "4", "7"]
-                    click_compass_hk(keys8[h8])
-                    last_steer = now
-            time.sleep(0.6)
+            if sea and s["scene"] == "sea" and now - last_steer > 1.6:
+                hk = pd.eval(r"""() => {
+                    const obs = window.__OBS__;
+                    const wm = window.__wmSea;
+                    const s = window.__REMASTER__.getSnapshot();
+                    const sea = s.sea; if (!sea || !wm) return null;
+                    const u16 = (b, o) => b[o] | (b[o + 1] << 8);
+                    const sx = sea.playerX, sy = sea.playerY;
+                    const mp = obs.readDgroup(0x3f4, 4);
+                    const mOff = u16(mp, 0), mSeg = u16(mp, 2);
+                    const map = obs.readPhys(((mSeg << 4) + mOff) & 0xfffff, 96 * 96);
+                    const di = Math.max(0, Math.min(27, ((Math.floor(sx / 24)) % 30) - 1));
+                    const bx = Math.max(0, Math.min(42, ((Math.floor(sy / 24)) % 45) - 1));
+                    const cCol = (sx % 720) - 24 * di, cRow = sy - 24 * bx;
+                    let best = null, bestD = 1e9;
+                    for (let ty = 0; ty < 96; ty++) for (let tx = 0; tx < 96; tx++) {
+                        const t = map[ty * 96 + tx];
+                        if (t !== 0x74 && t !== 0x78) continue;
+                        const d = Math.max(Math.abs(tx - cCol), Math.abs(ty - cRow));
+                        if (d < bestD) { bestD = d; best = [tx, ty]; }
+                    }
+                    let tx, ty;
+                    if (best) { tx = sx + (best[0] - cCol); ty = sy + (best[1] - cRow); }
+                    else { const pn = obs.readDgroup(0x5f54 + 82 * 22, 4); tx = u16(pn, 0); ty = u16(pn, 2); }
+                    let dx = tx - sx, dy = ty - sy;
+                    if (dx > 1080) dx -= 2160; if (dx < -1080) dx += 2160;
+                    const oct = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+                    const HEAD_BY_OCT = [2, 3, 4, 5, 6, 7, 0, 1];
+                    const desH = HEAD_BY_OCT[((oct % 8) + 8) % 8];
+                    const DIRS = [[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1]];
+                    const rayOk = (h, L) => {
+                        const [ux0, uy0] = DIRS[h]; const inv = 1 / Math.hypot(ux0, uy0);
+                        const steps = Math.ceil(L * 2);
+                        for (let i = 1; i <= steps; i++) {
+                            const t = (L * i) / steps;
+                            const x = ((Math.floor(sx + ux0 * inv * t) % 2160) + 2160) % 2160;
+                            const y = Math.floor(sy + uy0 * inv * t);
+                            if (y < 0 || y >= 1080) return false;
+                            if (wm[y * 2160 + x] >= 2) return false;
+                        }
+                        return true;
+                    };
+                    const dist = Math.hypot(dx, dy);
+                    const L = Math.min(14, Math.max(5, dist));
+                    let chosen = desH;
+                    for (const look of [L, 5]) {
+                        let found = false;
+                        for (const off of [0, 1, -1, 2, -2, 3, -3, 4]) {
+                            const h = ((desH + off) % 8 + 8) % 8;
+                            if (rayOk(h, look)) { chosen = h; found = true; break; }
+                        }
+                        if (found) break;
+                    }
+                    return ['8', '9', '6', '3', '2', '1', '4', '7'][chosen];
+                }""")
+                if hk:
+                    click_compass_hk(hk)
+                last_steer = now
+            time.sleep(0.5)
         s = pd.snap()
         env.check(g, "sail near port and dock via UI #btn-dock-port (arrive_port_check runs) -> back in a port",
                   kochi_docked and s["hud"]["portIndex"] < 130,
@@ -928,7 +1149,7 @@ def group_sea_battle(env: Env):
         if not h2_menu:
             env.check(g, "second harbor visit got verified 3-item menu before departure", False, f"scene={pd.snap()['scene']} items={pd.snap()['menu']['items']}")
             return
-        at_sea2 = depart_harbor_to_sea(timeout=60)
+        at_sea2 = depart_harbor_to_sea(timeout=60, tag='second')
         env.check(g, "walked to Harbor after docking and departed back to sea for battle phase", h2 == "harbor" and at_sea2,
                   f"h2={h2} scene={pd.snap()['scene']} portIndex={pd.snap()['hud']['portIndex']}")
         if not at_sea2:
@@ -1392,6 +1613,132 @@ def group_sea_battle(env: Env):
                   f"name={ship_name!r}")
         pd.shot("sb_11_back_at_sea")
         env.report_extra["sea_battle_injections"] = injected
+
+        # Route-A sea cruise: discovered-only gate, UI start & real-key steering, physical key takeover
+        CRUISE_NAMES = [
+            "sea route panel lists exactly all & only discovered ports",
+            "sea cruise rejects undiscovered city at controller gate",
+            "UI row starts sea cruise that steers ship via real heading keys toward target",
+            "physical helm key immediately cancels sea cruise (player takes helm)",
+        ]
+
+        def ensure_clean_free_sea(timeout: float = 30.0) -> bool:
+            t_end = time.time() + timeout
+            clean_since = 0.0
+            while time.time() < t_end:
+                st = pd.snap()
+                sc = st["scene"]
+                w = st["waitState"]
+                free = (sc == "sea" and st["hud"]["portIndex"] == 0xFF and not st["menu"]["open"] and not st["menuHandlerOnStack"]
+                        and not w["atMenu"] and not w["boxWaiting"] and st["covered"])
+                if free:
+                    if clean_since == 0.0:
+                        clean_since = time.time()
+                    elif time.time() - clean_since >= 0.8:
+                        return True
+                    time.sleep(0.3)
+                    continue
+                clean_since = 0.0
+                if w["boxWaiting"] and not st["menu"]["open"] and not w["atMenu"]:
+                    try:
+                        pd.page.click("#dialogue-box", timeout=900)
+                    except Exception:
+                        pd.press_confirmed(ENTER, 0.5)
+                    time.sleep(0.6)
+                    continue
+                if st["menu"]["open"] or st["menuHandlerOnStack"]:
+                    pd.press_confirmed(ESC, 0.5)
+                    time.sleep(0.6)
+                    continue
+                time.sleep(0.4)
+            return False
+
+        try:
+            clean0 = ensure_clean_free_sea(30)
+            pd.eval("() => { if (document.getElementById('sea-route-panel')) document.getElementById('sea-route-close-btn')?.click(); }")
+            time.sleep(0.2)
+            panel_ok = False
+            for _open_try in range(3):
+                if pd.eval("() => !!document.getElementById('sea-route-panel')"):
+                    panel_ok = True
+                    break
+                ensure_clean_free_sea(15)
+                try:
+                    pd.eval("() => { const b = document.getElementById('sea-route-btn'); if (b && !b.disabled) b.click(); }")
+                except Exception:
+                    pass
+                time.sleep(0.5)
+                if pd.wait_js("() => document.querySelectorAll('#sea-route-list .sea-route-port-row').length >= 1", 5, poll=0.3):
+                    panel_ok = True
+                    break
+            parity_sb = pd.eval("""() => {
+                const pn = window.__DOS__.observer.readDgroup(0x5F54, 130*22);
+                const disc = new Set();
+                for (let i = 0; i < 130; i++) if (pn[i*22 + 0x15] & 0x10) disc.add(i);
+                const rows = [...document.querySelectorAll('#sea-route-list .sea-route-port-row')].map(b => Number(b.dataset.portId));
+                return { rows, allDisc: rows.every(id => disc.has(id)), missing: [...disc].filter(id => !rows.includes(id)), undisc: [...Array(100).keys()].filter(i => !disc.has(i)), discN: disc.size };
+            }""") if panel_ok else {"allDisc": False, "missing": [1], "undisc": [], "rows": [], "discN": 0}
+            env.check(g, CRUISE_NAMES[0], clean0 and panel_ok and parity_sb["allDisc"] and len(parity_sb["missing"]) == 0 and len(parity_sb["rows"]) == parity_sb["discN"] and parity_sb["discN"] >= 1,
+                      f"cleanSea={clean0} panel={panel_ok} discN={parity_sb['discN']} rows={len(parity_sb['rows'])}")
+            if panel_ok:
+                pd.shot("sb_12_sea_route_panel")
+
+            und_rej = False
+            if parity_sb["undisc"]:
+                uu = parity_sb["undisc"][0]
+                r_u = pd.eval("(id) => window.__REMASTER__.startSeaCruiseToPort(id)", uu)
+                st_u = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+                und_rej = (r_u is False) and (not st_u["active"]) and st_u["targetPortId"] != uu
+            env.check(g, CRUISE_NAMES[1], und_rej, f"undRej={und_rej}")
+
+            # Start UI row cruise on clean free sea (panel may have closed during reject test; reopen robustly)
+            ensure_clean_free_sea(20)
+            if not pd.eval("() => !!document.getElementById('sea-route-panel')"):
+                pd.eval("() => { const b = document.getElementById('sea-route-btn'); if (b && !b.disabled) b.click(); }")
+                pd.wait_js("() => !!document.getElementById('sea-route-panel')", 5, poll=0.3)
+            dlist = pd.eval("() => window.__REMASTER__.getDiscoveredSeaPorts()")
+            cands = [p for p in dlist if p["distance"] >= 35] or dlist
+            tgt_sb = cands[0]
+            pd.eval("(id) => { const b = document.querySelector(`.sea-route-port-row[data-port-id=\"${id}\"]`); if (b) b.click(); }", tgt_sb["id"])
+            time.sleep(1.5)
+            c_active = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+            s_init = pd.snap()
+            p0 = (s_init["sea"]["playerX"], s_init["sea"]["playerY"]) if s_init.get("sea") else (0, 0)
+            d_start = c_active["distanceToTarget"]
+            min_d_sb = d_start
+            moved_sum = 0
+            prev_p = p0
+            t_cs = time.time()
+            while time.time() - t_cs < 18:
+                time.sleep(1.2)
+                ss = pd.snap()
+                cs_now = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+                min_d_sb = min(min_d_sb, cs_now["distanceToTarget"])
+                if ss.get("sea"):
+                    cur_p = (ss["sea"]["playerX"], ss["sea"]["playerY"])
+                    moved_sum += abs(cur_p[0] - prev_p[0]) + abs(cur_p[1] - prev_p[1])
+                    prev_p = cur_p
+                if not cs_now["active"]:
+                    break
+            steer_ok = c_active["active"] and c_active["targetPortId"] == tgt_sb["id"] and (moved_sum >= 5 or min_d_sb < d_start - 3)
+            env.check(g, CRUISE_NAMES[2], steer_ok, f"target={tgt_sb['name']} moved={moved_sum} dStart={d_start} minD={min_d_sb} active={c_active['active']}")
+
+            st_before_key = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+            if st_before_key["active"]:
+                pd.page.keyboard.press("8")
+                time.sleep(1.0)
+            st_after_key = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+            pd.eval("() => { if (document.getElementById('sea-route-panel')) document.getElementById('sea-route-close-btn')?.click(); }")
+            env.check(g, CRUISE_NAMES[3], not st_after_key["active"], f"before={st_before_key['active']} after={st_after_key['active']}")
+        except Exception as ex:
+            existing = {r["name"] for r in env.results if r["group"] == g}
+            for nm in CRUISE_NAMES:
+                if nm not in existing:
+                    env.check(g, nm, False, f"sea-cruise check block exception: {repr(ex)[:180]}")
+            try:
+                pd.eval("() => window.__REMASTER__.cancelSeaCruise()")
+            except Exception:
+                pass
         env.check(g, "zero console/page errors in sea_battle session", len(pd.errors) == 0, str(pd.errors[:3]))
     finally:
         pd.close()

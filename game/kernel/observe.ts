@@ -157,23 +157,34 @@ export const DGROUP_SEG = 0x3815;      // file segment of DGROUP (DS at run time
 // tools/dos_re/dosbox_session.py): ax,cx,dx,bx,sp,bp,si,di,ip,flags as u32, then es,cs,ss,ds as u16
 const REGS_G = 21595272, SEGS_G = 21595464;
 const CODE_SEGS = [0x0000, 0x0fea, 0x1fd9, 0x2e09];     // file segments holding code
-export const STACK_WORDS = 2048;         // how far up (4 KiB) live return addresses are looked for: the
-                                         // program's functions reserve up to 270 bytes of locals each
+export const STACK_WORDS = 12288;        // how far up (24 KiB) return addresses are looked for: sea map redraw
+                                         // (1FD9:3516) reserves 0x1B36 (~6.8 KiB) of locals, which used to push the
+                                         // outer town_scene / sea loop frames past a 4 KiB scan window (scene '?' blips)
 
 class GuestMemory {
   ramHandler = 0;
+  private cachedViews: { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array } | null = null;
+  private cachedViewsBuf: ArrayBuffer | null = null;
 
   constructor(private m: any) {}
 
   views(): { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array } {
     const m = this.m;
+    const buf = m.HEAPU8.buffer as ArrayBuffer;
     // the stock glue exposes only HEAPU8/HEAPU32/HEAPF32 (dumpMemory's JS needs HEAPU16 too), and
-    // the views must be rebuilt whenever wasm memory grows (the old buffer detaches)
-    if (!m.HEAPU16 || !m.HEAPU32 || m.HEAPU32.buffer !== m.HEAPU8.buffer || m.HEAPU16.buffer !== m.HEAPU8.buffer) {
-      m.HEAPU16 = new Uint16Array(m.HEAPU8.buffer);
-      m.HEAPU32 = new Uint32Array(m.HEAPU8.buffer);
+    // the views must be rebuilt whenever wasm memory grows (the old buffer detaches); otherwise
+    // return the same object so hot loops never allocate wrapper literals per call.
+    if (this.cachedViews && this.cachedViewsBuf === buf && m.HEAPU16 && m.HEAPU32
+      && m.HEAPU32.buffer === buf && m.HEAPU16.buffer === buf) {
+      return this.cachedViews;
     }
-    return { u8: m.HEAPU8, u16: m.HEAPU16, u32: m.HEAPU32 };
+    if (!m.HEAPU16 || !m.HEAPU32 || m.HEAPU32.buffer !== buf || m.HEAPU16.buffer !== buf) {
+      m.HEAPU16 = new Uint16Array(buf);
+      m.HEAPU32 = new Uint32Array(buf);
+    }
+    this.cachedViewsBuf = buf;
+    this.cachedViews = { u8: m.HEAPU8, u16: m.HEAPU16, u32: m.HEAPU32 };
+    return this.cachedViews;
   }
 
   /** Only for memory above conventional RAM (video, EMS frame): walk it through the page handlers.
@@ -242,6 +253,29 @@ class GuestMemory {
       done++;
     }
     return done;
+  }
+
+  /** Zero-allocation byte read from conventional guest RAM (< 0xA0000). */
+  byteAt(addr: number): number {
+    if (addr >= CONVENTIONAL_END) return this.read(addr, 1)[0];
+    const { u8, u32 } = this.views();
+    return u8[u32[MEMBASE_IDX] + addr];
+  }
+
+  /** Zero-allocation little-endian u16 read from conventional guest RAM. */
+  u16At(addr: number): number {
+    if (addr + 1 >= CONVENTIONAL_END) return u16(this.read(addr, 2), 0);
+    const { u8, u32 } = this.views();
+    const p = u32[MEMBASE_IDX] + addr;
+    return u8[p] | (u8[p + 1] << 8);
+  }
+
+  /** Copy conventional guest RAM into a caller-owned buffer (no per-call Uint8Array allocation). */
+  readInto(addr: number, out: Uint8Array): void {
+    if (addr + out.length > CONVENTIONAL_END) { out.set(this.read(addr, out.length)); return; }
+    const { u8, u32 } = this.views();
+    const base = u32[MEMBASE_IDX] + addr;
+    out.set(u8.subarray(base, base + out.length));
   }
 }
 
@@ -380,6 +414,11 @@ export class Observer {
   private portIndex = -1;                 // DG[0xCAE] as last polled (0xFF = at sea)
   private menus: MenuRecord[];
   private lastFrames: string[] = [];       // the last stack reading made while the program itself had the CPU
+  private stackCacheAt = 0;
+  private stackPairCache: Array<[number, number]> = [];
+  private stackPairCacheAt = 0;
+  private statePollEnd = 0;
+  private statePollBuf: Uint8Array | null = null;
   scene = '';                             // last reported scene ('' until the program reaches one)
   private pending: { name: string; frames: string[]; n: number } | null = null;
   private state = new Map<string, number>();     // last value read of every polled variable
@@ -511,8 +550,19 @@ export class Observer {
     const word = (a: number) => byte(a) | (byte(a + 1) << 8);
     const out: string[] = [];
     const top = ss * 16;
+    // Segment high-byte prefilter: check one byte first (rejects >99% of non-code-segment stack words) so
+    // scanning a 24 KiB deep window is still cheaper than the old 4 KiB full-word scan. Never wrap around
+    // the 64 KiB stack segment (sp + 2*i <= 0xfffe), which used to sweep segment-bottom garbage into frames.
+    const h0 = ((this.exeBase + 0x0000) >> 8) & 0xff;
+    const h1 = ((this.exeBase + 0x0fea) >> 8) & 0xff;
+    const h2 = ((this.exeBase + 0x1fd9) >> 8) & 0xff;
+    const h3 = ((this.exeBase + 0x2e09) >> 8) & 0xff;
     for (let i = 0; i < STACK_WORDS; i++) {
-      const a = top + ((sp + 2 * i) & 0xffff);
+      const rel = sp + 2 * i;
+      if (rel > 0xfffe) break;
+      const a = top + rel;
+      const hi = byte(a + 3);
+      if (hi !== h0 && hi !== h1 && hi !== h2 && hi !== h3) continue;
       const off = word(a), seg = word(a + 2);
       const f = seg - this.exeBase;
       if (!CODE_SEGS.includes(f) || off < 6) continue;
@@ -530,8 +580,34 @@ export class Observer {
     return out;
   }
 
+  /** Short-lived cached stack strings for hot polling paths; stack() itself always scans live. */
+  stackFramesCached(maxAgeMs: number): string[] {
+    if (!this.exeBase) return [];
+    const now = performance.now();
+    if (maxAgeMs > 0 && this.stackCacheAt > 0 && now - this.stackCacheAt < maxAgeMs) return this.lastFrames;
+    const out = this.stackFrames();
+    this.stackCacheAt = now;
+    return out;
+  }
+
+  /** Numeric [fileSeg, off] pairs (innermost first) sharing the same short-TTL scan cache. */
+  stackPairs(maxAgeMs = 0): Array<[number, number]> {
+    if (!this.exeBase) return [];
+    const now = performance.now();
+    if (maxAgeMs > 0 && this.stackPairCacheAt > 0 && now - this.stackPairCacheAt < maxAgeMs) return this.stackPairCache;
+    const pairs: Array<[number, number]> = [];
+    for (const s of this.stackFramesCached(maxAgeMs)) {
+      const i = s.indexOf(':');
+      if (i <= 0) continue;
+      pairs.push([parseInt(s.slice(0, i), 16), parseInt(s.slice(i + 1), 16)]);
+    }
+    this.stackPairCache = pairs;
+    this.stackPairCacheAt = now;
+    return pairs;
+  }
+
   private pollScene(): KernelEvent | null {
-    const frames = this.stackFrames();
+    const frames = this.stackFramesCached(8);
     let name = '';
     const named: string[] = [];
     for (const fr of frames) {
@@ -568,8 +644,13 @@ export class Observer {
   /** The polled guest variables (state_fields.json), read in one go; an event when any of them changed. */
   private pollState(): KernelEvent | null {
     if (!this.exeBase || !this.fields.length) return null;
-    const end = Math.max(...this.fields.map((f) => f.off + (f.type === 'u8' ? 1 : 2) + (f.stride ?? 0) * 255));
-    const mem = this.mem.read(this.phys(this.exeBase + DGROUP_SEG, 0), end);
+    if (!this.statePollEnd) {
+      this.statePollEnd = Math.max(...this.fields.map((f) => f.off + (f.type === 'u8' ? 1 : 2) + (f.stride ?? 0) * 255));
+      this.statePollBuf = new Uint8Array(this.statePollEnd);
+    }
+    const end = this.statePollEnd;
+    this.mem.readInto(this.phys(this.exeBase + DGROUP_SEG, 0), this.statePollBuf!);
+    const mem = this.statePollBuf!;
     const changes: StateChange[] = [];
     for (const f of this.fields) {
       const off = f.index === undefined ? f.off : f.off + (f.stride ?? 0) * (this.state.get(f.index) ?? 0) + (f.element ?? 0);
@@ -605,6 +686,29 @@ export class Observer {
   readDgroup(off: number, len: number): Uint8Array {
     if (!this.exeBase || len <= 0) return new Uint8Array(0);
     return this.mem.read(this.phys(this.exeBase + DGROUP_SEG, off), len);
+  }
+
+  /** Zero-allocation u8 scalar from live DGROUP (returns 0 before MAIN.EXE is located). */
+  readDgroupU8(off: number): number {
+    if (!this.exeBase) return 0;
+    return this.mem.byteAt(this.phys(this.exeBase + DGROUP_SEG, off));
+  }
+
+  /** Zero-allocation u16 scalar from live DGROUP. */
+  readDgroupU16(off: number): number {
+    if (!this.exeBase) return 0;
+    return this.mem.u16At(this.phys(this.exeBase + DGROUP_SEG, off));
+  }
+
+  /**
+   * Narrow, user-approved exception for instant town travel (点击城镇地点瞬移到门口):
+   * writes ONLY the 8-byte town position block DG[0xCB4..0xCBC) — four little-endian u16
+   * words (scrollX, scrollY, screenPlayerX, screenPlayerY) via MemBase-aware conventional
+   * RAM access. Rejects any byte count other than 8. Never write money, date/time or items.
+   */
+  writeTownPositionBlock(data: Uint8Array): boolean {
+    if (!this.exeBase || data.length !== 8) return false;
+    return this.mem.write(this.phys(this.exeBase + DGROUP_SEG, 0xcb4), data) === 8;
   }
 
   /** Decode NUL-terminated KOEI-TW bytes using the loaded koei_tw.json table. */

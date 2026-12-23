@@ -473,6 +473,13 @@ interface PrintRecord {
 
 export class GameModel {
   private obs: Observer | null = null;
+  private snapCache: ModelSnapshot | null = null;
+  private snapCacheAt = 0;
+  private slowCacheAt = 0;
+  private slowEconomy: PortEconomySnapshot | null = null;
+  private slowFleet: FleetShipSnapshot[] | null = null;
+  private slowParty: PartyMemberSnapshot[] | null = null;
+  private menuItemsMismatchTicks = 0;
   private scene = '';
   private scope = '';
   private frames: string[] = [];
@@ -1027,7 +1034,7 @@ export class GameModel {
   /** Reconstruct current text-box lines from recent draw_glyph events (all text passes draw_glyph). */
   private buildBoxLinesFromGlyphs(now: number): string[] {
     const cutoff = Math.max(this.boxClearAt, now - 3200);
-    const pts = this.recentGlyphs.filter((g) => g.at >= cutoff && g.x >= 152 && g.x < 470 && g.y >= 14 && g.y < 340);
+    const pts = this.recentGlyphs.filter((g) => g.at >= cutoff && g.x >= 128 && g.x < 500 && g.y >= 14 && g.y < 340);
     if (pts.length === 0) return [];
     // Cluster by y within 4px
     const rows: Array<{ y: number; items: Array<{ x: number; chr: string }> }> = [];
@@ -1067,10 +1074,7 @@ export class GameModel {
   /** Stack ranges (file seg:off strings from obs.stack(), innermost return addresses first). */
   private stackParsed(): Array<[number, number]> {
     if (!this.obs || !this.obs.armed) return [];
-    return this.obs.stack().map((s) => {
-      const [a, b] = s.split(':');
-      return [parseInt(a, 16), parseInt(b, 16)] as [number, number];
-    });
+    return this.obs.stackPairs(20);
   }
 
   private static inStack(st: Array<[number, number]>, seg: number, lo: number, hi: number, maxDepth = 22): boolean {
@@ -1080,8 +1084,8 @@ export class GameModel {
     return false;
   }
 
-  private isFacilityTopMenuStack(): boolean {
-    const st = this.stackParsed();
+  private isFacilityTopMenuStack(stack?: Array<[number, number]>): boolean {
+    const st = stack ?? this.stackParsed();
     return GameModel.inStack(st, 0x0fea, 0xb5ce, 0xb5f4) || GameModel.inStack(st, 0x1fd9, 0x0d7c, 0x0dda);
   }
 
@@ -1754,24 +1758,43 @@ export class GameModel {
     return 'harbor';
   }
 
-  snapshot(): ModelSnapshot {
+  /**
+   * Snapshot of observed state. Default maxAgeMs = 0 ALWAYS computes live (tests / scripts / macros
+   * get un-cached ground truth). UI loop passes a small maxAgeMs (e.g. 45) to share one snapshot
+   * across ticks and reuse slow-changing fleet/party/economy blocks for <=300ms, cutting DGROUP reads.
+   */
+  snapshot(maxAgeMs = 0): ModelSnapshot {
     const now = performance.now();
+    if (maxAgeMs > 0 && this.snapCache && now - this.snapCacheAt < maxAgeMs) return this.snapCache;
     const hud = this.readHud();
     const town = this.readTown(hud.portIndex, hud.timeSlot);
-    const economy = this.readEconomy(hud.portIndex);
-    const fleet = this.readFleet(hud.heroIndex);
-    const party = this.readParty(hud.heroIndex);
+    const useSlow = maxAgeMs > 0 && this.slowFleet !== null && now - this.slowCacheAt < 300;
+    let economy: PortEconomySnapshot | null;
+    let fleet: FleetShipSnapshot[];
+    let party: PartyMemberSnapshot[];
+    if (useSlow) {
+      economy = this.slowEconomy;
+      fleet = this.slowFleet!;
+      party = this.slowParty!;
+    } else {
+      economy = this.readEconomy(hud.portIndex);
+      fleet = this.readFleet(hud.heroIndex);
+      party = this.readParty(hud.heroIndex);
+      if (maxAgeMs > 0) {
+        this.slowCacheAt = now;
+        this.slowEconomy = economy;
+        this.slowFleet = fleet;
+        this.slowParty = party;
+      }
+    }
 
     const stack = this.stackParsed();
     const waitState = this.detectWaitState(stack);
     const st = this.obs?.armed ? this.obs.readState() : {};
     // Read menu variables directly from DGROUP (no polling-frame lag)
-    const mcBuf = this.obs?.armed ? this.obs.readDgroup(0xa158, 2) : new Uint8Array(0);
-    const miBuf = this.obs?.armed ? this.obs.readDgroup(0xa160, 2) : new Uint8Array(0);
-    const mdBuf = this.obs?.armed ? this.obs.readDgroup(0xa14c, 2) : new Uint8Array(0);
-    const liveMenuCount = mcBuf.length === 2 ? u16(mcBuf, 0) : (st.menu_count ?? this.menu.count);
-    const menuCursor = miBuf.length === 2 ? u16(miBuf, 0) : (st.menu_index ?? this.menu.cursor);
-    const menuDisabled = mdBuf.length === 2 ? u16(mdBuf, 0) : (st.menu_disabled ?? this.menu.disabledMask);
+    const liveMenuCount = this.obs?.armed ? this.obs.readDgroupU16(0xa158) : (st.menu_count ?? this.menu.count);
+    const menuCursor = this.obs?.armed ? this.obs.readDgroupU16(0xa160) : (st.menu_index ?? this.menu.cursor);
+    const menuDisabled = this.obs?.armed ? this.obs.readDgroupU16(0xa14c) : (st.menu_disabled ?? this.menu.disabledMask);
 
     // menu loop / handler liveness on stack: 0FEA:0x3EE0..0x44C4 (40 deep to survive redraw frames)
     const menuHandlerOnStack = GameModel.inStack(stack, 0x0fea, 0x3ee0, 0x44c4, 40);
@@ -1803,7 +1826,9 @@ export class GameModel {
       || GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18)
       || liveMenuCount === 0x75;
     const captureNaming = GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18);
-    const listMenuActive = waitState.listWaiting || GameModel.inStack(stack, 0x0fea, 0x5a24, 0x5d20, 10);
+    // Authoritative list_menu wait-loop point (matches driver.py list_waiting). Avoid the wide
+    // 0x5A24..0x5D20 heuristic stack sweep which false-triggers interactive_dos from stale stack words.
+    const listMenuActive = waitState.listWaiting;
     const charSelectActive = GameModel.inStack(stack, 0x0fea, 0x46c7, 0x46d0, 16);
 
     // Save / Load detection from stack (save_game 0x6E50.., load_game 0x6C9F.., slot_list 0x6B63..)
@@ -1962,9 +1987,16 @@ export class GameModel {
       rawLines: [...this.dialogue.rawLines],
     };
 
+    // Sea pure text prompt boxes (e.g. 發現新港口 sub_0FEA_490B) can leave stack scene name as '?':
+    // when at sea with a pure box waiting and no menu on stack, still treat as sea scene for oil overlay.
+    const isSeaBoxPage = waitState.boxWaiting && !this.menu.open && !menuHandlerOnStack;
+    // DG[0xCAE] === 0xFF is ground-truth "at sea". Heuristic stack roots can report '?' for 20-60ms when
+    // CPU runs an unnamed sea helper or a transient interrupt/data word on stack; keep sea context then.
+    const seaNonInteractiveBlip = this.scene === '?' && !this.menu.open && !menuHandlerOnStack
+      && !waitState.atMenu && !waitState.listWaiting;
     const isSeaScene = hud.portIndex === 0xff
       && (this.scene === 'sea' || this.scene === 'command_menu' || this.scene === 'system_menu'
-        || this.scene === 'fleet_menu' || this.scene === 'info_menu');
+        || this.scene === 'fleet_menu' || this.scene === 'info_menu' || isSeaBoxPage || seaNonInteractiveBlip);
     const sea = isSeaScene ? this.readSea(hud.heroIndex, fleet) : null;
     const isBattleScene = this.scene === 'battle' && !this.frames.includes('duel');
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
@@ -1983,12 +2015,16 @@ export class GameModel {
         return this.menu.items;
       })(),
     };
-    // If live count changed away from menu.items length (e.g. name grid 0x75), menu.verified must be false
-    if (menuView.kind !== 'yesno' && menuView.verified && menuView.items.length !== menuView.count) {
-      menuView.verified = false;
+    // Only drop verified after several consecutive item-count mismatches (never on one transient
+    // DGROUP read during menu redraw). Real close still clears immediately via menu_result / stack loss.
+    if (menuView.kind !== 'yesno' && this.menu.open && menuView.verified && menuView.items.length !== menuView.count) {
+      this.menuItemsMismatchTicks += 1;
+      if (this.menuItemsMismatchTicks >= 4 || menuView.count > 30 || menuView.count === 0x75) menuView.verified = false;
+    } else {
+      this.menuItemsMismatchTicks = 0;
     }
 
-    const topMenuStack = this.isFacilityTopMenuStack();
+    const topMenuStack = this.isFacilityTopMenuStack(stack);
     // Track facility subscreens (entered when leaving top menu inside a facility scene)
     if (COVERED_FACILITIES.has(this.scene)) {
       if (topMenuStack && this.menu.open && this.menu.verified) this.facilitySubscreen = false;
@@ -2104,16 +2140,27 @@ export class GameModel {
       if (numericPad || nameGridOnStack) {
         fallbackReason = 'sea_hard_subscreen';
         fallbackKind = 'interactive_dos';
+      } else if (isSeaBoxPage && !numericPad && !nameGridOnStack) {
+        covered = true;
+        fallbackKind = 'none';
+        fallbackReason = '';
       } else if (this.scene === 'sea' && !this.menu.open && !this.inSubWindow && !this.facilitySubscreen) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (menuVerifiedOk || yesNoPrompt) {
+      } else if (this.menu.open && !menuView.verified && !yesNoPrompt && menuView.kind !== 'yesno') {
+        // Genuinely unverified sea menu stays on DOS so items are never drawn wrong
+        fallbackReason = 'sea_menu_unverified';
+        fallbackKind = 'interactive_dos';
+      } else if (menuVerifiedOk || yesNoPrompt || isSeaBoxPage || waitState.boxWaiting) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
-      } else if (!this.menu.open && !this.inSubWindow && !waitState.listWaiting) {
-        fallbackReason = 'sea_transition';
+      } else if (!this.menu.open && !waitState.listWaiting) {
+        // Brief unnamed stack frame / menu transition at sea: keep fallbackKind='transition' (retains the
+        // 2000ms never-dead DOS valve against real stuck screens), while main.ts keeps drawing the live
+        // ocean + sea HUD without dimming or revealing DOS for transient <2s blips.
+        fallbackReason = seaNonInteractiveBlip ? 'sea_unknown_frame' : 'sea_transition';
         fallbackKind = 'transition';
       } else {
         fallbackReason = 'sea_subscreen';
@@ -2226,7 +2273,7 @@ export class GameModel {
       fallbackKind = 'transition';
     }
 
-    return {
+    const result: ModelSnapshot = {
       scene: this.scene,
       scope: this.scope,
       frames: [...this.frames],
@@ -2261,5 +2308,10 @@ export class GameModel {
       armed: this.obs?.armed ?? false,
       lastUpdatedAt: this.lastUpdatedAt,
     };
+    if (maxAgeMs > 0) {
+      this.snapCache = result;
+      this.snapCacheAt = now;
+    }
+    return result;
   }
 }

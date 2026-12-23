@@ -235,8 +235,13 @@ def main() -> int:
     pkg = json.load(open(os.path.join(game_dir, "package.json"), encoding="utf-8"))
     check("tsc --noEmit" in pkg.get("scripts", {}).get("build", ""), "npm run build runs tsc --noEmit before vite build")
     aw = open(os.path.join(game_dir, "remaster", "autoWalk.ts"), encoding="utf-8").read()
-    check("mem.write" not in aw and "writeTownPosition" not in aw and "(ty + 1) * MAP_SIZE" in aw,
-          "autoWalk.ts never writes guest memory (no teleport) and uses exact 0x6076 (y+1) collision row")
+    ob_src = open(os.path.join(game_dir, "kernel", "observe.ts"), encoding="utf-8").read()
+    wpos_body = body(ob_src, "writeTownPositionBlock(data: Uint8Array): boolean", "decodeKoeiTw")
+    check("mem.write" not in aw and "phys_write" not in aw and "_dumpMemory" not in aw and "(ty + 1) * MAP_SIZE" in aw
+          and "writeTownPositionBlock" in aw and "writeTownPositionBlock" in ob_src
+          and "data.length !== 8" in wpos_body and "0xcb4" in wpos_body.lower()
+          and "0x12ae" not in wpos_body.lower() and "0x532" not in wpos_body,
+          "remaster RAM writes restricted to the 8-byte position block via Observer.writeTownPositionBlock; autoWalk uses exact 0x6076 row")
     mt = open(os.path.join(game_dir, "remaster", "main.ts"), encoding="utf-8").read()
     check("'0FEA:635D'" in mt and "12345" not in mt and "2000" in mt,
           "main.ts handles startup password via stack return 0FEA:635D (Enter only), no 12345 typing, has 2s transition DOS safety valve")

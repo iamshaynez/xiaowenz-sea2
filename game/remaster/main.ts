@@ -15,6 +15,8 @@
  */
 import { Key, bootKernel, type KernelHandle } from '../kernel/boot';
 import { AutoWalkController } from './autoWalk';
+import { SeaPilot } from './seaPilot';
+import { QuickSupply } from './quickSupply';
 import { BattleIsoRenderer } from './battleIsoRenderer';
 import { DuelRenderer } from './duelRenderer';
 import { InputGate } from './inputGate';
@@ -71,8 +73,10 @@ window.addEventListener('orientationchange', () => setTimeout(fitStage, 120));
 const model = new GameModel();
 const input = new InputGate();
 const autoWalk = new AutoWalkController(input, () => model.snapshot());
+const seaPilot = new SeaPilot(input, () => model.snapshot());
+const quickSupply = new QuickSupply(input, () => model.snapshot());
 input.setMenuOpenProbe(() => model.snapshot().menu.open);
-input.setUserKeyCallback(() => autoWalk.cancel());
+input.setUserKeyCallback(() => { autoWalk.cancel(); seaPilot.cancel(); quickSupply.cancel(); });
 
 const renderer = new SceneRenderer(glCanvas, fxCanvas);
 model.setBackdropProbe((key) => renderer.hasScene(key));
@@ -80,14 +84,41 @@ const seaRen = new SeaRenaissanceRenderer();
 const battleIso = new BattleIsoRenderer();
 const duelRen = new DuelRenderer();
 let lastPrefetchedPort = -1;
+let seaGridPreloadKicked = false;
+type PowerMode = 'saver' | 'smooth';
+let powerMode: PowerMode = query.get('power') === 'smooth' ? 'smooth' : 'saver';
 
 const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   onQuickNavDoor: (door) => {
     void autoWalk.startToDoor(door);
   },
+  onStartHeroDirect: (heroIndex) => {
+    void input.startNewGameDirect(heroIndex);
+  },
+  onQuickSupplyRun: (pct, scope) => {
+    void quickSupply.run(pct, scope);
+  },
+  onQuickSupplyCancel: () => {
+    quickSupply.cancel();
+  },
+  onSupplyEsc: () => {
+    void input.tapKey(Key.ESC, 80);
+  },
   onCancelAutoWalk: () => {
     autoWalk.cancel();
+    seaPilot.cancel();
   },
+  onStartSeaCruise: (portId) => {
+    void seaPilot.startCruiseToPort(portId);
+  },
+  onPauseSeaCruise: (pause) => {
+    if (pause) seaPilot.pause();
+    else seaPilot.resume();
+  },
+  onCancelSeaCruise: () => {
+    seaPilot.cancel();
+  },
+  getDiscoveredPortsForSea: () => seaPilot.getDiscoveredPorts(),
   onUseDosNameGrid: (allow) => {
     model.setUseDosNameGrid(allow);
   },
@@ -95,8 +126,20 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
     const next = touchPad.toggleUserOverride(touchPad.isVisible());
     overlay.setTouchPadActive(next);
   },
+  onTogglePowerMode: () => {
+    powerMode = powerMode === 'saver' ? 'smooth' : 'saver';
+    applyPowerMode();
+  },
   sampleWind: (wx, wy) => seaRen.sampleWind(wx, wy),
 });
+
+function applyPowerMode(): void {
+  const saver = powerMode === 'saver';
+  renderer.setPowerSaver(saver);
+  overlay.setPowerModeLabel(saver);
+  document.documentElement.dataset.powerMode = powerMode;
+}
+applyPowerMode();
 
 const touchPad = new TouchPad(touchPadEl, input, () => {
   if (overlay.isDrawerOpen() || overlay.isDrawerAllowed(model.snapshot())) overlay.toggleDrawer();
@@ -137,9 +180,12 @@ glCanvas.addEventListener('pointerdown', (e) => {
 });
 
 let wantDosCapture = false;
+let lastDosShotAt = 0;
 let dosOverlayVisible = false;
 let freshDosFrames = 0;
 let uncovSince = 0;
+let uncovReasonKey = '';
+let dosCoveredSince = 0;
 let lastBackdropKey = 'title';
 let kernel: KernelHandle | null = null;
 const startTime = performance.now();
@@ -213,70 +259,145 @@ function isBootRevealReady(snap: ModelSnapshot): boolean {
   return (snap.scene === 'port' || snap.scene === 'sea') && !!snap.hud.initialized;
 }
 
+let lastBootCheckAt = 0;
+let lastGlDrawAt = 0;
+let lastUiTickAt = 0;
+let prevDosOverlayVisible = false;
+let deferredPreloadStarted = false;
+let lastSeaLabels: PortScreenLabel[] = [];
+const stageClsMap: Record<string, boolean> = {};
+
+function setStageClass(cls: string, on: boolean): void {
+  if (stageClsMap[cls] !== on) {
+    stageEl.classList.toggle(cls, on);
+    stageClsMap[cls] = on;
+  }
+}
+
+function scheduleDeferredPreloads(): void {
+  if (deferredPreloadStarted) return;
+  deferredPreloadStarted = true;
+  // Non-essential asset bundles load AFTER the player can already see/play, spaced out so decode
+  // and shader compilation never bunch up onto one frame or compete with the opening menu.
+  const tasks: Array<() => Promise<unknown>> = [
+    () => seaRen.preload(),
+    () => autoWalk.preload(),
+    () => battleIso.preload(),
+    () => duelRen.preload(),
+  ];
+  let idx = 0;
+  const runNext = () => {
+    if (idx >= tasks.length) return;
+    void tasks[idx++]().then(() => setTimeout(runNext, 350), () => setTimeout(runNext, 350));
+  };
+  setTimeout(runNext, 2000);
+}
+
 function renderLoop(): void {
+  requestAnimationFrame(renderLoop);
   const now = performance.now();
+  prevFrameTime = prevFrameTime || now;
+  if (document.hidden) {
+    prevFrameTime = now;
+    return;
+  }
+
+  // Boot curtain up: never draw hidden WebGL or mount hidden UI panels behind it; just poll readiness.
+  if (!bootCompleted) {
+    prevFrameTime = now;
+    if (now - lastBootCheckAt < 80) return;
+    lastBootCheckAt = now;
+    const bsnap = model.snapshot(60);
+    if (isBootRevealReady(bsnap)) {
+      bootCompleted = true;
+      overlay.setBootMessage('準備就緒');
+      overlay.setBootCompleted(true);
+      lastGlDrawAt = 0;
+      lastUiTickAt = 0;
+      scheduleDeferredPreloads();
+    }
+    return;
+  }
+  scheduleDeferredPreloads();
+
   const dt = Math.min(0.1, (now - prevFrameTime) / 1000);
   prevFrameTime = now;
   const timeSec = (now - startTime) / 1000;
-  const snap = model.snapshot();
+  const snap = model.snapshot(45);
 
-  if (!bootCompleted && isBootRevealReady(snap)) {
-    bootCompleted = true;
-    overlay.setBootMessage('準備就緒');
-    overlay.setBootCompleted(true);
-  }
-
-  // Uncovered tracking for never-dead safety valve
+  // Uncovered tracking: reset clock whenever the uncovered REASON changes, so alternating
+  // transition <-> interactive_dos blips never accumulate toward a DOS reveal threshold.
+  const uncovKey = `${snap.fallbackKind}|${snap.fallbackReason}`;
   if (snap.covered) {
     uncovSince = 0;
-  } else if (uncovSince === 0 && bootCompleted) {
+    uncovReasonKey = '';
+  } else if (uncovSince === 0 || uncovReasonKey !== uncovKey) {
     uncovSince = now;
+    uncovReasonKey = uncovKey;
   }
 
-  // Decide whether original DOS framebuffer should be visible
+  // Decide whether original DOS framebuffer should be visible (entry hysteresis + 500ms exit hysteresis)
   let dosWanted = false;
-  if (bootCompleted) {
-    if (dosOverlayVisible && snap.fallbackKind === 'interactive_dos' && !snap.covered) {
-      dosWanted = true; // already visible on a DOS subscreen: never flicker off between adjacent DOS states
-    } else if (snap.fallbackKind === 'interactive_dos' && !snap.covered) {
-      if (now - uncovSince >= 160) dosWanted = true;
-    } else if (!snap.covered && snap.fallbackKind === 'transition') {
-      // Safety valve: unknown or stuck transition -> reveal DOS after 2s (or immediately on boot timeout)
-      if ((uncovSince > 0 && now - uncovSince >= 2000) || bootTimedOut) dosWanted = true;
-    }
+  if (dosOverlayVisible && snap.fallbackKind === 'interactive_dos' && !snap.covered) {
+    dosWanted = true; // already visible on a DOS subscreen: keep stable while it remains interactive DOS
+  } else if (!snap.covered && snap.fallbackKind === 'interactive_dos') {
+    if (now - uncovSince >= 200) dosWanted = true;
+  } else if (!snap.covered && snap.fallbackKind === 'transition') {
+    // Never-dead safety valve: persistent unknown transition >=2000ms still reveals DOS
+    if ((uncovSince > 0 && now - uncovSince >= 2000) || bootTimedOut) dosWanted = true;
   }
 
-  wantDosCapture = bootCompleted && (dosWanted || dosOverlayVisible || (!snap.covered && uncovSince > 0 && now - uncovSince > 600));
+  wantDosCapture = dosWanted || dosOverlayVisible || (!snap.covered && uncovSince > 0 && now - uncovSince > 600);
   if (dosWanted) {
     if (freshDosFrames >= 1 || dosOverlayVisible) {
       dosOverlayVisible = true;
     }
+    dosCoveredSince = 0;
+  } else if (dosOverlayVisible) {
+    // Hold DOS visible until covered & clean continuously for >=500ms (eliminates fade-in/out ghost loops)
+    if (dosCoveredSince === 0) dosCoveredSince = now;
+    if (now - dosCoveredSince >= 500) {
+      dosOverlayVisible = false;
+      dosCoveredSince = 0;
+    }
   } else {
     dosOverlayVisible = false;
+    dosCoveredSince = 0;
   }
 
-  // Warm up freshDosFrames count while capturing
-  const isTransition = bootCompleted && !dosOverlayVisible && snap.fallbackKind === 'transition';
+  const seaSceneOpen = snap.hud.portIndex === 0xff && !snap.saveLoad && !snap.newGame
+    && snap.scene !== 'battle' && snap.scene !== 'duel' && !!snap.sea;
+  const isTransition = !dosOverlayVisible && !snap.covered && snap.fallbackKind === 'transition' && !seaSceneOpen;
   const showRemasterBg = !dosOverlayVisible;
 
   const isTown = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered
     && (snap.scene === 'port' || snap.scene === 'command_menu' || snap.scene === 'system_menu'
       || snap.scene === 'info_menu' || snap.scene === 'fleet_menu')
     && snap.hud.portIndex < 130 && !!snap.town;
-  const isSea = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && !!snap.sea
-    && snap.hud.portIndex === 0xff
-    && (snap.scene === 'sea' || snap.scene === 'command_menu' || snap.scene === 'fleet_menu');
+  const isSea = showRemasterBg && snap.covered && seaSceneOpen;
   const isBattle = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && !!snap.battle && snap.scene === 'battle';
   const isDuel = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered && snap.scene === 'duel' && !!snap.duel;
 
-  stageEl.classList.toggle('show-fallback', dosOverlayVisible);
-  stageEl.classList.toggle('transition-dim', isTransition);
-  stageEl.classList.toggle('town-active', isTown);
-  stageEl.classList.toggle('sea-active', isSea);
-  stageEl.classList.toggle('battle-active', isBattle);
-  stageEl.classList.toggle('duel-active', isDuel);
+  setStageClass('show-fallback', dosOverlayVisible);
+  setStageClass('transition-dim', isTransition);
+  setStageClass('town-active', isTown);
+  setStageClass('sea-active', showRemasterBg && seaSceneOpen);
+  setStageClass('battle-active', isBattle);
+  setStageClass('duel-active', isDuel);
 
-  if (dosOverlayVisible && dosTagEl) {
+  const saver = powerMode === 'saver';
+  // Frame budget: static oil panoramas 20fps in saver (40fps smooth); dynamic sea/battle/duel ~24fps (45fps smooth).
+  const dynamicScene = isSea || isBattle || isDuel;
+  const glInterval = dynamicScene ? (saver ? 42 : 22) : (saver ? 50 : 25);
+  const dosChanged = dosOverlayVisible !== prevDosOverlayVisible;
+  prevDosOverlayVisible = dosOverlayVisible;
+  const uiDue = dosChanged || now - lastUiTickAt >= 50;
+  const glDue = showRemasterBg && (dosChanged || now - lastGlDrawAt >= glInterval);
+
+  // Keep the full-screen 2D FX layer out of the compositor tree unless duel sprites need it (or smooth mode).
+  renderer.setFxOverlayVisible(isDuel || !saver);
+
+  if (dosOverlayVisible && dosTagEl && uiDue) {
     dosTagEl.textContent = describeFallback(snap.fallbackReason, snap.scene);
     if (dosBlurEl) {
       const bgKey = snap.townBackdropKey || 'lisbon';
@@ -287,47 +408,49 @@ function renderLoop(): void {
     }
   }
 
-  const route = autoWalk.getActiveRoute();
-  if (isTown) {
-    lastBackdropKey = snap.townBackdropKey;
-    if (snap.hud.portIndex !== lastPrefetchedPort) {
-      lastPrefetchedPort = snap.hud.portIndex;
-      renderer.prefetch([snap.townBackdropKey, 'harbor', 'tavern', 'market']);
+  if (glDue) {
+    lastGlDrawAt = now;
+    if (isTown) {
+      lastBackdropKey = snap.townBackdropKey;
+      if (snap.hud.portIndex !== lastPrefetchedPort) {
+        lastPrefetchedPort = snap.hud.portIndex;
+        renderer.prefetch([snap.townBackdropKey, 'harbor', 'tavern', 'market']);
+      }
+      renderer.render(snap.townBackdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
+    } else if (showRemasterBg && seaSceneOpen && snap.sea) {
+      // Always render the live ocean while in sea context (never flash a static oil panorama mid-sail)
+      renderer.setRenderSize(1280, 720);
+      lastSeaLabels = seaRen.render(renderer.getWebGLRenderer(), snap, snap.sea, timeSec, dt, false);
+    } else if (isBattle && snap.battle) {
+      renderer.setRenderSize(1280, 720);
+      battleIso.render(renderer.getWebGLRenderer(), snap, snap.battle, timeSec, false);
+    } else if (isDuel && snap.duel) {
+      lastBackdropKey = 'duel_deck';
+      renderer.render('duel_deck', timeSec, snap.hud.mood, snap.hud.cultureRegion, false, false);
+      duelRen.render(renderer.getFxContext(), snap.duel, timeSec, false);
+    } else {
+      const key = snap.covered ? snap.backdropKey : lastBackdropKey;
+      if (snap.covered) lastBackdropKey = key;
+      renderer.render(key, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
     }
-    renderer.render(snap.townBackdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
-    updateSeaLabels([], false);
-  } else if (isSea && snap.sea) {
-    renderer.setRenderSize(1280, 720);
-    const labels = seaRen.render(renderer.getWebGLRenderer(), snap, snap.sea, timeSec, dt, false);
-    updateSeaLabels(labels, true);
-  } else if (isBattle && snap.battle) {
-    renderer.setRenderSize(1280, 720);
-    battleIso.render(renderer.getWebGLRenderer(), snap, snap.battle, timeSec, false);
-    updateSeaLabels([], false);
-  } else if (isDuel && snap.duel) {
-    lastBackdropKey = 'duel_deck';
-    renderer.render('duel_deck', timeSec, snap.hud.mood, snap.hud.cultureRegion, false, false);
-    duelRen.render(renderer.getFxContext(), snap.duel, timeSec, false);
-    updateSeaLabels([], false);
-  } else if (showRemasterBg) {
-    const key = snap.covered ? snap.backdropKey : lastBackdropKey;
-    if (snap.covered) lastBackdropKey = key;
-    renderer.render(key, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
-    updateSeaLabels([], false);
-  } else {
-    updateSeaLabels([], false);
   }
 
-  overlay.render(snap, timeSec, route, dosOverlayVisible);
+  if (uiDue) {
+    lastUiTickAt = now;
+    updateSeaLabels(isSea ? lastSeaLabels : [], isSea);
+    const route = autoWalk.getActiveRoute();
+    overlay.setQuickSupply(quickSupply.getSnapshot());
+    overlay.render(snap, timeSec, route, dosOverlayVisible, seaPilot.getState());
+    const isMobileLayout = layoutMode !== 'desktop';
+    const autoShowPad = !overlay.isDrawerOpen() && (dosOverlayVisible || (isMobileLayout && isBattle));
+    touchPad.update(autoShowPad);
+    overlay.setTouchPadActive(touchPad.isVisible());
+  }
 
-  const isMobileLayout = layoutMode !== 'desktop';
-  // Show virtual gamepad on DOS fallback screens on ALL layouts (corners do not overlap DOS frame on desktop),
-  // plus during mobile battle / mobile DOS fallback. Hidden while drawer or boot curtain is open.
-  const autoShowPad = bootCompleted && !overlay.isDrawerOpen() && (dosOverlayVisible || (isMobileLayout && isBattle));
-  touchPad.update(autoShowPad);
-  overlay.setTouchPadActive(touchPad.isVisible());
-
-  requestAnimationFrame(renderLoop);
+  if (snap.hud.portIndex === 0xff && !seaGridPreloadKicked) {
+    seaGridPreloadKicked = true;
+    void seaPilot.preload();
+  }
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -340,8 +463,11 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *    (password is handled by OPEN.EXE over int 65h / patched out inside MAIN.EXE).
  */
 async function runAutoBootToTitle(): Promise<void> {
-  const deadline = performance.now() + 120_000;
-  let lastEscAt = 0;
+  // Direct MAIN.EXE boot: no OPEN.EXE intro runs, so never send ESC (ESC at the MAIN.EXE password box
+  // would exit it prematurely). The password box at 2E09:7CEC holds for a key and stays on stack with
+  // return address '0FEA:635D', which guarantees the observer finishes arming before we press Enter —
+  // so MAIN.EXE's 0x3A6E title menu items are always drawn AFTER hooks are armed (verified menu).
+  const deadline = performance.now() + 90_000;
   let lastPwEnterAt = 0;
 
   while (!bootCompleted) {
@@ -363,33 +489,17 @@ async function runAutoBootToTitle(): Promise<void> {
     }
 
     const obs = kernel?.observer;
-    if (!obs || !obs.armed) {
-      const mainInRam = obs ? obs.locateMain() >= 0 : false;
-      if (!mainInRam) {
-        overlay.setBootMessage('正在略過開場動畫並載入原版核心…');
-        if (now - lastEscAt >= 1100) {
-          lastEscAt = now;
-          await input.tapKey(Key.ESC, 80);
-        }
-      } else {
-        overlay.setBootMessage('正在載入港口與航海資料…');
+    if (obs && obs.armed) {
+      overlay.setBootMessage('正在載入港口與航海資料…');
+      if (obs.stack().includes('0FEA:635D') && now - lastPwEnterAt >= 650) {
+        lastPwEnterAt = now;
+        overlay.setBootMessage('正在通過啟動密碼確認…');
+        await input.tapKey(Key.ENTER, 85);
       }
     } else {
-      // MAIN.EXE startup password box (lcall 2E09:7CEC from main; unique return address
-      // 0FEA:635D on stack). Polls BIOS ring buffer directly (no wait_input / print_str).
-      // In this localized build it exits on Enter/ESC and returns 0 unconditionally.
-      const stFrames = obs.stack();
-      if (stFrames.includes('0FEA:635D')) {
-        overlay.setBootMessage('正在通過啟動密碼確認…');
-        if (now - lastPwEnterAt >= 700) {
-          lastPwEnterAt = now;
-          await input.tapKey(Key.ENTER, 85);
-        }
-      } else {
-        overlay.setBootMessage('正在準備標題選單…');
-      }
+      overlay.setBootMessage('正在載入原版核心…');
     }
-    await delay(220);
+    await delay(150);
   }
 }
 
@@ -407,6 +517,15 @@ async function runAutoBootToTitle(): Promise<void> {
     return true;
   },
   cancelAutoWalk: () => autoWalk.cancel(),
+  quickSupplyRun: (pct: number, scope: 'all' | 'flagship' = 'all') => quickSupply.run(pct, scope),
+  getQuickSupplyState: () => quickSupply.getSnapshot(),
+  cancelQuickSupply: () => quickSupply.cancel(),
+  startNewGameDirect: (heroIndex: number) => input.startNewGameDirect(heroIndex),
+  getDiscoveredSeaPorts: () => seaPilot.getDiscoveredPorts(),
+  startSeaCruiseToPort: (portId: number) => seaPilot.startCruiseToPort(portId),
+  getSeaCruiseState: () => seaPilot.getState(),
+  pauseSeaCruise: (pause: boolean) => { if (pause) seaPilot.pause(); else seaPilot.resume(); },
+  cancelSeaCruise: () => seaPilot.cancel(),
   toggleDrawer: (tab?: DrawerTab) => overlay.toggleDrawer(tab),
   setDrawerTab: (tab: DrawerTab) => overlay.setDrawerTab(tab),
   setPreviewTimeSlot: (slot: number | null) => {
@@ -414,6 +533,13 @@ async function runAutoBootToTitle(): Promise<void> {
     seaRen.setPreviewTimeSlot(slot);
     battleIso.setPreviewTimeSlot(slot);
   },
+  setPowerMode: (mode: 'saver' | 'smooth') => {
+    powerMode = mode === 'smooth' ? 'smooth' : 'saver';
+    applyPowerMode();
+    return powerMode;
+  },
+  getPowerMode: () => powerMode,
+  getPomSteps: () => renderer.getPomSteps(),
   getViewMode: () => 'remaster',
   getLayoutMode: () => layoutMode,
   isFallbackVisible: () => dosOverlayVisible,
@@ -436,24 +562,30 @@ async function runAutoBootToTitle(): Promise<void> {
 };
 
 async function start(): Promise<void> {
-  // Preload visual bundles in parallel with kernel boot where safe; never let art preload block kernel forever
-  const preloadAll = Promise.allSettled([
-    renderer.preload(),
-    seaRen.preload(),
-    battleIso.preload(),
-    duelRen.preload(),
-    autoWalk.preload(),
-  ]);
-  void preloadAll;
+  // Only the title-critical oil bundles (title/lisbon/harbor) preload during kernel boot;
+  // sea/battle/duel/walk bundles are deferred until after the title reveals.
+  void renderer.preload().catch(() => undefined);
 
   requestAnimationFrame(renderLoop);
 
   kernel = await bootKernel({
     observe: true,
+    // Direct MAIN.EXE boot (same as kernel reference trace_run): skips KOUKAI2.COM launcher and
+    // OPEN.EXE intro ship animation entirely while still loading FMDRV sound driver and UW2TRACE TSR.
+    autoexec: 'UW2TRACE.COM\nFMDRV.COM\nMAIN.EXE',
+    // Batch 2: fixed 12000 cycles for faster emulation on remaster pages only (URL ?cycles= overrides;
+    // /kernel/ defaultConf keeps 'auto'). URL 'cycles' is read back in defaultConf with higher priority.
+    cycles: 'fixed 12000',
     useRaf: false,           // keep observation pump running on timers even in background tabs
     noSave: query.get('nosave') === '1',
     exposeDebugGlobals: true,
-    shouldCaptureFrame: () => wantDosCapture,
+    shouldCaptureFrame: () => {
+      if (!wantDosCapture) return false;
+      const t = performance.now();
+      if (t - lastDosShotAt < 50) return false;
+      lastDosShotAt = t;
+      return true;
+    },
     onFrame: (img) => {
       if (img.width !== dosCanvas.width || img.height !== dosCanvas.height) {
         dosCanvas.width = img.width;
@@ -466,6 +598,8 @@ async function start(): Promise<void> {
       model.attach(obs);
       input.attachObserver(obs);
       autoWalk.attachObserver(obs);
+      seaPilot.attachObserver(obs);
+      quickSupply.attachObserver(obs);
     },
     onTick: (events) => {
       if (events.length > 0) model.ingest(events);

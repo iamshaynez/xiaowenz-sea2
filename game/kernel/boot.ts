@@ -54,6 +54,8 @@ export interface BootOptions {
   backend?: 'dosbox' | 'dosbox-x' | 'dosbox-x-debug';
   canvas?: boolean;
   conf?: string;
+  autoexec?: string; // custom autoexec command lines (e.g. remaster skips launcher & OPEN.EXE intro)
+  cycles?: string; // default cycles for this entry (URL ?cycles= still overrides)
   files?: string[]; // subset of manifest names (defaults to all)
   tools?: string[]; // extra host-built .COM tools from /dos-tools/, staged as GAME/<name>
   observe?: boolean;
@@ -88,7 +90,7 @@ export interface KernelHandle {
 const DEFAULT_AUTOEXEC = 'KOUKAI2.COM';
 const OBSERVER_AUTOEXEC = `UW2TRACE.COM\n${DEFAULT_AUTOEXEC}`;
 
-export function defaultConf(autoexec: string, query: URLSearchParams = new URLSearchParams(location.search)): string {
+export function defaultConf(autoexec: string, query: URLSearchParams = new URLSearchParams(location.search), defaultCycles = 'auto'): string {
   return `[sdl]
 fullscreen=false
 fulldouble=false
@@ -108,7 +110,7 @@ memsize=16
 [cpu]
 core=${query.get('core') ?? 'auto'}
 cputype=${query.get('cputype') ?? 'auto'}
-cycles=${query.get('cycles') ?? 'auto'}
+cycles=${query.get('cycles') ?? defaultCycles}
 
 [mixer]
 nosound=false
@@ -174,6 +176,48 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
   }
 }
 
+/**
+ * Runtime-only sync_sleep scheduler on the js-dos Module instance (never edits emulators/ files).
+ * Stock initMessageSyncSleep wakes via an immediate postMessage('ws-sync-sleep') loop that spins
+ * thousands of times per second until Date.now() >= wakeUpAt. We schedule ONE setTimeout for
+ * (wakeUpAt - now) and then send the exact same 'ws-sync-sleep' message; Module.receive and
+ * mod.sync_wakeUp stay untouched. If the timer fires 1ms early, stock receive() re-posts ws-sync-sleep
+ * itself until wakeUpAt is reached. If a sleep is somehow already active, fall back to stock sync_sleep.
+ */
+export function installTimerSyncSleep(ci: any): boolean {
+  try {
+    const mod = ci?.transport?.module;
+    if (!mod || typeof mod.sync_sleep !== 'function') return false;
+    if (mod.__uwTimerSleep) return true;
+    const orig = mod.sync_sleep;
+    mod.__uwTimerSleep = true;
+    mod.sync_sleep = function timerSyncSleep(this: any, wakeUp: () => void) {
+      if (mod.sync_wakeUp) return orig.call(this, wakeUp);
+      mod.sync_wakeUp = wakeUp;
+      const delay = mod.wakeUpAt !== undefined ? Math.max(0, mod.wakeUpAt - Date.now()) : 0;
+      const postWake = () => {
+        window.postMessage({ name: 'ws-sync-sleep', props: { sessionId: mod.sessionId } }, '*');
+      };
+      setTimeout(() => {
+        if (!mod.alive) return;
+        if (mod.paused === true) {
+          const id = setInterval(() => {
+            if (!mod.alive || mod.paused === false) {
+              clearInterval(id);
+              if (mod.alive) postWake();
+            }
+          }, 32);
+        } else {
+          postWake();
+        }
+      }, delay);
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> {
   const query = new URLSearchParams(location.search);
   const observe = opts.observe ?? (query.get('observe') === '1');
@@ -207,10 +251,11 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
   // order, so these replace the pristine copies of the same names
   const saved = NO_SAVE ? [] : await loadSavedFiles();
   if (saved.length) log(`restored ${saved.map((f) => f.path).join(', ')}`);
-  const conf = opts.conf ?? (query.get('conf') ? await (await fetch(query.get('conf')!)).text() : defaultConf(observe ? OBSERVER_AUTOEXEC : DEFAULT_AUTOEXEC, query));
+  const conf = opts.conf ?? (query.get('conf') ? await (await fetch(query.get('conf')!)).text() : defaultConf(opts.autoexec ?? (observe ? OBSERVER_AUTOEXEC : DEFAULT_AUTOEXEC), query, opts.cycles ?? 'auto'));
   log(`staged ${entries.length} files, booting ${backend} ${emulators.version}`);
   const all = [...entries, ...saved, conf];
   const ci = backend === 'dosbox' ? await emulators.dosboxDirect(all, {}) : await emulators.dosboxXDirect(all, {});
+  installTimerSyncSleep(ci);
 
   ci.events().onExit(() => log('exit'));
   ci.events().onMessage((type: string, ...args: any[]) => log(`[${type}] ${args.join(' ')}`));
@@ -299,7 +344,7 @@ export async function bootKernel(opts: BootOptions = {}): Promise<KernelHandle> 
   const nextFrame = () =>
     opts.useRaf
       ? new Promise<void>((r) => requestAnimationFrame(() => r()))
-      : new Promise<void>((r) => setTimeout(r, 16));
+      : new Promise<void>((r) => setTimeout(r, opts.useRaf === false ? 8 : 16));
 
   const pump = async () => {
     while (!stopped) {

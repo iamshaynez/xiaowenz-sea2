@@ -68,6 +68,7 @@ export class InputGate {
   private dos: KernelHandle | null = null;
   private obs: Observer | null = null;
   private macroToken = 0;
+  private ngRunToken = 0;
   private holdTimer: number | null = null;
   private holdCode: number | null = null;
   lastMoveDir: MoveDir = 'down';
@@ -110,6 +111,7 @@ export class InputGate {
 
   cancelMacro(): void {
     this.macroToken += 1;
+    this.ngRunToken += 1;
   }
 
   private releaseHeldKeys(): void {
@@ -229,15 +231,35 @@ export class InputGate {
 
   /** Step menu cursor until live DG[0xA160] == targetIdx. Each key tap is confirmed via key_raw
    *  hook hits so keys swallowed by animation flush_keys are retried, never misjudged. */
+  /** True when menu_loop (0FEA:3F50) is actively running under menu_handler. Its caller return address
+   *  0FEA:4467 (0x4464 call menu_loop) sits on the stack for menu_loop's ENTIRE lifetime and disappears
+   *  the instant menu_loop returns -- unlike menuOnStack() which is already true during initial drawing. */
+  private menuLoopActive(): boolean {
+    if (!this.obs || !this.obs.armed) return false;
+    const stack = this.obs.stack();
+    for (let i = 0; i < Math.min(stack.length, 40); i++) {
+      const [sStr, oStr] = stack[i].split(':');
+      if (parseInt(sStr, 16) !== 0x0fea) continue;
+      const off = parseInt(oStr, 16);
+      if (off === 0x4467 || (off >= 0x3f50 && off < 0x442d)) return true;
+    }
+    return false;
+  }
+
+  /** Step menu cursor until live DG[0xA160] == targetIdx, then confirm Enter with menu-loop/result
+   *  verification. Pure real keys confirmed via TSR hook counters; never presses Enter off target. */
   async selectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
+    const tStart = performance.now();
+    const budgetMs = 16_000;
 
-    for (let w = 0; w < 40; w++) {
+    // Wait until target menu's interactive menu_loop is live (not merely menu_handler drawing frames)
+    for (let w = 0; w < 80; w++) {
       if (token !== this.macroToken) return;
       const c = this.readLiveMenuCount();
       const okCount = expectedCount !== undefined ? c === expectedCount : (c > 0 && targetIdx >= 0 && targetIdx < c && c !== 0x75);
-      if (okCount && this.menuOnStack()) break;
+      if (okCount && this.menuOnStack() && this.menuLoopActive()) break;
       await sleep(75);
     }
     if (token !== this.macroToken) return;
@@ -249,20 +271,45 @@ export class InputGate {
     const disabled = disBuf.length === 2 ? (disBuf[0] | (disBuf[1] << 8)) : (this.obs.readState().menu_disabled ?? 0);
     if (targetIdx < 16 && (disabled & (1 << targetIdx)) !== 0) return;
 
-    await sleep(300);
-    if (token !== this.macroToken || !this.menuOnStack() || this.readLiveMenuCount() !== count) return;
+    await sleep(280);
+    if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
 
     const DOWN = Key.DOWN, UP = Key.UP, RIGHT = Key.RIGHT, LEFT = Key.LEFT;
     let incKey: number | null = preferKey ?? null;
     let decKey: number | null = preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null;
 
-    for (let step = 0; step < 32; step++) {
-      if (token !== this.macroToken || !this.menuOnStack()) return;
-      if (this.readLiveMenuCount() !== count) return;
+    for (let step = 0; step < 80 && performance.now() - tStart < budgetMs; step++) {
+      if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+      if (!this.menuOnStack()) return;
+
+      // If a transient draw/animation frame is above menu_loop, let it return before sending keys
+      if (!this.menuLoopActive()) {
+        await sleep(100);
+        continue;
+      }
+
       const cur = this.readLiveCursor();
       if (cur === targetIdx) {
-        // Use confirmed Enter as well so Enter is guaranteed read by menu_handler
-        await this.tapConfirmed(Key.ENTER, token);
+        // Confirm Enter actually advanced/exited the menu via TSR menu_result/menu_open counters or
+        // menu_loop leaving the stack. Retry up to 4 times only if still on the unchanged menu loop.
+        const r0 = this.obs.hookHits('menu_result');
+        const o0 = this.obs.hookHits('menu_open');
+        for (let ent = 0; ent < 4; ent++) {
+          if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+          if (!this.menuLoopActive()) return;
+          await this.tapConfirmed(Key.ENTER, token);
+          if (token !== this.macroToken) return;
+          if (this.obs.hookHits('menu_result') !== r0 || this.obs.hookHits('menu_open') !== o0) return;
+          if (!this.menuOnStack() || !this.menuLoopActive() || this.readLiveMenuCount() !== count) return;
+          const tEnd = Math.min(tStart + budgetMs, performance.now() + 800);
+          while (performance.now() < tEnd) {
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+            if (this.obs.hookHits('menu_result') !== r0 || this.obs.hookHits('menu_open') !== o0) return;
+            if (!this.menuOnStack() || !this.menuLoopActive()) return;
+            await sleep(60);
+          }
+          if (performance.now() - tStart >= budgetMs) return;
+        }
         return;
       }
 
@@ -277,13 +324,14 @@ export class InputGate {
         addCand(UP); addCand(LEFT);
       }
 
-      // Try candidates in order until one produces a confirmed key that moves cursor in desired direction
       let moved = false;
       for (const key of orderedPool) {
-        if (token !== this.macroToken || !this.menuOnStack() || this.readLiveMenuCount() !== count) return;
+        if (token !== this.macroToken || this.readLiveMenuCount() !== count || !this.menuOnStack()) return;
+        if (!this.menuLoopActive()) break;
         const curNow = this.readLiveCursor();
-        const delivered = await this.tapConfirmed(key, token);
-        if (!delivered) continue;  // delivery itself failed -> retry same candidate via outer loop, don't learn false info
+        if (curNow === targetIdx) { moved = true; break; }
+        const delivered = await this.tapConfirmed(key, token, 260);
+        if (!delivered) continue;
         if (this.readLiveMenuCount() !== count) return;
         const after = this.readLiveCursor();
         if ((wantInc && after > curNow) || (!wantInc && after < curNow && after >= 0)) {
@@ -294,27 +342,26 @@ export class InputGate {
         }
       }
       if (!moved) {
-        // One more full attempt cycle; bail out only if still no progress after another pass
-        const bCur = this.readLiveCursor();
-        if (bCur === cur) return;
+        // Swallowed during initial cursor animation / NPC redraw: never give up after one pass, retry
+        await sleep(200);
       }
     }
   }
 
   /** Tap a key and verify via TSR key_raw counter that DOS actually read it (never fooled by flush_keys). */
-  private async tapConfirmed(code: number, token: number): Promise<boolean> {
+  async tapConfirmed(code: number, token?: number, settleMs = 420): Promise<boolean> {
     if (!this.dos || !this.obs) return false;
     const obs = this.obs;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (token !== this.macroToken) return false;
+      if (token !== undefined && token !== this.macroToken) return false;
       const before = obs.hookHits('key_raw');
       await this.tapKey(code, 85);
       const t0 = performance.now();
       while (performance.now() - t0 < 800) {
-        if (token !== this.macroToken) return false;
+        if (token !== undefined && token !== this.macroToken) return false;
         if (obs.hookHits('key_raw') !== before) {
           // Key reached translate_key: now let the menu's cursor move/draw + flush_keys settle
-          await sleep(420);
+          await sleep(settleMs);
           return true;
         }
         await sleep(40);
@@ -388,6 +435,90 @@ export class InputGate {
         await sleep(350);
       }
     }
+  }
+
+  /**
+   * One-click new game with the original default hero name and non-interactive prologue skipped.
+   * Uses ONLY real key presses confirmed via key_raw. The original kernel always opens its name grid
+   * after confirming a hero (0FEA:66C4 -> 0FEA:6617, prompt: choose 結束 to keep default name); we drive
+   * that grid automatically to 結束 so the player never sees or edits a name dialog. After the final
+   * 「可以了嗎？」=是 we advance non-interactive prologue pages via confirmed Enter and STOP the instant
+   * the port town loop is idle, leaving all port/door stories to the player. Physical keys cancel via
+   * cancelMacro() -> ngRunToken bump.
+   */
+  async startNewGameDirect(heroIndex: number): Promise<boolean> {
+    if (!this.dos || !this.obs || !this.obs.armed || heroIndex < 0 || heroIndex > 5) return false;
+    const runId = ++this.ngRunToken;
+    const alive = () => this.ngRunToken === runId && !!this.obs && this.obs.armed;
+
+    const waitCond = async (pred: () => boolean, ms: number): Promise<boolean> => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < ms) {
+        if (!alive()) return false;
+        try {
+          if (pred()) return true;
+        } catch {
+          // transient stack/DGROUP read race: retry
+        }
+        await sleep(90);
+      }
+      return false;
+    };
+
+    const onSix = await waitCond(() => this.readLiveMenuCount() === 6 && this.menuOnStack(), 6_000);
+    if (!onSix || !alive()) return false;
+    await this.selectMenuItem(heroIndex, 6, Key.RIGHT);
+    if (!alive()) return false;
+
+    const gotConfirm1 = await waitCond(() => this.readLiveMenuCount() === 2 && this.menuOnStack(), 15_000);
+    if (!gotConfirm1 || !alive()) return false;
+    await sleep(150);
+    if (!alive() || this.readLiveMenuCount() !== 2) return false;
+    await this.selectMenuItem(0, 2);
+    if (!alive()) return false;
+
+    const gotNameGrid = await waitCond(() => this.readLiveMenuCount() === 0x75, 15_000);
+    if (!gotNameGrid || !alive()) return false;
+    await this.finishNameGridWithDefault();
+    if (!alive()) return false;
+    await waitCond(() => this.readLiveMenuCount() !== 0x75, 10_000);
+    if (!alive()) return false;
+
+    const gotConfirm2 = await waitCond(() => this.readLiveMenuCount() === 2 && this.menuOnStack(), 15_000);
+    if (!gotConfirm2 || !alive()) return false;
+    await sleep(150);
+    if (!alive() || this.readLiveMenuCount() !== 2) return false;
+    await this.selectMenuItem(0, 2);
+    if (!alive()) return false;
+
+    const inTownLoop = (): boolean => {
+      try {
+        if (!this.obs) return false;
+        if ((this.obs.readDgroup(0xcae, 1)[0] ?? 0xff) === 0xff) return false;
+        const st = this.obs.stack();
+        for (let j = 0; j < Math.min(st.length, 16); j++) {
+          const [ss, os] = st[j].split(':');
+          if (parseInt(ss, 16) === 0x0fea) {
+            const off = parseInt(os, 16);
+            if (off >= 0xba28 && off < 0xbcab) return true;
+          }
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    };
+
+    const tStart = performance.now();
+    while (performance.now() - tStart < 65_000 && alive()) {
+      if (inTownLoop()) {
+        await sleep(350);
+        if (inTownLoop() && alive()) return true;
+      }
+      await this.tapConfirmed(Key.ENTER, this.macroToken);
+      await sleep(240);
+    }
+    return inTownLoop();
   }
 
   /** One-click Dock macro: at sea opens sea_menu via F4 (0x19 -> 0x3D, sea_turn item 12) and picks 靠港 (index 2). */
