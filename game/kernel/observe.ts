@@ -738,6 +738,47 @@ export class Observer {
   }
 
   /**
+   * Read-only exact `menu_loop` (0FEA:3F50) column stride `P` (`[bp-6]`) and horizontal step `DL` (`[bp-4]`)
+   * from its LIVE stack frame, located by walking the CPU EBP frame-pointer chain (never raw linear stack scan).
+   * Why EBP chain is mandatory: scanning stack words for 0x4467+rtSeg hits STALE popped `menu_loop` frames left
+   * above SP (or cached offsets from an earlier menu), returning a previous menu's P (e.g. P=2 from yes_no_prompt)
+   * and making cursor BFS loop forever with cursor stuck at 0.
+   * Frame layout: menu_handler does `push cs` (0x4463); `call near menu_loop` (0x4464); menu_loop `push bp; mov bp,sp;
+   * sub sp,2; push dx; push ax` -> at live bp_ml: [bp_ml]=caller BP, [bp_ml+2]=retIP 0x4467, [bp_ml+4]=CS rtSeg,
+   * [bp_ml-6]=saved AX low byte (P), [bp_ml-4]=saved DX low byte (DL). Pure MemBase RAM reads; zero writes.
+   */
+  readMenuLoopParams(): { p: number; dl: number } | null {
+    if (!this.exeBase) return null;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return null; // CPU on DOS/BIOS ISR stack this microsecond: caller retries next poll
+    const rtSeg = (this.exeBase + 0x0fea) & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    const codeC = rtSeg * 16 + 0x4467;
+    if (byte(codeC - 3) !== 0xe8 || byte(codeC - 4) !== 0x0e) return null; // verify `push cs; call near` call site
+    // Walk live frame-pointer chain from current CPU BP upward (caller frames always at higher addresses).
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      if (word(a + 2) === 0x4467 && word(a + 4) === rtSeg) {
+        const p = byte(top + curBp - 6), dl = byte(top + curBp - 4);
+        if (p >= 1 && p <= 64) return { p, dl };
+        return null;
+      }
+      const nextBp = word(a);
+      if (nextBp <= curBp) break; // chain must strictly advance upward in stack segment
+      curBp = nextBp;
+    }
+    return null;
+  }
+
+  /**
    * Read-only snapshot of ENDIPC.COM's int 0x65 mailbox (exact KOUKAI2.COM layout, resident at IVT[0x65]).
    * Returns null when ENDIPC is not loaded (e.g. bare /kernel/ boot without endipc.com).
    * Layout (offsets in TSR data): 0x104 'ENDP', 0x10A flags, 0x10C seq, 0x110 slots[0..8], 0x122 21B string.

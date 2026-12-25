@@ -623,7 +623,7 @@ export class UIOverlay {
       }
       if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
-      } else if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno') {
+      } else if (snap.menu.open && !snap.waitState.boxWaiting && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno') {
         nodes.push(this.buildFacilityMenu(snap));
       }
       if (sidePanelsActive) {
@@ -643,7 +643,7 @@ export class UIOverlay {
       if (snap.waitState.boxWaiting && !snap.menu.open) {
         this.pushDialogueWithCg(nodes, snap);
       }
-      if (snap.menu.open && this.isRenderableMenu(snap)) {
+      if (snap.menu.open && !snap.waitState.boxWaiting && this.isRenderableMenu(snap)) {
         if (snap.yesNoPrompt) nodes.push(this.buildYesNoBar(snap));
         else nodes.push(this.buildFacilityMenu(snap));
       } else if (snap.yesNoPrompt) {
@@ -858,10 +858,21 @@ export class UIOverlay {
   }
 
   private updateMenuButtonStates(box: HTMLElement, snap: ModelSnapshot): void {
+    // Reconcile item button nodes ONLY when item count changes (different menu structure). Same-count label
+    // refinements / scene flicker / cursor moves NEVER recreate button nodes (prevents click loss between
+    // mousedown and mouseup and avoids transient #facility-menu empty querySelector windows for scripts).
+    const wantCount = snap.menu.items.length;
+    if (wantCount > 0) {
+      const listEl = box.querySelector('.menu-list');
+      if (listEl && listEl.querySelectorAll(':scope > .menu-item').length !== wantCount) {
+        listEl.replaceWith(this.buildMenuListElement(snap));
+      }
+    }
     const cur = this.pinnedMenuCursor(snap);
     const btns = Array.from(box.querySelectorAll<HTMLButtonElement>('.menu-item'));
     btns.forEach((btn, idx) => {
       const selected = idx === cur;
+      btn.dataset.menuIndex = String(idx);
       btn.classList.toggle('selected', selected);
       const dis = (snap.menu.disabledMask & (1 << idx)) !== 0;
       if (btn.disabled !== dis) btn.disabled = dis;
@@ -869,6 +880,11 @@ export class UIOverlay {
       if (arrow) {
         const want = selected ? '▸' : '';
         if (arrow.textContent !== want) arrow.textContent = want;
+      }
+      const lblSpan = btn.querySelector<HTMLElement>('.menu-item-label') ?? (btn.children[1] as HTMLElement | undefined) ?? null;
+      if (lblSpan && snap.menu.items[idx] !== undefined) {
+        const wantLbl = compactMenuLabel(snap.menu.items[idx]);
+        if (lblSpan.textContent !== wantLbl) lblSpan.textContent = wantLbl;
       }
     });
   }
@@ -1189,8 +1205,7 @@ export class UIOverlay {
           `;
         }
         card.onclick = () => {
-          const cur = this.lastSnap;
-          if (!cur || !cur.saveLoad || cur.saveLoad.stage !== 'list' || !cur.saveLoad.ready || !cur.menuHandlerOnStack) return;
+          // Never pre-drop clicks on throttled lastSnap: selectMenuItem live-checks menu_loop and count=10 itself.
           void this.input.selectMenuItem(s.index, 10);
         };
         grid.appendChild(card);
@@ -1252,6 +1267,9 @@ export class UIOverlay {
       const dis = !(sl.stage === 'list' && sl.ready);
       if (c.disabled !== dis) c.disabled = dis;
     });
+    const ynIdx = this.pinnedMenuCursor(snap);
+    el.querySelector<HTMLButtonElement>('#saveload-confirm-yes')?.classList.toggle('selected', ynIdx === 0);
+    el.querySelector<HTMLButtonElement>('#saveload-confirm-no')?.classList.toggle('selected', ynIdx === 1);
     return el;
   }
 
@@ -1367,7 +1385,7 @@ export class UIOverlay {
   }
 
   private buildTitleScreen(snap: ModelSnapshot): HTMLElement {
-    const itemKey = JSON.stringify(snap.menu.items);
+    const itemKey = 'titleUiStableFixedSectionKey';
     const boxWrap = this.section('titleMenuBox', itemKey, () => {
       const wrap = document.createElement('div');
       wrap.id = 'title-ui';
@@ -1396,7 +1414,6 @@ export class UIOverlay {
   private buildMenuListElement(snap: ModelSnapshot): HTMLElement {
     const list = document.createElement('div');
     list.className = 'menu-list';
-    const expectedCount = snap.menu.count;
     snap.menu.items.forEach((text, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1408,12 +1425,14 @@ export class UIOverlay {
       arrow.className = 'cursor-arrow';
       arrow.textContent = idx === snap.menu.cursor ? '▸' : '';
       const span = document.createElement('span');
+      span.className = 'menu-item-label';
       span.textContent = compactMenuLabel(text);
       btn.append(arrow, span);
       btn.onclick = () => {
-        // Delegate directly to selectMenuItem: it validates LIVE DGROUP menu_count (== expectedCount),
-        // disabled mask and menu_loop presence itself -- never drop a click due to a cached snapshot.
-        void this.input.selectMenuItem(idx, expectedCount);
+        // Delegate directly to selectMenuItem: it validates LIVE DGROUP menu_count, disabled mask and menu_loop
+        // presence itself -- never drop a click via a stale closure expectedCount or cached snapshot.
+        const liveIdx = Number(btn.dataset.menuIndex ?? String(idx));
+        void this.input.selectMenuItem(liveIdx);
       };
       list.appendChild(btn);
     });
@@ -2170,7 +2189,7 @@ export class UIOverlay {
       foot.className = 'lp-foot';
       const hint = document.createElement('span');
       hint.className = 'lp-hint';
-      hint.textContent = '點行選取・方向鍵/左右翻頁同效';
+      hint.textContent = '點行選取・方向鍵/翻頁・ESC 返回（部分強制步驟需選一項繼續）';
       const btns = document.createElement('div');
       btns.className = 'lp-page-btns';
       const prev = document.createElement('button');
@@ -2385,10 +2404,9 @@ export class UIOverlay {
 
   private buildFacilityMenu(snap: ModelSnapshot): HTMLElement {
     if (snap.menu.kind === 'yesno' || snap.yesNoPrompt) return this.buildYesNoBar(snap);
-    // Section key MUST contain only menu structure (recordId/items/count), never transient snap.scene:
-    // scene names can flicker ('harbor' <-> 'command_menu') during redraw and would otherwise destroy
-    // and recreate menu buttons mid-click (violating DOM click-stability rule).
-    const key = JSON.stringify(['facMenu', snap.menu.recordId, snap.menu.items, snap.menu.count]);
+    // Fixed section key: outer #facility-menu and its header ESC button are NEVER destroyed/rebuilt while
+    // open. Item count changes reconcile inner .menu-list only; label text updates in place in updateMenuButtonStates.
+    const key = 'facMenuStableOuterFixedKey';
     const el = this.section('facilityMenu', key, () => {
       const box = document.createElement('div');
       box.id = 'facility-menu';
@@ -2447,6 +2465,9 @@ export class UIOverlay {
     });
     const promptEl = el.querySelector('.yesno-prompt');
     if (promptEl && promptEl.textContent !== text) promptEl.textContent = text;
+    const selIdx = this.pinnedMenuCursor(snap);
+    el.querySelector('#btn-yesno-yes')?.classList.toggle('selected', selIdx === 0);
+    el.querySelector('#btn-yesno-no')?.classList.toggle('selected', selIdx === 1);
     return el;
   }
 
@@ -3079,6 +3100,8 @@ export class UIOverlay {
     wrap.querySelectorAll<HTMLButtonElement>('.town-fn-btn').forEach((b) => {
       if (b.disabled !== menuBusy) b.disabled = menuBusy;
     });
+    const db = wrap.querySelector<HTMLButtonElement>('#btn-dock-port');
+    if (db && db.disabled !== menuBusy) db.disabled = menuBusy;
     const rb = wrap.querySelector<HTMLButtonElement>('#sea-route-btn');
     if (rb && rb.disabled !== menuBusy) rb.disabled = menuBusy;
   }

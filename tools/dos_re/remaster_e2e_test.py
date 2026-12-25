@@ -444,6 +444,14 @@ class PD:
                 continue
             r_active = self.eval("() => !!window.__REMASTER__.getAutoWalkRoute()")
             now = time.time()
+            # Street/door text box before scene label switches to 'story' (or non-story port bubble):
+            # without this a boxWaiting frame on 'port' with townFree=false fell through every branch and idled 110s.
+            if sc == "port" and not in_story and not s["menu"]["open"] and s["waitState"]["boxWaiting"] and not r_active:
+                if now - last_adv > 1.15:
+                    last_adv = now
+                    self.advance_once()
+                time.sleep(0.35)
+                continue
             if not r_active and sc == "port" and s["waitState"]["townFree"] and now - last_nav > 2.6:
                 last_nav = now
                 clicked = self.eval("""(id) => {

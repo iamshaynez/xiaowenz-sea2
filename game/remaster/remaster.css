@@ -145,6 +145,26 @@ canvas#dos-fallback {
   text-shadow: 0 2px 0 var(--ink);
   opacity: 0.9;
 }
+#btn-name-grid-finish {
+  display: block;
+  margin: 6px auto 0;
+  padding: 2px 10px;
+  font-size: 13px;
+  letter-spacing: 1px;
+  border: 1px solid #d8b45a;
+  border-radius: 4px;
+  background: rgba(52, 34, 18, 0.95);
+  color: #f3cf6b;
+  cursor: pointer;
+  vertical-align: middle;
+}
+#btn-name-grid-finish:hover { filter: brightness(1.2); }
+html[data-layout='mobile-portrait'] #btn-name-grid-finish {
+  font-size: 10px;
+  padding: 2px 6px;
+  margin: 3px auto 0;
+  letter-spacing: 0;
+}
 
 /* View mode states */
 #stage.show-fallback #dos-frame-wrap {
@@ -2642,6 +2662,13 @@ html[data-layout='mobile-landscape'] .hc-portrait { width: 112px; height: 140px;
 #yesno-bar .yesno-btn {
   min-width: 140px;
   font-size: 18px;
+}
+#yesno-bar .yesno-btn.selected,
+#saveload-confirm-modal .setup-btn.selected {
+  outline: 2px solid #f3cf6b;
+  outline-offset: 2px;
+  box-shadow: 0 0 14px rgba(243, 207, 107, 0.55), inset 0 0 10px rgba(243, 207, 107, 0.28);
+  filter: brightness(1.18);
 }
 
 /* Minimap reposition: keep bottom-left clear of the town hint bar */

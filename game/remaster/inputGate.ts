@@ -296,8 +296,15 @@ export class InputGate {
     if (count <= 0 || count > 30 || count === 0x75 || targetIdx < 0 || targetIdx >= count) return;
 
     const disBuf = this.obs.readDgroup(0xa14c, 2);
-    const disabled = disBuf.length === 2 ? (disBuf[0] | (disBuf[1] << 8)) : (this.obs.readState().menu_disabled ?? 0);
-    if (targetIdx < 16 && (disabled & (1 << targetIdx)) !== 0) return;
+    let disabled = disBuf.length === 2 ? (disBuf[0] | (disBuf[1] << 8)) : (this.obs.readState().menu_disabled ?? 0);
+    if (targetIdx < 16 && (disabled & (1 << targetIdx)) !== 0) {
+      // Transient stale mask during menu open transition: re-verify once after 150ms before dropping click.
+      await sleep(150);
+      if (token !== this.macroToken) return;
+      const b2 = this.obs.readDgroup(0xa14c, 2);
+      disabled = b2.length === 2 ? (b2[0] | (b2[1] << 8)) : 0;
+      if ((disabled & (1 << targetIdx)) !== 0) return;
+    }
 
     const pin = { kind: 'menu' as const, index: targetIdx, at: performance.now() };
     this.activeMacroTarget = pin;
@@ -311,8 +318,7 @@ export class InputGate {
       const DOWN = Key.DOWN, UP = Key.UP, RIGHT = Key.RIGHT, LEFT = Key.LEFT;
       let incKey: number | null = preferKey ?? null;
       let decKey: number | null = preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null;
-      // Self-calibrated menu_loop stepA (null = unknown yet, 0 = non-unit/multi-col -> original adaptive pool, 1/-1 = DOWN delta in steps of 1).
-      let unitDownDir: number | null = preferKey != null ? 0 : null;
+      let bfsMisses = 0;
 
       for (let step = 0; step < 120 && performance.now() - tLoopStart < budgetMs; step++) {
         if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
@@ -322,10 +328,14 @@ export class InputGate {
           continue;
         }
 
-        // If a transient draw/animation or ISR frame is above menu_loop, let it return before sending keys
+        // If a transient draw/animation or ISR stale-lastFrames sample sits above menu_loop, require soft
+        // consecutive confirmation (3 samples ~45ms apart) before skipping a step -- single ISR samples never stall.
         if (!this.menuLoopActive()) {
-          await sleep(90);
-          continue;
+          if (!(await this.menuLoopActiveSoft(3, 45))) {
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+            await sleep(60);
+            continue;
+          }
         }
 
         const cur = this.readLiveCursor();
@@ -378,46 +388,37 @@ export class InputGate {
           return;
         }
 
-        // Fast exact path for unit-step menus (menu_handler param=1 -> UP/DOWN move +/-1 modulo count,
-        // verified in menu_loop 0FEA:401E/0x402F). Shortest wrap direction avoids 7-step DOWN treks
-        // to item 7 of 10 when 3 UP steps wrap around. Cursor & Enter verification below is unchanged.
-        if (unitDownDir === 1 || unitDownDir === -1) {
-          if (this.menuOnStack() && this.menuLoopActive()) {
-            const downSteps = (targetIdx - cur + count) % count;
-            const upSteps = (cur - targetIdx + count) % count;
-            const useDown = unitDownDir === 1 ? downSteps <= upSteps : upSteps <= downSteps;
-            const key = useDown ? DOWN : UP;
-            const delta = useDown ? unitDownDir : -unitDownDir;
-            const expected = ((cur + delta) % count + count) % count;
-            const delivered = await this.tapKeyUntil(key, token, () => this.readLiveCursor() === expected && this.menuLoopActive(), 260, 30);
+        // Exact menu_loop cursor BFS from live stack-frame params P ([bp-6]) and DL ([bp-4]).
+        // Machine-code verified at 0FEA:431F..0x43E7 (P != 13): for P==1 UP/DOWN move +/-1 mod count and
+        // LEFT/RIGHT are no-ops; for P>=2 UP/DOWN step by P (on 1-row prompts like yes_no_prompt P=2, count=2
+        // net move is ZERO -> UP/DOWN never move cursor there!), while LEFT/RIGHT wrap horizontally within
+        // the row by step DL. BFS finds the exact shortest real-key sequence and verifies DG[0xA160] after
+        // every key. This fixes clicking 「否」 on all oil yes/no bars and multi-column menu grids.
+        const mlp = this.obs.readMenuLoopParams();
+        if (mlp && mlp.p !== 13) {
+          const path = InputGate.planMenuKeyPath(cur, targetIdx, mlp.p, mlp.dl, count, preferKey);
+          if (path.length > 0) {
+            const key = path[0];
+            const expected = InputGate.menuCursorAfter(cur, key, mlp.p, mlp.dl, count);
+            await this.tapKeyUntil(key, token, () => this.readLiveCursor() === expected && this.menuLoopActive(), 280, 30);
             if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-            const after = this.readLiveCursor();
-            if (delivered && after === expected) continue;
-            if (after === expected) continue;
+            let after = this.readLiveCursor();
+            if (after !== cur && after >= 0 && after < count) { bfsMisses = 0; continue; }
             if (after === cur) {
-              // Swallowed or cursor redraw still pending: retry once with longer settle before giving up unit mode
-              await this.tapConfirmed(key, token, 230);
+              // Swallowed by flush_keys/redraw: one key_raw-confirmed retry before counting a miss.
+              await this.tapConfirmed(key, token, 210);
               if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-              if (this.readLiveCursor() === expected) continue;
+              after = this.readLiveCursor();
+              if (after !== cur && after >= 0 && after < count) { bfsMisses = 0; continue; }
             }
-            unitDownDir = 0; // non-unit behavior observed -> defer to conservative pool below
-            continue;
-          }
-        } else if (unitDownDir === null) {
-          if (this.menuOnStack() && this.menuLoopActive()) {
-            const key = cur < targetIdx ? DOWN : UP;
-            await this.tapKeyUntil(key, token, () => this.readLiveCursor() !== cur, 240, 30);
-            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-            const after = this.readLiveCursor();
-            if (after !== cur) {
-              if ((cur + 1) % count === after) unitDownDir = key === DOWN ? 1 : -1;
-              else if ((cur - 1 + count) % count === after) unitDownDir = key === DOWN ? -1 : 1;
-              else unitDownDir = 0;
-            } else {
-              await sleep(25);
+            bfsMisses += 1;
+            if (bfsMisses < 3) {
+              await sleep(60);
+              continue;
             }
-            continue;
+            bfsMisses = 0; // fall through to conservative adaptive pool below for this iteration
           }
+          // path.length === 0 (unexpected graph shape): never spin in place -- fall through to adaptive pool.
         }
 
         const wantInc = cur < targetIdx;
@@ -457,6 +458,62 @@ export class InputGate {
     } finally {
       if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
     }
+  }
+
+  /**
+   * Exact next-cursor simulation of `menu_loop` (`0FEA:3F50`, general `P != 13` branch `0FEA:431F..0x43E7`).
+   * P = AL column stride passed to `menu_handler`, H = horizontal step DL (0 if P==1 else 1), n = count (`DG[0xA158]`).
+   * All branches end at `0x43D7` clamp: out-of-range (`<0` or `>=n`) resets cursor to 0.
+   */
+  private static menuCursorAfter(cur: number, key: number, p: number, h: number, n: number): number {
+    let c = cur;
+    const hs = h === 0 ? 0 : 1;
+    if (key === Key.RIGHT) { // 0x1C -> 0x434F
+      if (((c + 1) % p !== 0) && (c + 1 < n)) c += hs;
+      else c -= (p - 1);
+    } else if (key === Key.LEFT) { // 0x1D -> 0x4376
+      if (c % p !== 0) c -= hs;
+      else if (c - n + 1 !== 0) c += (p - 1);
+      else c -= hs;
+    } else if (key === Key.UP) { // 0x1E -> 0x43A1
+      if (p <= c) c -= p;
+      else c += (n - p);
+    } else if (key === Key.DOWN) { // 0x1F -> 0x43B4
+      if (p + c < n) c += p;
+      else c += (p - n);
+    }
+    if (c < 0 || c >= n) c = 0;
+    return c;
+  }
+
+  /** BFS shortest real direction-key sequence from `cur` to `target` under exact `menuCursorAfter` transitions. */
+  private static planMenuKeyPath(cur: number, target: number, p: number, h: number, n: number, preferKey?: number): number[] {
+    if (cur === target || n <= 1 || cur < 0 || cur >= n || target < 0 || target >= n || p < 1) return [];
+    const baseOrder: number[] = [Key.DOWN, Key.UP, Key.RIGHT, Key.LEFT];
+    const order = preferKey !== undefined && baseOrder.includes(preferKey)
+      ? [preferKey, ...baseOrder.filter((k) => k !== preferKey)]
+      : baseOrder;
+    const prev = new Int16Array(n).fill(-1);
+    const prevKey = new Int16Array(n).fill(0);
+    const q: number[] = [cur];
+    prev[cur] = cur;
+    for (let qi = 0; qi < q.length; qi++) {
+      const c = q[qi];
+      for (const k of order) {
+        const nx = InputGate.menuCursorAfter(c, k, p, h, n);
+        if (nx === c || nx < 0 || nx >= n || prev[nx] !== -1) continue;
+        prev[nx] = c;
+        prevKey[nx] = k;
+        if (nx === target) {
+          const out: number[] = [];
+          let x = target;
+          while (x !== cur) { out.push(prevKey[x]); x = prev[x]; }
+          return out.reverse();
+        }
+        q.push(nx);
+      }
+    }
+    return [];
   }
 
   /**
@@ -718,13 +775,12 @@ export class InputGate {
     const pin = { kind: 'grid' as const, index: target, at: performance.now() };
     this.activeMacroTarget = pin;
     try {
-      for (let step = 0; step < 40; step++) {
+      for (let step = 0; step < 60; step++) {
         if (token !== this.macroToken) return;
         if (!this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16)) return; // left character_select
         if (this.inSupplyFnStack()) return; // supply grid belongs to quickSupply / manual DOS flow
         const count = this.readDgU16Safe(0xa158);
         const rawCols = this.readDgU16Safe(0xa156);
-        const cols = rawCols >= 1 && rawCols <= 20 ? rawCols : 1;
         const cur = this.readDgU16Safe(0xa160);
         if (count < 1 || count > 64 || target >= count) return;
         if (cur === target) {
@@ -736,18 +792,22 @@ export class InputGate {
           await this.tapConfirmed(Key.ENTER, token, 380);
           return; // never send a second Enter into a follow-up prompt
         }
-        const curRow = Math.floor(cur / cols), curCol = cur % cols;
-        const tRow = Math.floor(target / cols), tCol = target % cols;
-        const key = curCol !== tCol ? (curCol < tCol ? Key.RIGHT : Key.LEFT) : (curRow < tRow ? Key.DOWN : Key.UP);
-        const before = this.readDgU16Safe(0xa160);
-        await this.tapKeyUntil(key, token, () => this.menuLoopActive() && this.readLiveCursor() !== before, 240, 30);
+        // character_select always sets DG[0xA156]=0 (0x46A5) and passes real column stride via AL to menu_handler;
+        // read exact P from live menu_loop stack frame instead of 0xA156.
+        const mlp = this.obs.readMenuLoopParams();
+        const p = mlp && mlp.p !== 13 ? mlp.p : (rawCols >= 1 && rawCols <= 20 ? rawCols : 1);
+        const hStep = mlp ? mlp.dl : (p === 1 ? 0 : 1);
+        const path = InputGate.planMenuKeyPath(cur, target, p, hStep, count);
+        const key = path.length > 0
+          ? path[0]
+          : (cur < target ? Key.DOWN : Key.UP);
+        const expected = InputGate.menuCursorAfter(cur, key, p, hStep, count);
+        await this.tapKeyUntil(key, token, () => this.menuLoopActive() && this.readLiveCursor() === expected, 240, 30);
         if (token !== this.macroToken) return;
         const after = this.readDgU16Safe(0xa160);
-        if (after === before) {
-          const altKey = (key === Key.LEFT || key === Key.RIGHT)
-            ? (curRow < tRow ? Key.DOWN : Key.UP)
-            : (curCol < tCol ? Key.RIGHT : Key.LEFT);
-          await this.tapKeyUntil(altKey, token, () => this.menuLoopActive() && this.readLiveCursor() !== after, 240, 30);
+        if (after === cur) {
+          await this.tapConfirmed(key, token, 200);
+          if (token !== this.macroToken) return;
         }
       }
     } finally {
@@ -803,6 +863,115 @@ export class InputGate {
         await this.tapConfirmed(Key.ESC, token);
         await sleep(350);
       }
+    }
+  }
+
+  /**
+   * Exact cursor transition of `name_grid_init` (2E09:26A5) arrows and ESC table toggle.
+   * Machine-code verified from 2E09:27F1 (RIGHT), 0x285B (LEFT), 0x28AF (UP), 0x28EF (DOWN), 0x27DC (ESC):
+   * cursor index c in DG[0xA160]: 0..7 bottom function bar (0 = 結束 returning code 2, 2 = 決定 returning code 1),
+   * 10..29 candidate strip (stride 5), 30..89 main character grid (stride 12 over 30..77), 89/90/91 side buttons.
+   * ESC never closes this grid; it only switches cursor between 30 (main) and 10 (candidate).
+   */
+  private static nameGridStep(c: number, key: number): number {
+    let nx = c;
+    if (key === Key.ESC) {
+      nx = c < 30 ? 30 : 10;
+    } else if (key === Key.RIGHT) {
+      if (c === 89) nx = 91;
+      else if (c === 90) nx = 30;
+      else if (c === 91) nx = 90;
+      else if (c < 30) nx = c <= 24 ? c + 5 : c - 25;
+      else nx = (c - 30) % 12 === 11 ? c - 11 : c + 1;
+    } else if (key === Key.LEFT) {
+      if (c === 30) nx = 90;
+      else if (c === 90) nx = 91;
+      else if (c === 91) nx = 89;
+      else if (c >= 30) nx = (c - 30) % 12 === 0 ? c + 11 : c - 1;
+      else nx = c >= 5 ? c - 5 : c + 25;
+    } else if (key === Key.UP) {
+      if (c > 89) nx = c;
+      else if (c >= 30) nx = c < 42 ? c + 48 : c - 12;
+      else nx = c % 5 === 0 ? c + 4 : c - 1;
+    } else if (key === Key.DOWN) {
+      if (c > 89) nx = c;
+      else if (c >= 30) nx = c <= 77 ? c + 12 : c - 48;
+      else nx = c % 5 === 4 ? c - 4 : c + 1;
+    }
+    return nx >= 0 && nx <= 91 ? nx : c;
+  }
+
+  private static planNameGridPath(cur: number, target: number): number[] {
+    if (cur === target) return [];
+    if (cur < 0 || cur > 91) return [];
+    const order = [Key.UP, Key.LEFT, Key.DOWN, Key.RIGHT, Key.ESC];
+    const prev = new Int16Array(92).fill(-1);
+    const prevKey = new Int16Array(92).fill(0);
+    const q: number[] = [cur];
+    prev[cur] = cur;
+    for (let qi = 0; qi < q.length; qi++) {
+      const c = q[qi];
+      for (const k of order) {
+        const nx = InputGate.nameGridStep(c, k);
+        if (nx === c || prev[nx] !== -1) continue;
+        prev[nx] = c;
+        prevKey[nx] = k;
+        if (nx === target) {
+          const out: number[] = [];
+          let x = target;
+          while (x !== cur) { out.push(prevKey[x]); x = prev[x]; }
+          return out.reverse();
+        }
+        q.push(nx);
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Finish a non-newGame DOS name_grid_init (shipyard 船名變更 / port 命名 etc.) by choosing 「結束」 (cursor 0,
+   * keeping already-entered text / original name). Uses BFS shortest path on exact nameGridStep transitions
+   * with single real key taps verified by cursor position (name_grid uses read_key 0x4054, not key_raw 0x3FCB,
+   * so tapConfirmed's key_raw retries must NOT be used here). Presses Enter ONCE at cursor 0 and returns as
+   * soon as the grid closes (caller flow such as ship selector list is left entirely to the player/UI).
+   */
+  async completeNameGridKeepOriginal(): Promise<void> {
+    if (!this.dos || !this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    const inGrid = () => this.readLiveMenuCount() === 0x75 && this.stackHasRange(0x0fea, 0x3572, 0x35dc, 24);
+    const tStart = performance.now();
+    let misses = 0;
+    for (let step = 0; step < 60 && performance.now() - tStart < 20_000; step++) {
+      if (token !== this.macroToken) return;
+      if (!inGrid()) return;
+      const cur = this.readLiveCursor();
+      if (cur === 0) {
+        // Single real Enter tap at 結束; poll until grid leaves stack, NEVER burst-retry Enter into next screen.
+        await this.tapKey(Key.ENTER, 45);
+        const tWait = performance.now();
+        while (performance.now() - tWait < 1800) {
+          if (token !== this.macroToken || !inGrid()) return;
+          await sleep(30);
+        }
+        if (token !== this.macroToken || !inGrid()) return;
+        await sleep(200);
+        continue;
+      }
+      const path = InputGate.planNameGridPath(cur, 0);
+      if (path.length === 0) { await sleep(80); continue; }
+      const key = path[0];
+      const expected = InputGate.nameGridStep(cur, key);
+      await this.tapKey(key, 40);
+      const tK = performance.now();
+      let moved = false;
+      while (performance.now() - tK < 320) {
+        if (token !== this.macroToken) return;
+        if (!inGrid() || this.readLiveCursor() === expected) { moved = true; break; }
+        await sleep(10);
+      }
+      if (moved) { misses = 0; continue; }
+      misses += 1;
+      if (misses >= 3) { await sleep(160); misses = 0; }
     }
   }
 
@@ -900,7 +1069,9 @@ export class InputGate {
     for (let i = 0; i < 40; i++) {
       await sleep(90);
       if (token !== this.macroToken) return;
-      if (!this.menuOnStack()) continue;
+      // Require menu_loop itself (0x4467 / 0x3F50..0x442D), not broad menuOnStack() which includes shared
+      // wait_input (0x3EE0) frames present on idle sea even when no menu is open.
+      if (!this.menuLoopActive()) continue;
       const mc = this.readLiveMenuCount();
       if (mc === 6) {
         const disB = this.obs.readDgroup(0xa14c, 2);
@@ -959,7 +1130,8 @@ export class InputGate {
 
   /** F1 航海圖 (info_sea_chart 0FEA:DC2E) active: caller return 1FD9:0FBB or internal 0FEA:DC2E..0xDE70 frames. */
   seaChartActiveNow(): boolean {
-    return this.stackHasRange(0x1fd9, 0x0fbb, 0x0fbc, 44) || this.stackHasRange(0x0fea, 0xdc2e, 0xde70, 30);
+    return this.stackHasRange(0x1fd9, 0x0fbb, 0x0fbc, 44) || this.stackHasRange(0x0fea, 0xdc2e, 0xde70, 30)
+      || this.stackHasRange(0x0fea, 0x5ed0, 0x6111, 36);
   }
 
   /** Inside the 5F74/5ED6 grid-cursor loop (direction keys move 0xA160 cursor; ESC returns -1). */

@@ -73,6 +73,17 @@ window.addEventListener('orientationchange', () => setTimeout(fitStage, 120));
 
 const model = new GameModel();
 const input = new InputGate();
+// One-click real-key exit helper for non-newGame DOS name grids (shipyard 船名變更, port 命名, capture naming):
+// original name_grid_init (0FEA:3572 / 2E09:27DC) ignores ESC as an exit (ESC only toggles candidate pages), so
+// players on DOS could not leave by ESC. Drives real confirmed keys to 「結束」 via finishNameGridWithDefault.
+const nameGridFinishBtn = document.createElement('button');
+nameGridFinishBtn.type = 'button';
+nameGridFinishBtn.id = 'btn-name-grid-finish';
+nameGridFinishBtn.textContent = '完成名字輸入';
+nameGridFinishBtn.title = '自動將光標移到「結束」並確認（保留目前已輸入的名字）';
+nameGridFinishBtn.style.display = 'none';
+nameGridFinishBtn.onclick = () => { void input.completeNameGridKeepOriginal(); };
+if (dosTagEl && dosTagEl.parentElement) dosTagEl.parentElement.insertBefore(nameGridFinishBtn, dosTagEl.nextSibling);
 const autoWalk = new AutoWalkController(input, () => model.snapshot());
 const seaPilot = new SeaPilot(input, () => model.snapshot());
 const quickSupply = new QuickSupply(input, () => model.snapshot());
@@ -200,6 +211,7 @@ let dosOverlayVisible = false;
 let sessionEndHandled = false;
 let freshDosFrames = 0;
 let uncovSince = 0;
+let dosIntSince = 0;
 let lastSeaCanvasHoldAt = -10000;
 let lastSeaSnapForHold: ModelSnapshot['sea'] = null;
 let uncovReasonKey = '';
@@ -244,14 +256,14 @@ let lastDosBlurKey = '';
 function describeFallback(reason: string, scene: string): string {
   switch (reason) {
     case 'name_entry_dos': return '原版字表 · 請選擇文字輸入姓名（完成後點「結束」，可用右上角「手柄」）';
-    case 'name_grid': return '原版姓名輸入字表 · 方向鍵選字 + Enter 決定（點「手柄」可用螢幕按鍵）';
+    case 'name_grid': return '原版姓名/船名輸入字表 · 方向鍵選字 + Enter 輸入，或點「完成名字輸入」直接結束';
     case 'numeric_pad': return '原版數量鍵盤 · 輸入數字後按 Enter 決定（點「手柄」→「鍵盤」可用螢幕數字鍵）';
     case 'title_subscreen': return '環境設定（ESC 返回）';
     case 'system_options': return '環境設定（ESC 返回）';
     case 'character_select':
       return facilityLabel(scene) !== scene
-        ? `${facilityLabel(scene)} · 原版選擇畫面（Enter 選擇 / ESC 返回）`
-        : '原版列表選擇畫面 · Enter 選擇 / ESC 返回';
+        ? `${facilityLabel(scene)} · 原版選擇畫面（方向鍵移動 / Enter 選擇，ESC 取消）`
+        : '原版列表選擇畫面 · 方向鍵移動 / Enter 選擇 / ESC 取消';
     case 'list_menu':
       return facilityLabel(scene) !== scene
         ? `${facilityLabel(scene)} · 原版列表畫面（Enter 選擇 / ESC 返回）`
@@ -282,6 +294,7 @@ let lastBootCheckAt = 0;
 let lastGlDrawAt = 0;
 let lastUiTickAt = 0;
 let prevDosOverlayVisible = false;
+let lastUiMenuSig = '';
 let deferredPreloadStarted = false;
 let lastSeaLabels: PortScreenLabel[] = [];
 const stageClsMap: Record<string, boolean> = {};
@@ -372,10 +385,18 @@ function renderLoop(): void {
 
   // Decide whether original DOS framebuffer should be visible (entry hysteresis + 500ms exit hysteresis)
   let dosWanted = false;
-  if (dosOverlayVisible && snap.fallbackKind === 'interactive_dos' && !snap.covered) {
-    dosWanted = true; // already visible on a DOS subscreen: keep stable while it remains interactive DOS
-  } else if (!snap.covered && snap.fallbackKind === 'interactive_dos') {
-    if (now - uncovSince >= 200) dosWanted = true;
+  // DOS entry/keep-visible Schmitt hysteresis: interactive_dos must hold CONTINUOUSLY >=200ms even when
+  // dosOverlayVisible is already true (single-frame menu_subscreen blips inside scene redraws must not
+  // re-arm DOS or reset the 500ms fade-out clock). Real DOS screens stay interactive_dos continuously,
+  // so they never reach the 500ms exit timer. Transition safety valve (2000ms) is unchanged.
+  const isIntDos = !snap.covered && snap.fallbackKind === 'interactive_dos';
+  if (isIntDos) {
+    if (dosIntSince === 0) dosIntSince = now;
+  } else {
+    dosIntSince = 0;
+  }
+  if (isIntDos) {
+    if (now - dosIntSince >= 200) dosWanted = true;
   } else if (!snap.covered && snap.fallbackKind === 'transition') {
     // Never-dead safety valve: persistent unknown transition >=2000ms still reveals DOS
     if ((uncovSince > 0 && now - uncovSince >= 2000) || bootTimedOut) dosWanted = true;
@@ -433,7 +454,12 @@ function renderLoop(): void {
   const glInterval = dynamicScene ? (saver ? 42 : 22) : (saver ? 50 : 25);
   const dosChanged = dosOverlayVisible !== prevDosOverlayVisible;
   prevDosOverlayVisible = dosOverlayVisible;
-  const uiDue = dosChanged || now - lastUiTickAt >= 50;
+  // Immediate UI render on structural menu/panel open-count flips (eliminates the ~50ms gap where model menu
+  // is already verified but #facility-menu is not mounted yet). Steady-state stays 20Hz power-saver throttled.
+  const uiMenuSig = `${snap.menu.open}|${snap.menu.count}|${snap.covered}|${!!snap.saveLoad}|${!!snap.listPicker}|${!!snap.gridPicker}|${!!snap.numPad}`;
+  const uiFlip = uiMenuSig !== lastUiMenuSig;
+  lastUiMenuSig = uiMenuSig;
+  const uiDue = dosChanged || uiFlip || now - lastUiTickAt >= 50;
   const glDue = showRemasterBg && (dosChanged || now - lastGlDrawAt >= glInterval);
 
   // Keep the full-screen 2D FX layer out of the compositor tree unless duel sprites need it (or smooth mode).
@@ -441,6 +467,7 @@ function renderLoop(): void {
 
   if (dosOverlayVisible && dosTagEl && uiDue) {
     dosTagEl.textContent = describeFallback(snap.fallbackReason, snap.scene);
+    nameGridFinishBtn.style.display = (snap.fallbackReason === 'name_grid' && !snap.newGame) ? 'block' : 'none';
     if (dosBlurEl) {
       const bgKey = snap.townBackdropKey || 'lisbon';
       if (bgKey !== lastDosBlurKey) {
@@ -448,6 +475,8 @@ function renderLoop(): void {
         dosBlurEl.style.backgroundImage = `url('../assets/renaissance/towns/${bgKey}_color.webp')`;
       }
     }
+  } else if (uiDue && nameGridFinishBtn.style.display !== 'none') {
+    nameGridFinishBtn.style.display = 'none';
   }
 
   if (glDue) {
@@ -593,6 +622,7 @@ async function runAutoBootToTitle(): Promise<void> {
   getViewMode: () => 'remaster',
   getLayoutMode: () => layoutMode,
   isFallbackVisible: () => dosOverlayVisible,
+  isMenuMacroActive: () => input.activeMacroTarget !== null, // read-only cursor macro busy flag for e2e/audit scripts
   isBootCompleted: () => bootCompleted,
   tapKey: (code: number, holdMs = 80) => input.tapKey(code, holdMs),
   cancelNewGameMacro: () => { input.cancelMacro(); },

@@ -912,13 +912,26 @@ export class GameModel {
 
   /** Extract the contiguous menu_draw_items print_str batch (caller 0FEA:3A6E) right before menu_open. */
   private captureDrawnMenuBatch(now: number): string[] {
+    return this.captureDrawnMenuBatchGap(now, now + 5, 220, 3500);
+  }
+
+  private captureDrawnMenuBatchRelaxed(now: number): string[] {
+    // Late rescue only adopts prints belonging to THIS menu_open window (never later cursor reprints).
+    return this.captureDrawnMenuBatchGap(now, this.lastMenuOpenAt + 80, 360, 4500);
+  }
+
+  private captureDrawnMenuBatchGap(refNow: number, maxAllowedAt: number, maxGapMs: number, maxAgeMs: number): string[] {
     const batch: PrintRecord[] = [];
+    // Hard lower bound: parent menu item labels are printed BEFORE parent menu_result, whereas child menu
+    // labels are drawn AFTER parent menu_result. Excluding anything older than lastMenuResultAt prevents
+    // stale parent 4-item subsets from matching a child menu with count == 4.
+    const minAt = Math.max(refNow - maxAgeMs, this.lastMenuResultAt - 20);
     for (let i = this.recentPrints.length - 1; i >= 0; i--) {
       const p = this.recentPrints[i];
-      if (p.at > now + 5) continue;
-      if (now - p.at > 3500) break;
+      if (p.at < minAt) break;
+      if (p.at > maxAllowedAt) continue;
       if (p.caller === '0FEA:3A6E') {
-        if (batch.length > 0 && batch[batch.length - 1].at - p.at > 220) break;
+        if (batch.length > 0 && batch[batch.length - 1].at - p.at > maxGapMs) break;
         batch.push(p);
       }
     }
@@ -2356,11 +2369,25 @@ export class GameModel {
     return { max: maxVal, echo: bestEcho, promptLines, keeperBlock };
   }
 
-  private buildGridPickerSnapshot(now: number, keeperBlock: number | null): GridPickerSnapshot | null {
+  private buildGridPickerSnapshot(now: number, keeperBlock: number | null, stack: Array<[number, number]>): GridPickerSnapshot | null {
     if (!this.obs || !this.obs.armed) return null;
     const count = this.dg16(0xa158);
     const cur = this.dg16(0xa160);
     if (count < 1 || count > 16 || cur < 0 || cur >= count) return null;
+
+    // Fleet 人事變更 (loop 0FEA:EE8D calls character_select at 0xEED9 -> return address '0FEA:EEDC' on stack,
+    // count fixed to 3 at 0xEC4E, 3 staggered single-item prints at callers EC8A/ECED/ED50, P=DL=1 cursor order 0,1,2).
+    // Labels are 100% kernel-derived from DG[0xA87E/0xA87F/0xA880] (charId or 0xFF) + char_record name, and role titles
+    // verified from DGROUP 0xA857/0xA864/0xA871. Exact unique return address prevents any cross-menu mismatch.
+    if (count === 3 && GameModel.inStack(stack, 0x0fea, 0xeedc, 0xeedd, 24)) {
+      const roles = ['助手', '會計', '水手長'];
+      const cells: GridPickerCell[] = roles.map((role, i) => {
+        const cid = this.dgU8At(0xa87e + i);
+        const nm = cid < 120 ? this.dgCStrAt(0x12b6 + cid * 50, 13) : '';
+        return { index: i, text: `${role}：${nm || '空缺'}`, iconUrl: null };
+      });
+      return { count: 3, cols: 1, cursor: cur, title: '人事變更 · 職務指派', cells, keeperBlock };
+    }
 
     // character_select (0FEA:4684) clears menu.items at menu_open and draws its item labels AFTERWARDS via print_str.
     // Labels printed in one item loop share ONE identical `caller` return address, whereas side info blocks are
@@ -2892,7 +2919,11 @@ export class GameModel {
     const menuDisabled = this.obs?.armed ? this.obs.readDgroupU16(0xa14c) : (st.menu_disabled ?? this.menu.disabledMask);
 
     // menu loop / handler liveness on stack: 0FEA:0x3EE0..0x44C4 (40 deep to survive redraw frames)
-    const menuHandlerOnStack = GameModel.inStack(stack, 0x0fea, 0x3ee0, 0x44c4, 40);
+    // menu_loop / menu_handler liveness on stack: 0FEA:0x3F50..0x44C4 (40 deep to survive redraw frames).
+    // Deliberately EXCLUDES wait_input (0x3EE0..0x3F4F): 490B text boxes also call wait_input, and counting
+    // 0x3EE0 frames here kept menuHandlerOnStack=true (and stale menu.open) during pure text boxes, stacking
+    // menu buttons over dialogue and blocking landReportCovered. menu_loop via wait_input still exposes 0x3F5C.
+    const menuHandlerOnStack = GameModel.inStack(stack, 0x0fea, 0x3f50, 0x44c4, 40);
     if (this.menu.open && !menuHandlerOnStack) {
       this.menuGoneFrames += 1;
       // Self-heal if menu_result was lost from ring or menu aborted without normal exit
@@ -2978,7 +3009,10 @@ export class GameModel {
     let inNameGrid = false;
     for (let i = 0; i < Math.min(stack.length, 16); i++) {
       const [seg, off] = stack[i];
-      if (seg === 0x2e09 && off >= 0x26a5 && off < 0x2aa0 && !captureNaming) { inNameGrid = true; inNewGame = true; }
+      // 0x2E09:[0x26A5,0x2AA0) is name_grid_init + shared inner name-grid code used by BOTH hero naming AND shipyard 船名變更
+      // (caller '1FD9:C894'). Only set inNameGrid here; hero naming is proven by its unique caller return '0FEA:663A'
+      // (0x6635 lcall 2E09:2A38) in 0FEA:[0x663A,0x697A) below. Never let ship rename masquerade as newGame.
+      if (seg === 0x2e09 && off >= 0x26a5 && off < 0x2aa0 && !captureNaming) { inNameGrid = true; }
       if (seg === 0x0fea && off >= 0x663a && off < 0x697a) { inNewGame = true; }
     }
     // Do not confuse captured-ship naming inside encounter with new-game name entry
@@ -3120,6 +3154,20 @@ export class GameModel {
       this.menuItemsMismatchTicks = 0;
     }
 
+    // Late verification rescue: if menu_open's batch check missed by a hair (single print interval jitter or
+    // menu_load older than 2.5s), an open standard menu_loop with stable live count can still adopt its own
+    // 0x3A6E menu_draw_items batch instead of falling back to DOS menu_subscreen for the entire menu session.
+    if (this.menu.open && !menuView.verified && menuView.kind === 'standard' && menuHandlerOnStack
+        && liveMenuCount >= 1 && liveMenuCount <= 20 && menuView.count === liveMenuCount) {
+      const batchNow = this.captureDrawnMenuBatchRelaxed(now);
+      if (batchNow.length === liveMenuCount) {
+        this.menu.items = batchNow;
+        this.menu.verified = true;
+        menuView.items = batchNow.slice();
+        menuView.verified = true;
+      }
+    }
+
     const topMenuStack = this.isFacilityTopMenuStack(stack);
     // Track facility subscreens (entered when leaving top menu inside a facility scene)
     if (COVERED_FACILITIES.has(this.scene)) {
@@ -3227,9 +3275,8 @@ export class GameModel {
       // Else: genuinely empty list for >2s with no valid rows -> listSnap stays null -> complexBlocker shows DOS safely.
     }
     const gridSnap: GridPickerSnapshot | null = (!numPadSnap && !listSnap && !infoViewerSnap && charSelectActive && subOverlayScopeOk
-      && this.scene !== 'battle' && this.scene !== 'system_menu' && !inSupplyGridStack
-      && !GameModel.inStack(stack, 0x0fea, 0xfe00, 0xfe40, 20))
-      ? this.buildGridPickerSnapshot(now, keeperGuess) : null;
+      && this.scene !== 'battle' && this.scene !== 'system_menu' && !inSupplyGridStack)
+      ? this.buildGridPickerSnapshot(now, keeperGuess, stack) : null;
 
     // F1 航海日誌 (0FEA:E47E)
     const voyageLogIn = subOverlayScopeOk && !waitState.boxWaiting && !this.menu.open
@@ -3241,9 +3288,11 @@ export class GameModel {
     this.voyageLogPrevIn = voyageLogIn;
     const voyageLogSnap: VoyageLogSnapshot | null = voyageLogIn ? this.buildVoyageLogSnapshot(now) : null;
 
-    // F1 航海圖 (0FEA:DC2E)
-    const seaChartIn = subOverlayScopeOk && !this.menu.open
-      && (GameModel.inStack(stack, 0x1fd9, 0x0fbb, 0x0fbc, 44) || GameModel.inStack(stack, 0x0fea, 0xdc2e, 0xde70, 30));
+    // F1 航海圖 (0FEA:DC2E) + shared 5F74/5ED6 map-grid viewer loop (also used by sea 定點 '5' at 2E09:3192 and
+    // sea F3 偵察 map view via 1FD9:000C -> caller 1FD9:004A). Never let bare scene==='sea' oil cover hide it.
+    const seaChartIn = subOverlayScopeOk && !this.menu.open && !waitState.boxWaiting && !listMenuActive && !numericPad
+      && (GameModel.inStack(stack, 0x1fd9, 0x0fbb, 0x0fbc, 44) || GameModel.inStack(stack, 0x0fea, 0xdc2e, 0xde70, 30)
+        || GameModel.inStack(stack, 0x0fea, 0x5ed0, 0x6111, 40));
     const seaChartSnap: SeaChartSnapshot | null = seaChartIn ? this.buildSeaChartSnapshot(now) : null;
 
     // F1 海港地圖 (0FEA:E10F)
@@ -3382,6 +3431,20 @@ export class GameModel {
         fallbackReason = 'port_subscreen';
         fallbackKind = 'interactive_dos';
       }
+    } else if (hud.portIndex < 130 && !this.menu.open && !waitState.boxWaiting && subOverlayScopeOk && !numericPad && !listMenuActive && !yesNoPrompt
+        && GameModel.inStack(stack, 0x1fd9, 0x0f28, 0x0f37, 44)) {
+      // F1 自艦隊情報 land exit port_scene_enter redraw window (1FD9:0F2F lcall port_scene_enter -> return 0xF34).
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if ((hud.portIndex < 130 || (hud.portIndex === 0xff && !isBattleScene)) && !this.menu.open && !waitState.boxWaiting && subOverlayScopeOk && !numericPad && !listMenuActive && !yesNoPrompt
+        && (GameModel.inStack(stack, 0x0fea, 0xd248, 0xd36c, 44) || GameModel.inStack(stack, 0x0fea, 0xd7be, 0xd7e8, 44))) {
+      // F1 自艦隊情報 (0FEA:D7BE -> call D248 at 0xD7DB) report draw window before sub_0FEA_490B opens boxWaiting.
+      // Disassembly of D248 verifies zero menu/list/character_select/keypad calls inside (only drawing + print_message
+      // + 490B text box at 0xD368), so holding oil cover here eliminates the ~1s DOS flash during report draw.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
     } else if ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130) {
       if (menuVerifiedOk) {
         covered = true;
