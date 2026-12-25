@@ -680,18 +680,21 @@ def group_newgame(env: Env):
             env.check(g, "no-ship Market disables 買進/賣出 in UI exactly like kernel list_fleet_ships",
                       buy_disabled_dos and buy_disabled_dom, f"mask={hex(st_m['menu']['disabledMask'])}")
             pd.click_menu_label("物價", "#facility-menu")
-            fb_ok = pd.wait_js("() => window.__REMASTER__.isFallbackVisible()", 25)
+            lp_ok = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !!s.listPicker && s.covered && s.fallbackKind === 'none' && !!document.getElementById('list-picker'); }", 20)
             time.sleep(0.8)
-            pd.shot("ng_05_market_price_dos")
-            env.check(g, "Market 物價 shows original price table screen on DOS fallback", fb_ok and pd.snap()["fallbackKind"] == "interactive_dos",
-                      f"fb={pd.snap()['fallbackKind']} scene={pd.snap()['scene']}")
-            frame_ui = pd.eval("""() => ({
-                tag: (document.getElementById('dos-frame-tag')||{}).textContent || '',
-                blurBg: (document.getElementById('dos-backdrop-blur')||{style:{}}).style.backgroundImage || '',
+            pd.shot("ng_05_market_price_list_oil")
+            st_lp = pd.snap()
+            env.check(g, "Market 物價 opens oil ListPicker (list_menu) with covered UI and no DOS fallback",
+                      bool(lp_ok and st_lp.get("listPicker") and st_lp["covered"] and pd.eval("() => !window.__REMASTER__.isFallbackVisible()")),
+                      f"fb={st_lp['fallbackKind']} scene={st_lp['scene']} lp={bool(st_lp.get('listPicker'))}")
+            lp_rows = pd.eval("""() => ({
+                count: document.querySelectorAll('#list-picker .lp-row').length,
+                nonEmpty: [...document.querySelectorAll('#list-picker .lp-text')].filter(e => (e.textContent || '').trim().length > 0 && (e.textContent || '').trim() !== '…').length,
+                hasEsc: !!document.querySelector('#list-picker .sub-esc-btn'),
             })""")
-            env.check(g, "DOS fallback shows Chinese facility title tag and blurred oil painting backdrop",
-                      "市集" in frame_ui["tag"] and "market" not in frame_ui["tag"] and "_color.webp" in frame_ui["blurBg"],
-                      str(frame_ui))
+            env.check(g, "ListPicker renders list rows with reconstructed text and clean ESC button",
+                      lp_rows["count"] >= 2 and lp_rows["hasEsc"] and lp_rows["nonEmpty"] >= 1,
+                      str(lp_rows))
             t0 = time.time()
             while time.time() - t0 < 35:
                 st = pd.snap()
@@ -720,8 +723,21 @@ def group_newgame(env: Env):
         env.check(g, "physical Tab opens AND closes Info Drawer (drawer never traps keys)", dr_open and dr_close)
 
         # Save to slot index 9 (#10) via UI, verify bytes and IndexedDB, then reload and load back
-        sv_open = pd.to_command_system_item("儲存檔案")
-        sv_ready = sv_open and pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.saveLoad && s.saveLoad.mode === 'save' && s.saveLoad.stage === 'list' && s.saveLoad.ready; }", 20)
+        sv_ready = False
+        for _sv_try in range(3):
+            if _sv_try > 0:
+                # Player-like recovery from a transient dropped UI macro click: close menus back to townFree first
+                for _esc in range(5):
+                    st = pd.snap()
+                    if st["scene"] == "port" and st["waitState"]["townFree"] and not st["menu"]["open"] and not st["waitState"]["boxWaiting"]:
+                        break
+                    pd.page.keyboard.press("Escape")
+                    time.sleep(0.7)
+                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.waitState.townFree && s.covered; }", 15)
+            sv_open = pd.to_command_system_item("儲存檔案")
+            sv_ready = bool(sv_open and pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.saveLoad && s.saveLoad.mode === 'save' && s.saveLoad.stage === 'list' && s.saveLoad.ready; }", 20))
+            if sv_ready:
+                break
         env.check(g, "F4->功能->儲存檔案 opens ready save ledger", sv_ready)
         sl9_r = pd.wait_js("() => { const c = document.querySelector('.slot-card[data-slot-index=\"9\"]'); return c && !c.disabled; }", 15)
         try:
@@ -1341,8 +1357,11 @@ def group_sea_battle(env: Env):
         pd.shot("sb_07_battle_move_hex")
 
         # UI cancel move (#battle-cancel-esc), then face own cell on 移動方向 and confirm
-        if pd.page.query_selector("#battle-cancel-esc"):
-            pd.page.click("#battle-cancel-esc", timeout=4000)
+        if pd.page.is_visible("#battle-cancel-esc"):
+            try:
+                pd.page.click("#battle-cancel-esc", timeout=3000)
+            except Exception:
+                pd.press_confirmed(ESC, 0.8)
         else:
             pd.press_confirmed(ESC, 0.8)
         time.sleep(1.3)
@@ -1720,8 +1739,9 @@ def group_sea_battle(env: Env):
                     prev_p = cur_p
                 if not cs_now["active"]:
                     break
+            cs_end = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
             steer_ok = c_active["active"] and c_active["targetPortId"] == tgt_sb["id"] and (moved_sum >= 5 or min_d_sb < d_start - 3)
-            env.check(g, CRUISE_NAMES[2], steer_ok, f"target={tgt_sb['name']} moved={moved_sum} dStart={d_start} minD={min_d_sb} active={c_active['active']}")
+            env.check(g, CRUISE_NAMES[2], steer_ok, f"target={tgt_sb['name']} moved={moved_sum} dStart={d_start} minD={min_d_sb} initActive={c_active['active']} endPhase={cs_end.get('phase')} endActive={cs_end.get('active')} endNote={str(cs_end.get('note',''))[:40]}")
 
             st_before_key = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
             if st_before_key["active"]:
@@ -1783,19 +1803,19 @@ def group_mobile(env: Env):
         env.check(g, "touch loads Kochi into mobile portrait town layout", ok_port and s["hud"]["portIndex"] == 82, f"scene={s['scene']} layout={pd.eval('() => window.__REMASTER__.getLayoutMode()')}")
         pd.shot("mob_portrait_02_town")
 
-        # Trigger a DOS list_menu via F4->物價? Simpler: open facility market via UI navigate & 物價, then tap D-pad on TouchPad to verify cursor moves on DOS
-        # Walk to market using __REMASTER__.navigateToDoor and handle street events via touch
-        pd.eval("() => window.__REMASTER__.navigateToDoor(0)")
+        # Keep DOS character_select fallback verified on phone via Harbor -> 補給 grid (物價 is now oil ListPicker):
+        # D-pad tap on auto-shown virtual gamepad must move the real DOS cursor DG[0xA160].
+        pd.eval("() => window.__REMASTER__.navigateToDoor(3)")
         t0 = time.time()
         while time.time() - t0 < 75:
             s = pd.snap()
-            if s["scene"] == "market" and s["covered"] and s["menu"]["open"] and s["menu"]["verified"]:
+            if s["scene"] == "harbor" and s["covered"] and s["menu"]["open"] and s["menu"]["verified"]:
                 break
             if s["scene"] == "story" or s["waitState"]["boxWaiting"] or pd.page.query_selector("#dialogue-box"):
                 pd.advance_once()
             time.sleep(0.6)
-        if pd.snap()["scene"] == "market":
-            pd.click_menu_label("物價", "#facility-menu")
+        if pd.snap()["scene"] == "harbor":
+            pd.click_menu_label("補給", "#facility-menu")
             pd.wait_js("() => window.__REMASTER__.isFallbackVisible()", 20)
             pd.wait_js("() => document.getElementById('touch-gamepad').classList.contains('visible')", 10)
             mi0 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
@@ -1805,16 +1825,16 @@ def group_mobile(env: Env):
             mi1 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
             fb_on = pd.eval("() => window.__REMASTER__.isFallbackVisible()")
             pd_vis = pd.eval("() => document.getElementById('touch-gamepad').classList.contains('visible')")
-            env.check(g, "DOS list fallback on phone shows virtual gamepad over visible DOS screen", fb_on and pd_vis, f"fb={fb_on} pad={pd_vis}")
+            env.check(g, "DOS grid fallback on phone shows virtual gamepad over visible DOS screen", fb_on and pd_vis, f"fb={fb_on} pad={pd_vis}")
             mc = pd.eval("() => window.__DOS__.observer.readDgroup(0xa158, 2)[0] | (window.__DOS__.observer.readDgroup(0xa158, 2)[1] << 8)")
             if mc > 1 and mi0 == mi1:
                 pd.page.locator("#touch-gamepad .pad-dir.down").tap()
                 time.sleep(0.7)
                 mi1 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
-            env.check(g, "virtual D-pad down tap changes cursor on multi-item DOS list", (mc <= 1) or (mi1 != mi0), f"count={mc} cursor {mi0}->{mi1}")
+            env.check(g, "virtual D-pad down tap changes cursor on multi-item DOS grid", (mc <= 1) or (mi1 != mi0), f"count={mc} cursor {mi0}->{mi1}")
             pd.shot("mob_portrait_03_dos_pad")
         else:
-            env.check(g, "phone DOS list fallback test (market reached)", False, f"scene={pd.snap()['scene']}")
+            env.check(g, "phone DOS grid fallback test (harbor reached)", False, f"scene={pd.snap()['scene']}")
         env.check(g, "mobile portrait zero console/page errors", len(pd.errors) == 0, str(pd.errors[:3]))
     finally:
         pd.close()

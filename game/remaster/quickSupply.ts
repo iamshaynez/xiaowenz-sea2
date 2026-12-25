@@ -102,6 +102,11 @@ export class QuickSupply {
     });
   }
 
+  /** Pure field read (NEVER calls getSnapshot/model.snapshot) so model.numpadOverlayProbe cannot recurse. */
+  isRunningNow(): boolean {
+    return this.active && this.phase === 'running';
+  }
+
   cancel(): void {
     this.runToken += 1;
     if (this.active) {

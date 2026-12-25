@@ -124,6 +124,7 @@ export interface KernelEvent {
   frames?: string[];         // scene: the scene functions found on the stack, innermost first
   portraitId?: number;       // draw_portrait: KAO.LZW portrait index (BX)
   graphicId?: number;        // draw_graphic: graphic index in DG[0x3D8] (BX)
+  eventFile?: number;        // draw_graphic from story_read_graphic: EVENT file number 0..6 (1..6 for heroes 0..5)
   w?: number;                // window_draw: width in px
   h?: number;                // window_draw: height in px
   messageId?: number;        // text_window_init: message/window image id
@@ -727,6 +728,37 @@ export class Observer {
     return out.trim();
   }
 
+  /** Read-only CPU segment registers {cs, ss} and game DGROUP stack segment (never writes RAM). */
+  cpuSegments(): { cs: number; ss: number; gameSs: number } {
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (!this.exeBase) return { cs: 0, ss: 0, gameSs };
+    const { u16 } = this.mem.views();
+    const sg = SEGS_G >> 1;
+    return { cs: u16[sg + 1], ss: u16[sg + 2], gameSs };
+  }
+
+  /**
+   * Read-only snapshot of ENDIPC.COM's int 0x65 mailbox (exact KOUKAI2.COM layout, resident at IVT[0x65]).
+   * Returns null when ENDIPC is not loaded (e.g. bare /kernel/ boot without endipc.com).
+   * Layout (offsets in TSR data): 0x104 'ENDP', 0x10A flags, 0x10C seq, 0x110 slots[0..8], 0x122 21B string.
+   */
+  endIpcMailbox(): { flags: number; seq: number; slots: [number, number, number]; str: string } | null {
+    if (!this.exeBase) return null;
+    const v = this.mem.read(0x65 * 4, 4);
+    if (v.length < 4) return null;
+    const seg = v[2] | (v[3] << 8);
+    if (!seg || seg >= 0xa000) return null;
+    const base = seg * 16;
+    const magic = this.mem.read(base + 0x104, 4);
+    if (magic.length < 4 || magic[0] !== 0x45 || magic[1] !== 0x4e || magic[2] !== 0x44 || magic[3] !== 0x50) return null;
+    return {
+      flags: this.mem.u16At(base + 0x10a),
+      seq: this.mem.u16At(base + 0x10c),
+      slots: [this.mem.u16At(base + 0x110), this.mem.u16At(base + 0x112), this.mem.u16At(base + 0x114)],
+      str: this.decodeKoeiTw(this.mem.read(base + 0x122, 21)),
+    };
+  }
+
   /** Look up a MENU.DAT record by id (read-only). */
   menuRecord(id: number): MenuRecord | undefined {
     return this.menus[id];
@@ -842,8 +874,15 @@ export class Observer {
       extra.y = r.dx;
     } else if (hook.name === 'draw_graphic') {
       extra.graphicId = r.bx;
-      extra.x = r.ax * 8;
+      // draw_graphic takes AX = pixel x (0..640), DX = pixel y (0..400) (bounds-checked in 0000:0BCC).
+      extra.x = r.ax;
       extra.y = r.dx;
+      // story_read_graphic (2E09:3DF1..3E41) lcalls draw_graphic at 2E09:3E1D -> return site 2E09:3E22.
+      // During story_read_graphic, DGROUP[0xA89] is ASCII '1'..'6' for C:EVENT<n>.DAT.
+      if (site === '2E09:3E22') {
+        const b = this.readDgroup(0xa89, 1)[0] ?? 0;
+        extra.eventFile = b >= 0x31 && b <= 0x36 ? b - 0x30 : 0;
+      }
     } else if (hook.name === 'window_draw') {
       extra.x = r.ax * 8;
       extra.y = r.dx;

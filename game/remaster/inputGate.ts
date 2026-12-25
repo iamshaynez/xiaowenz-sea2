@@ -68,6 +68,11 @@ export class InputGate {
   private dos: KernelHandle | null = null;
   private obs: Observer | null = null;
   private macroToken = 0;
+  /** UI-only highlight pin while a macro converges real kernel cursor (never written to guest RAM). */
+  public activeMacroTarget: { kind: 'menu' | 'list' | 'grid'; index: number; at: number } | null = null;
+  private subCacheClearer: (() => void) | null = null;
+  private voyageLogRedrawCb: (() => void) | null = null;
+  private numpadChain: Promise<void> = Promise.resolve();
   private ngRunToken = 0;
   private holdTimer: number | null = null;
   private holdCode: number | null = null;
@@ -112,6 +117,7 @@ export class InputGate {
   cancelMacro(): void {
     this.macroToken += 1;
     this.ngRunToken += 1;
+    this.activeMacroTarget = null;
   }
 
   private releaseHeldKeys(): void {
@@ -234,6 +240,11 @@ export class InputGate {
   /** True when menu_loop (0FEA:3F50) is actively running under menu_handler. Its caller return address
    *  0FEA:4467 (0x4464 call menu_loop) sits on the stack for menu_loop's ENTIRE lifetime and disappears
    *  the instant menu_loop returns -- unlike menuOnStack() which is already true during initial drawing. */
+  /** True when menu_loop (0FEA:3F50) is actively running under menu_handler. Its caller return address
+   *  0FEA:4467 (0x4464 call menu_loop) sits on the stack for menu_loop's ENTIRE lifetime and disappears
+   *  the instant menu_loop returns -- unlike menuOnStack() which is already true during initial drawing.
+   *  Note: Observer.stack() falls back to the previous scan's frames for one sample whenever CPU CS is
+   *  inside a BIOS/DOS interrupt handler; callers on critical paths should use menuLoopActiveSoft(). */
   private menuLoopActive(): boolean {
     if (!this.obs || !this.obs.armed) return false;
     const stack = this.obs.stack();
@@ -246,21 +257,38 @@ export class InputGate {
     return false;
   }
 
+  /** Tolerant liveness check: one true sample is enough; requires `tries` consecutive false samples
+   *  spaced `gapMs` apart before concluding menu_loop is really gone (immune to single ISR-frame blips). */
+  private async menuLoopActiveSoft(tries = 4, gapMs = 55): Promise<boolean> {
+    for (let i = 0; i < tries; i++) {
+      if (this.menuLoopActive()) return true;
+      if (i + 1 < tries) await sleep(gapMs);
+    }
+    return false;
+  }
+
+  private async menuPresentSoft(tries = 3, gapMs = 45): Promise<boolean> {
+    for (let i = 0; i < tries; i++) {
+      if (this.menuOnStack()) return true;
+      if (i + 1 < tries) await sleep(gapMs);
+    }
+    return false;
+  }
+
   /** Step menu cursor until live DG[0xA160] == targetIdx, then confirm Enter with menu-loop/result
    *  verification. Pure real keys confirmed via TSR hook counters; never presses Enter off target. */
   async selectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
-    const tStart = performance.now();
-    const budgetMs = 16_000;
 
-    // Wait until target menu's interactive menu_loop is live (not merely menu_handler drawing frames)
-    for (let w = 0; w < 80; w++) {
+    // Wait until target menu's interactive menu_loop is live (not merely menu_handler drawing frames).
+    // Polling naturally tolerates isolated stale-lastFrames samples because it keeps sampling.
+    for (let w = 0; w < 100; w++) {
       if (token !== this.macroToken) return;
       const c = this.readLiveMenuCount();
       const okCount = expectedCount !== undefined ? c === expectedCount : (c > 0 && targetIdx >= 0 && targetIdx < c && c !== 0x75);
       if (okCount && this.menuOnStack() && this.menuLoopActive()) break;
-      await sleep(75);
+      await sleep(70);
     }
     if (token !== this.macroToken) return;
     const count = this.readLiveMenuCount();
@@ -271,81 +299,183 @@ export class InputGate {
     const disabled = disBuf.length === 2 ? (disBuf[0] | (disBuf[1] << 8)) : (this.obs.readState().menu_disabled ?? 0);
     if (targetIdx < 16 && (disabled & (1 << targetIdx)) !== 0) return;
 
-    await sleep(280);
-    if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-
-    const DOWN = Key.DOWN, UP = Key.UP, RIGHT = Key.RIGHT, LEFT = Key.LEFT;
-    let incKey: number | null = preferKey ?? null;
-    let decKey: number | null = preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null;
-
-    for (let step = 0; step < 80 && performance.now() - tStart < budgetMs; step++) {
+    const pin = { kind: 'menu' as const, index: targetIdx, at: performance.now() };
+    this.activeMacroTarget = pin;
+    try {
+      await sleep(220);
       if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-      if (!this.menuOnStack()) return;
 
-      // If a transient draw/animation frame is above menu_loop, let it return before sending keys
-      if (!this.menuLoopActive()) {
-        await sleep(100);
-        continue;
-      }
+      // Cursor / Enter budget starts AFTER menu_loop readiness + settle, never eaten by pre-loop waits.
+      const tLoopStart = performance.now();
+      const budgetMs = 20_000;
+      const DOWN = Key.DOWN, UP = Key.UP, RIGHT = Key.RIGHT, LEFT = Key.LEFT;
+      let incKey: number | null = preferKey ?? null;
+      let decKey: number | null = preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null;
+      // Self-calibrated menu_loop stepA (null = unknown yet, 0 = non-unit/multi-col -> original adaptive pool, 1/-1 = DOWN delta in steps of 1).
+      let unitDownDir: number | null = preferKey != null ? 0 : null;
 
-      const cur = this.readLiveCursor();
-      if (cur === targetIdx) {
-        // Confirm Enter actually advanced/exited the menu via TSR menu_result/menu_open counters or
-        // menu_loop leaving the stack. Retry up to 4 times only if still on the unchanged menu loop.
-        const r0 = this.obs.hookHits('menu_result');
-        const o0 = this.obs.hookHits('menu_open');
-        for (let ent = 0; ent < 4; ent++) {
+      for (let step = 0; step < 120 && performance.now() - tLoopStart < budgetMs; step++) {
+        if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+        if (!(await this.menuPresentSoft())) {
           if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-          if (!this.menuLoopActive()) return;
-          await this.tapConfirmed(Key.ENTER, token);
-          if (token !== this.macroToken) return;
-          if (this.obs.hookHits('menu_result') !== r0 || this.obs.hookHits('menu_open') !== o0) return;
-          if (!this.menuOnStack() || !this.menuLoopActive() || this.readLiveMenuCount() !== count) return;
-          const tEnd = Math.min(tStart + budgetMs, performance.now() + 800);
-          while (performance.now() < tEnd) {
-            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
-            if (this.obs.hookHits('menu_result') !== r0 || this.obs.hookHits('menu_open') !== o0) return;
-            if (!this.menuOnStack() || !this.menuLoopActive()) return;
-            await sleep(60);
+          await sleep(120);
+          continue;
+        }
+
+        // If a transient draw/animation or ISR frame is above menu_loop, let it return before sending keys
+        if (!this.menuLoopActive()) {
+          await sleep(90);
+          continue;
+        }
+
+        const cur = this.readLiveCursor();
+        if (cur === targetIdx) {
+          // Two hard invariants:
+          //  (1) BEFORE an Enter tap is confirmed delivered, never give up on a single transient
+          //      menuLoopActive false sample (Observer.stack() ISR stale-lastFrames blips) and never
+          //      press Enter while menu_loop is not confirmed on stack.
+          //  (2) AFTER a confirmed Enter tap, as soon as menu_result/menu_open counters change, count
+          //      changes, OR menu_loop leaves the stack across several consecutive scans, STOP and
+          //      hand control back immediately -- never press extra Enters into a new sub-screen such
+          //      as the naval battle hex selector (poll_key 0x358D, not menu_loop).
+          const obs = this.obs;
+          const r0 = obs.hookHits('menu_result');
+          const o0 = obs.hookHits('menu_open');
+          const responded = (): boolean =>
+            obs.hookHits('menu_result') !== r0 || obs.hookHits('menu_open') !== o0;
+          for (let ent = 0; ent < 4; ent++) {
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
+            const ready = (await this.menuLoopActiveSoft(6, 50)) && (await this.menuPresentSoft(3, 40));
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
+            if (!ready) {
+              // Menu still hasn't confirmed menu_loop before any Enter: wait and retry while budget lasts.
+              if (performance.now() - tLoopStart >= budgetMs) return;
+              await sleep(120);
+              continue;
+            }
+            const delivered = await this.tapConfirmed(Key.ENTER, token, 360);
+            if (token !== this.macroToken) return;
+            if (responded() || this.readLiveMenuCount() !== count) return;
+            if (delivered) {
+              // Enter reached kernel: wait briefly for it to take effect; bail out as soon as menu loop is gone.
+              const tEnd = Math.min(tLoopStart + budgetMs, performance.now() + 1100);
+              let goneSamples = 0;
+              while (performance.now() < tEnd) {
+                if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
+                if (!this.menuLoopActive()) {
+                  goneSamples += 1;
+                  // 3 consecutive false samples ~60ms apart (~180ms continuous absence) = menu_loop really left
+                  if (goneSamples >= 3) return;
+                } else {
+                  goneSamples = 0;
+                }
+                await sleep(60);
+              }
+            }
+            // Either delivery failed to register key_raw or menu_loop is still the unchanged menu -> retry.
+            if (performance.now() - tLoopStart >= budgetMs) return;
           }
-          if (performance.now() - tStart >= budgetMs) return;
+          return;
         }
-        return;
-      }
 
-      const wantInc = cur < targetIdx;
-      const orderedPool: number[] = [];
-      const addCand = (k: number | undefined | null) => { if (k !== undefined && k !== null && !orderedPool.includes(k)) orderedPool.push(k); };
-      if (wantInc) {
-        addCand(incKey); addCand(preferKey);
-        addCand(DOWN); addCand(RIGHT);
-      } else {
-        addCand(decKey); addCand(preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null);
-        addCand(UP); addCand(LEFT);
-      }
+        // Fast exact path for unit-step menus (menu_handler param=1 -> UP/DOWN move +/-1 modulo count,
+        // verified in menu_loop 0FEA:401E/0x402F). Shortest wrap direction avoids 7-step DOWN treks
+        // to item 7 of 10 when 3 UP steps wrap around. Cursor & Enter verification below is unchanged.
+        if (unitDownDir === 1 || unitDownDir === -1) {
+          if (this.menuOnStack() && this.menuLoopActive()) {
+            const downSteps = (targetIdx - cur + count) % count;
+            const upSteps = (cur - targetIdx + count) % count;
+            const useDown = unitDownDir === 1 ? downSteps <= upSteps : upSteps <= downSteps;
+            const key = useDown ? DOWN : UP;
+            const delta = useDown ? unitDownDir : -unitDownDir;
+            const expected = ((cur + delta) % count + count) % count;
+            const delivered = await this.tapKeyUntil(key, token, () => this.readLiveCursor() === expected && this.menuLoopActive(), 260, 30);
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+            const after = this.readLiveCursor();
+            if (delivered && after === expected) continue;
+            if (after === expected) continue;
+            if (after === cur) {
+              // Swallowed or cursor redraw still pending: retry once with longer settle before giving up unit mode
+              await this.tapConfirmed(key, token, 230);
+              if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+              if (this.readLiveCursor() === expected) continue;
+            }
+            unitDownDir = 0; // non-unit behavior observed -> defer to conservative pool below
+            continue;
+          }
+        } else if (unitDownDir === null) {
+          if (this.menuOnStack() && this.menuLoopActive()) {
+            const key = cur < targetIdx ? DOWN : UP;
+            await this.tapKeyUntil(key, token, () => this.readLiveCursor() !== cur, 240, 30);
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+            const after = this.readLiveCursor();
+            if (after !== cur) {
+              if ((cur + 1) % count === after) unitDownDir = key === DOWN ? 1 : -1;
+              else if ((cur - 1 + count) % count === after) unitDownDir = key === DOWN ? -1 : 1;
+              else unitDownDir = 0;
+            } else {
+              await sleep(25);
+            }
+            continue;
+          }
+        }
 
-      let moved = false;
-      for (const key of orderedPool) {
-        if (token !== this.macroToken || this.readLiveMenuCount() !== count || !this.menuOnStack()) return;
-        if (!this.menuLoopActive()) break;
-        const curNow = this.readLiveCursor();
-        if (curNow === targetIdx) { moved = true; break; }
-        const delivered = await this.tapConfirmed(key, token, 260);
-        if (!delivered) continue;
-        if (this.readLiveMenuCount() !== count) return;
-        const after = this.readLiveCursor();
-        if ((wantInc && after > curNow) || (!wantInc && after < curNow && after >= 0)) {
-          if (wantInc) { incKey = key; decKey = decKey ?? (key === DOWN ? UP : key === RIGHT ? LEFT : null); }
-          else { decKey = key; incKey = incKey ?? (key === UP ? DOWN : key === LEFT ? RIGHT : null); }
-          moved = true;
-          break;
+        const wantInc = cur < targetIdx;
+        const orderedPool: number[] = [];
+        const addCand = (k: number | undefined | null) => { if (k !== undefined && k !== null && !orderedPool.includes(k)) orderedPool.push(k); };
+        if (wantInc) {
+          addCand(incKey); addCand(preferKey);
+          addCand(DOWN); addCand(RIGHT);
+        } else {
+          addCand(decKey); addCand(preferKey === DOWN ? UP : preferKey === RIGHT ? LEFT : null);
+          addCand(UP); addCand(LEFT);
+        }
+
+        let moved = false;
+        for (const key of orderedPool) {
+          if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
+          if (!this.menuOnStack() || !this.menuLoopActive()) break;
+          const curNow = this.readLiveCursor();
+          if (curNow === targetIdx) { moved = true; break; }
+          const delivered = await this.tapConfirmed(key, token, 260);
+          if (token !== this.macroToken) return;
+          if (!delivered) continue;
+          if (this.readLiveMenuCount() !== count) return;
+          const after = this.readLiveCursor();
+          if ((wantInc && after > curNow) || (!wantInc && after < curNow && after >= 0)) {
+            if (wantInc) { incKey = key; decKey = decKey ?? (key === DOWN ? UP : key === RIGHT ? LEFT : null); }
+            else { decKey = key; incKey = incKey ?? (key === UP ? DOWN : key === LEFT ? RIGHT : null); }
+            moved = true;
+            break;
+          }
+        }
+        if (!moved) {
+          // Swallowed during initial cursor animation / NPC redraw: never give up after one pass, retry
+          await sleep(180);
         }
       }
-      if (!moved) {
-        // Swallowed during initial cursor animation / NPC redraw: never give up after one pass, retry
-        await sleep(200);
-      }
+    } finally {
+      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
     }
+  }
+
+  /**
+   * Fast cursor-step delivery: press a real key briefly (30ms), then poll every 8ms until BOTH the TSR key_raw
+   * counter confirms the kernel consumed this key AND `ready()` holds (target cursor reached and inner loop
+   * back in its poll point). Replaces fixed 115-260ms sleeps with kernel-state handshakes. Zero RAM writes;
+   * Enter delivery itself still uses tapConfirmed.
+   */
+  private async tapKeyUntil(key: number, token: number, ready: () => boolean, timeoutMs = 260, holdMs = 30): Promise<boolean> {
+    if (token !== this.macroToken || !this.dos || !this.obs || !this.obs.armed) return false;
+    const kr0 = this.obs.hookHits('key_raw');
+    await this.tapKey(key, holdMs);
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeoutMs) {
+      if (token !== this.macroToken) return false;
+      if (this.obs.hookHits('key_raw') !== kr0 && ready()) return true;
+      await sleep(8);
+    }
+    return false;
   }
 
   /** Tap a key and verify via TSR key_raw counter that DOS actually read it (never fooled by flush_keys). */
@@ -384,6 +514,245 @@ export class InputGate {
   async cancel(): Promise<void> {
     this.cancelMacro();
     await this.tapKey(Key.ESC);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sub-screen drivers for oil ListPicker / NumberPadDialog / GridPicker.
+  // Pure real-key delivery via tapConfirmed (TSR key_raw confirmed), zero RAM writes.
+  // All delivered Enters return immediately (never auto-answer follow-up dialogs).
+  // ---------------------------------------------------------------------------
+
+  /** Register a callback to clear cached screen-glyph text before a page-turn / keypad clear redraw. */
+  setSubscreenCacheClearer(fn: (() => void) | null): void {
+    this.subCacheClearer = fn;
+  }
+
+  setVoyageLogRedrawCallback(fn: (() => void) | null): void {
+    this.voyageLogRedrawCb = fn;
+  }
+
+  private readDgU16Safe(off: number): number {
+    if (!this.obs) return 0;
+    const b = this.obs.readDgroup(off, 2);
+    return b.length === 2 ? b[0] | (b[1] << 8) : 0;
+  }
+
+  /** stack[] helper: true if any of first `depth` return addresses has segment `seg` and offset in [lo, hi). */
+  private stackHasRange(seg: number, lo: number, hi: number, depth = 24): boolean {
+    if (!this.obs || !this.obs.armed) return false;
+    const stack = this.obs.stack();
+    for (let i = 0; i < Math.min(stack.length, depth); i++) {
+      const [sStr, oStr] = stack[i].split(':');
+      if (parseInt(sStr, 16) !== seg) continue;
+      const off = parseInt(oStr, 16);
+      if (off >= lo && off < hi) return true;
+    }
+    return false;
+  }
+
+  /** list_menu inner loop (0FEA:5AA6..0x5BD0) is running (covers cursor redraw & key-poll call frames). */
+  private listLoopActive(): boolean {
+    return this.stackHasRange(0x0fea, 0x5aa6, 0x5bd0, 24);
+  }
+
+  /** Authoritative list key-poll point (matches model.detectWaitState.listWaiting: 0x5AC4..0x5AD0 in top 10). */
+  private listPollingNow(): boolean {
+    return this.stackHasRange(0x0fea, 0x5ac4, 0x5ad0, 10);
+  }
+
+  private async listLoopActiveSoft(tries = 4, gapMs = 50): Promise<boolean> {
+    for (let i = 0; i < tries; i++) {
+      if (this.listLoopActive()) return true;
+      if (i + 1 < tries) await sleep(gapMs);
+    }
+    return false;
+  }
+
+  private async listPollingSoft(tries = 4, gapMs = 50): Promise<boolean> {
+    for (let i = 0; i < tries; i++) {
+      if (this.listPollingNow()) return true;
+      if (i + 1 < tries) await sleep(gapMs);
+    }
+    return false;
+  }
+
+  private readListLive(): { total: number; pageStart: number; visCount: number; cur: number } | null {
+    const listSlot = this.readDgU16Safe(0xbd94);
+    if (listSlot > 20) return null;
+    const total = this.readDgU16Safe(0xbcd2);
+    const visCount = this.readDgU16Safe(0xa158);
+    const pageStart = this.readDgU16Safe(0x10b0 + 10 * listSlot);
+    const cur = this.readDgU16Safe(0xa160);
+    return { total, pageStart, visCount, cur };
+  }
+
+  /** Select absolute item index in a list_menu: page with LEFT/RIGHT, move cursor with UP/DOWN, deliver ONE Enter. */
+  async selectListItem(targetAbsIdx: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const target = Math.floor(targetAbsIdx);
+    if (!Number.isFinite(target) || target < 0) return;
+    const token = ++this.macroToken;
+    const pin = { kind: 'list' as const, index: target, at: performance.now() };
+    this.activeMacroTarget = pin;
+    try {
+      const tStart = performance.now();
+      const budgetMs = 12_000;
+      for (let step = 0; step < 90 && performance.now() - tStart < budgetMs; step++) {
+        if (token !== this.macroToken) return;
+        // Lifetime-stable list_menu inner loop liveness (0x5AA6..0x5BD0 covers BOTH key-poll 0x5AC4 frames and
+        // post-key cursor redraw / flush_keys frames like 0x5B62/0x5B79). Never drop a user's click on a transient frame.
+        if (!this.listLoopActive()) {
+          if (!await this.listLoopActiveSoft(4, 45)) {
+            await sleep(80);
+            continue;
+          }
+          if (token !== this.macroToken) return;
+        }
+        const st = this.readListLive();
+        if (!st || st.total < 1 || st.total > 2000 || target >= st.total || st.visCount < 1 || st.visCount > 30) {
+          await sleep(60);
+          continue;
+        }
+        const localTarget = target - st.pageStart;
+        if (localTarget < 0 || localTarget >= st.visCount) {
+          const key = st.pageStart > target ? Key.LEFT : Key.RIGHT;
+          this.subCacheClearer?.();
+          await this.tapKeyUntil(key, token, () => {
+            if (!this.listLoopActive()) return false;
+            const curSt = this.readListLive();
+            return !!curSt && curSt.pageStart !== st.pageStart;
+          }, 380, 30);
+          if (token !== this.macroToken) return;
+          continue;
+        }
+        if (st.cur !== localTarget) {
+          const stepKey = st.cur < localTarget ? Key.DOWN : Key.UP;
+          const nextLocal = st.cur + (st.cur < localTarget ? 1 : -1);
+          // listPollingNow() (0x5AC4..0x5AD0) true only AFTER list_menu finished post-key redraw & flush_keys
+          await this.tapKeyUntil(stepKey, token, () => this.listPollingNow() && this.readLiveCursor() === nextLocal, 240, 30);
+          continue;
+        }
+        // Cursor exact on target: soft-confirm inner loop still alive, exact recheck, deliver ONE Enter then return.
+        if (!this.listLoopActive() && !await this.listLoopActiveSoft(5, 45)) continue;
+        if (token !== this.macroToken || !this.listLoopActive()) continue;
+        const st2 = this.readListLive();
+        if (!st2 || st2.pageStart + st2.cur !== target) continue;
+        await this.tapConfirmed(Key.ENTER, token, 360);
+        return;
+      }
+    } finally {
+      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+    }
+  }
+
+  /** Turn list_menu one page (dir = 1 next page RIGHT, -1 previous page LEFT). */
+  async listPageStep(dir: -1 | 1): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    if (!await this.listLoopActiveSoft(3, 50)) return;
+    this.subCacheClearer?.();
+    await this.tapConfirmed(dir > 0 ? Key.RIGHT : Key.LEFT, token, 300);
+  }
+
+  private numpadActiveNow(): boolean {
+    // Inner numpad body 0000:5597..0x5950 and its key-reader frames 0000:542E..0x5465.
+    return this.stackHasRange(0x0000, 0x5597, 0x5950, 12) || this.stackHasRange(0x0000, 0x542e, 0x5465, 12);
+  }
+
+  private enqueueNumpad(task: () => Promise<void>): Promise<void> {
+    const run = this.numpadChain.then(task, task);
+    this.numpadChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Send one digit 0..9 to the active numeric keypad (serialized so rapid taps never interleave). */
+  numpadDigit(digit: number): Promise<void> {
+    const d = Math.max(0, Math.min(9, Math.floor(digit)));
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      await this.tapConfirmed(Key['0'] + d, undefined, 130);
+    });
+  }
+
+  /** Confirm current numeric input with real ENTER (592A itself validates 0..max and re-prompts on out-of-range). */
+  numpadConfirm(): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      await this.tapConfirmed(Key.ENTER, undefined, 280);
+    });
+  }
+
+  /** Clear current numpad entry buffer (5597 maps 0x3E -> clear buffer; PageDown scan 0x51 maps to 0x3E). */
+  numpadClear(): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      this.subCacheClearer?.();
+      await this.tapConfirmed(Key.PAGEDOWN, undefined, 200);
+    });
+  }
+
+  /** Safe cancel of numpad without writing non-zero data: clear buffer first, then 0 + ENTER.
+   *  (quickSupply-proven 0+Enter safe exit; pre-clearing prevents already-typed digits becoming X0.) */
+  numpadZeroExit(): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      this.subCacheClearer?.();
+      await this.tapConfirmed(Key.PAGEDOWN, undefined, 160);
+      if (!this.numpadActiveNow()) return;
+      await this.tapConfirmed(Key['0'], undefined, 120);
+      if (!this.numpadActiveNow()) return;
+      await this.tapConfirmed(Key.ENTER, undefined, 260);
+    });
+  }
+
+  private inSupplyFnStack(): boolean {
+    return this.stackHasRange(0x1fd9, 0x80a1, 0x81a0, 32);
+  }
+
+  /** Select cell `targetIdx` (0-based linear) in a character_select grid via real direction keys + ONE Enter. */
+  async selectGridCell(targetIdx: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const target = Math.floor(targetIdx);
+    if (!Number.isFinite(target) || target < 0) return;
+    const token = ++this.macroToken;
+    const pin = { kind: 'grid' as const, index: target, at: performance.now() };
+    this.activeMacroTarget = pin;
+    try {
+      for (let step = 0; step < 40; step++) {
+        if (token !== this.macroToken) return;
+        if (!this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16)) return; // left character_select
+        if (this.inSupplyFnStack()) return; // supply grid belongs to quickSupply / manual DOS flow
+        const count = this.readDgU16Safe(0xa158);
+        const rawCols = this.readDgU16Safe(0xa156);
+        const cols = rawCols >= 1 && rawCols <= 20 ? rawCols : 1;
+        const cur = this.readDgU16Safe(0xa160);
+        if (count < 1 || count > 64 || target >= count) return;
+        if (cur === target) {
+          if (!this.menuLoopActive()) {
+            if (!await this.menuLoopActiveSoft(4, 50)) return;
+          }
+          if (token !== this.macroToken || !this.menuLoopActive()) continue;
+          if (this.readDgU16Safe(0xa160) !== target || !this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16)) continue;
+          await this.tapConfirmed(Key.ENTER, token, 380);
+          return; // never send a second Enter into a follow-up prompt
+        }
+        const curRow = Math.floor(cur / cols), curCol = cur % cols;
+        const tRow = Math.floor(target / cols), tCol = target % cols;
+        const key = curCol !== tCol ? (curCol < tCol ? Key.RIGHT : Key.LEFT) : (curRow < tRow ? Key.DOWN : Key.UP);
+        const before = this.readDgU16Safe(0xa160);
+        await this.tapKeyUntil(key, token, () => this.menuLoopActive() && this.readLiveCursor() !== before, 240, 30);
+        if (token !== this.macroToken) return;
+        const after = this.readDgU16Safe(0xa160);
+        if (after === before) {
+          const altKey = (key === Key.LEFT || key === Key.RIGHT)
+            ? (curRow < tRow ? Key.DOWN : Key.UP)
+            : (curCol < tCol ? Key.RIGHT : Key.LEFT);
+          await this.tapKeyUntil(altKey, token, () => this.menuLoopActive() && this.readLiveCursor() !== after, 240, 30);
+        }
+      }
+    } finally {
+      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+    }
   }
 
   /** Exit name_grid_init (menu_count == 0x75) keeping the hero's default name (結束 = index 0). */
@@ -579,6 +948,154 @@ export class InputGate {
         const d2 = Math.abs(targetCol - after2.cursorCol) + Math.abs(targetRow - after2.cursorRow);
         if (d2 >= d1) return; // let user steer manually instead of wandering
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Oil Sea Chart / Port Map / Voyage Log drivers (F1 sub-screens with custom loops).
+  // Pure real-key delivery; zero guest RAM writes; every loop re-checks live context
+  // before sending so no stray key ever leaks into the parent menu after closing.
+  // ---------------------------------------------------------------------------
+
+  /** F1 航海圖 (info_sea_chart 0FEA:DC2E) active: caller return 1FD9:0FBB or internal 0FEA:DC2E..0xDE70 frames. */
+  seaChartActiveNow(): boolean {
+    return this.stackHasRange(0x1fd9, 0x0fbb, 0x0fbc, 44) || this.stackHasRange(0x0fea, 0xdc2e, 0xde70, 30);
+  }
+
+  /** Inside the 5F74/5ED6 grid-cursor loop (direction keys move 0xA160 cursor; ESC returns -1). */
+  seaChartCursorModeNow(): boolean {
+    return this.stackHasRange(0x0fea, 0x5ed0, 0x6111, 36);
+  }
+
+  /** Move the kernel's 5F74 chart cursor to grid cell (col,row) using real compass arrow keys. */
+  async seaChartMoveToCell(targetCol: number, targetRow: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    for (let step = 0; step < 64; step++) {
+      if (token !== this.macroToken || !this.seaChartActiveNow()) return;
+      if (!this.seaChartCursorModeNow()) {
+        // In zoomed 3359 view (or initial chart draw): short Enter returns to 5F74 cursor mode
+        await this.tapKey(Key.ENTER, 60);
+        await sleep(320);
+        continue;
+      }
+      const rawCols = this.readDgU16Safe(0xbafe);
+      const rawRows = this.readDgU16Safe(0xbb00);
+      const cols = rawCols >= 10 && rawCols <= 200 ? rawCols : 90;
+      const rows = rawRows >= 5 && rawRows <= 100 ? rawRows : 45;
+      const tc = Math.max(0, Math.min(cols - 1, Math.floor(targetCol)));
+      const tr = Math.max(0, Math.min(rows - 1, Math.floor(targetRow)));
+      const cur = this.readDgU16Safe(0xa160);
+      const cc = cur % cols;
+      const cr = Math.floor(cur / cols);
+      if (cc === tc && cr === tr && cur < cols * rows) return;
+      // Prefer closing larger axis error first (col +/-1, row +/-cols per machine-code 5F74 branches)
+      let key: number;
+      if (cc !== tc && Math.abs(tc - cc) >= (cr !== tr ? 2 : 1)) {
+        key = cc < tc ? Key.RIGHT : Key.LEFT;
+      } else if (cr !== tr) {
+        key = cr < tr ? Key.DOWN : Key.UP;
+      } else {
+        key = cc < tc ? Key.RIGHT : Key.LEFT;
+      }
+      const before = cur;
+      await this.tapConfirmed(key, token, 110);
+      if (token !== this.macroToken) return;
+      const after = this.readDgU16Safe(0xa160);
+      if (after === before) {
+        // Boundary clamp or swallowed key: try other axis next pass instead of hammering same key
+        await sleep(80);
+        const cur2 = this.readDgU16Safe(0xa160);
+        if (cur2 === before) {
+          // Nudge along remaining axis if any so we never stall on a wrapped column edge
+          const cr2 = Math.floor(cur2 / cols);
+          if (cr2 !== tr) {
+            await this.tapConfirmed(cr2 < tr ? Key.DOWN : Key.UP, token, 120);
+          } else if (tc !== (cur2 % cols)) {
+            await this.tapConfirmed(Key.RIGHT, token, 120);
+          }
+        }
+      }
+    }
+  }
+
+  /** Press Enter once in 5F74 cursor mode so kernel centers/zooms chart to current cursor cell. */
+  async seaChartZoomCursor(): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    if (!this.seaChartActiveNow()) return;
+    if (!this.seaChartCursorModeNow()) {
+      // Already in zoomed view: toggle back to cursor mode first if requested while view active
+      await this.seaChartBackToCursor();
+      return;
+    }
+    await this.tapConfirmed(Key.ENTER, token, 380);
+  }
+
+  /** Leave 3359 any-key zoomed view and return to interactive 5F74 cursor mode. */
+  async seaChartBackToCursor(): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    for (let i = 0; i < 10; i++) {
+      if (token !== this.macroToken || !this.seaChartActiveNow()) return;
+      if (this.seaChartCursorModeNow()) return;
+      await this.tapKey(Key.ENTER, 60);
+      await sleep(380);
+    }
+  }
+
+  /** Close F1 航海圖 cleanly from either 5F74 cursor mode (ESC) or 3359 view (any key -> 5F74 -> ESC). */
+  async closeSeaChart(): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    for (let i = 0; i < 12; i++) {
+      if (token !== this.macroToken || !this.seaChartActiveNow()) return;
+      // Short 60ms taps avoid 3359 two-stage flush swallowing; stop as soon as context leaves stack.
+      await this.tapKey(Key.ESC, 60);
+      await sleep(440);
+    }
+  }
+
+  /** F1 海港地圖 (0FEA:E10F) active: waits in 3359 any-key loop (caller 1FD9:0FC9). */
+  portMapActiveNow(): boolean {
+    return this.stackHasRange(0x1fd9, 0x0fc9, 0x0fca, 44) || this.stackHasRange(0x0fea, 0xe10f, 0xe35f, 24);
+  }
+
+  /** Close F1 海港地圖 via 3359 any-key with short taps (ENTER never harms F1 menu if exited, and we stop on exit). */
+  async closePortMap(): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const token = ++this.macroToken;
+    for (let i = 0; i < 8; i++) {
+      if (token !== this.macroToken || !this.portMapActiveNow()) return;
+      await this.tapKey(Key.ENTER, 60);
+      await sleep(450);
+    }
+  }
+
+  /** F1 航海日誌 (0FEA:E47E) active (caller 1FD9:0FC2). */
+  voyageLogActiveNow(): boolean {
+    return this.stackHasRange(0x1fd9, 0x0fc2, 0x0fc3, 44) || this.stackHasRange(0x0fea, 0xe47e, 0xe788, 24);
+  }
+
+  /** Select paging button index (0 or 1 per live 0xA158 count) in voyage log's 38C2/382B button selector. */
+  async voyageLogSelectIndex(targetIdx: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const target = Math.floor(targetIdx);
+    if (!Number.isFinite(target) || target < 0 || target > 1) return;
+    const token = ++this.macroToken;
+    if (!this.voyageLogActiveNow()) return;
+    for (let step = 0; step < 8; step++) {
+      if (token !== this.macroToken || !this.voyageLogActiveNow()) return;
+      const count = this.readDgU16Safe(0xa158);
+      if (count < 1 || count > 2 || target >= count) return;
+      const cur = this.readDgU16Safe(0xa160);
+      if (cur === target) {
+        this.subCacheClearer?.();
+        this.voyageLogRedrawCb?.();
+        await this.tapConfirmed(Key.ENTER, token, 380);
+        return; // one Enter only; page redraw happens in kernel, never auto-close
+      }
+      await this.tapConfirmed(cur < target ? Key.DOWN : Key.UP, token, 150);
     }
   }
 

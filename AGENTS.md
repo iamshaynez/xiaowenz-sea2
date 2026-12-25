@@ -31,7 +31,7 @@
 
 - autoexec 分两个入口（`boot.ts` 支持 `BootOptions.autoexec` 覆盖，`opts.conf` 仍优先）：
   - `/kernel/` 与默认内核参考驱动：`DEFAULT_AUTOEXEC='KOUKAI2.COM'`、`OBSERVER_AUTOEXEC='UW2TRACE.COM\nKOUKAI2.COM'`；776B 的 `KOUKAI2.COM` 只是依次拉起 `FMDRV.COM`、`OPEN.EXE`（45KB 片头船动画）、`MAIN.EXE` 的启动器。
-  - **重制版入口（`/` 与 `/remaster/`）**：传 `autoexec: 'UW2TRACE.COM\nFMDRV.COM\nMAIN.EXE'`（与内核参考 `trace_run.build_conf(True)` 完全同源）——在 DOS 启动层**直接跳过 `KOUKAI2.COM` 和 `OPEN.EXE` 片头动画**，仍加载 FM 音乐驱动和观测 TSR，`MAIN.EXE` 字节零改动；重制入口 `bootKernel` 还传 `cycles: 'fixed 12000'`（`defaultConf` 中 URL `?cycles=` 优先覆盖；`/kernel/` 默认页与 `trace_run` 保持 `auto` 不变）。叠加幕布不空画与 `sync_sleep` 定时补丁后，实测从页面导航到 verified 油画标题约 **2.75s**（未优化版约 6.3~6.4s）。
+  - **重制版入口（`/` 与 `/remaster/`）**：传 `autoexec: 'UW2TRACE.COM\nENDIPC.COM\nFMDRV.COM\nMAIN.EXE'` 且显式传 `tools: ['uw2trace.com', 'endipc.com']`（注意 `bootKernel` 的 `opts.tools` 一旦传入会**整体替换**默认 `['uw2trace.com']`，所以两个都必须列出！）——在 DOS 启动层**直接跳过 `KOUKAI2.COM` 和 `OPEN.EXE` 片头动画**，仍加载 FM 音乐驱动、观测 TSR，并额外常驻一个 274 字节的小邮箱 TSR **`ENDIPC.COM`** 补齐原版启动器 `KOUKAI2.COM` 的 `int 0x65` IPC 邮箱（原因见 §2.16；没有它 `game_over` 执行 `int 0x65` 会跳到 `0000:0000` 冲毁栈），`MAIN.EXE` 字节零改动；重制入口 `bootKernel` 还传 `cycles: 'fixed 12000'`（`defaultConf` 中 URL `?cycles=` 优先覆盖；`/kernel/` 默认页与 `trace_run` 保持 `auto` 不变）。叠加幕布不空画与 `sync_sleep` 定时补丁后，实测从页面导航到 verified 油画标题约 **2.75s**（未优化版约 6.3~6.4s）。
 - `MAIN.EXE` 启动密码框在 `2E09:7CEC`，由 `main` 通过 `lcall` 调用，**栈上唯一返回地址为 `'0FEA:635D'`**。它直接读 BIOS 键盘环形缓冲（`0x40:0x1A/0x1C`），不走 `wait_input`、不发 `key_raw`，**按 Enter（257）或 ESC 即退出**；版本补丁 `0x7D3F: jmp 0x7d47` 使结果恒通过。
   - **`wait_input`（`0FEA:3EE0`）每次菜单处理按键都会触发，与密码框无关**——不要拿 `wiHits` 当密码框信号，**更不要向游戏打字 `12345`**（旧代码因此误把数字打进主菜单触发新游戏）。
 - `game/kernel/boot.ts`：
@@ -48,6 +48,23 @@
 - **`sync_sleep` 运行时定时补丁（`boot.ts` `installTimerSyncSleep(ci)`，`bootKernel` 创建 `ci` 后立即挂载）**：js-dos `dosboxDirect` 默认 `initMessageSyncSleep` 在 `Date.now() < wakeUpAt` 时通过 `postMessage('ws-sync-sleep')` → transport `'wc-sync-sleep'` 自旋空转（标题静止实测每秒 ~8,352 条消息）。补丁**不修改 `game/public/emulators/` 任何文件**，只在运行时替换 `ci.transport.module.sync_sleep`：保留 `mod.sync_wakeUp` 与 `Module.receive` 不动，改为一次 `setTimeout(max(0, wakeUpAt - Date.now()))` 到点后发同样协议的一条 `ws-sync-sleep`（若定时器早到 1ms，`Module.receive` 原生会自己重发直到到点；`paused` 时用 32ms `setInterval` 等待；若已存在未唤醒的 `sync_wakeUp` 则回退原 `sync_sleep`）。实测自旋消息降到 ~90 条/秒（-99%）。
 - **重制入口 `cycles: 'fixed 12000'` + 观测泵 8ms 排空**：重制页 `bootKernel` 传 `cycles: 'fixed 12000'`，`useRaf:false` 时观测泵间隔由 16ms 缩为 **8ms**（`opts.useRaf !== false` 的 `/kernel/` 等路径保持 16ms 不变），保证 546 条容量的 TSR ring 在更快机器码执行速度下仍不溢出（实测标题、默认名开局进塞维利亚、F4 菜单移动全程 `obs.lost === 0`）。一键默认名新游戏到塞维利亚 `townFree` 实测由 ~29.3s 降到 **~12.1s**。
 
+### 2.16 原版结局与退出机制、ENDIPC.COM 邮箱与 `sessionEnd` 观测（2026-12-25 反汇编 + 实机全链路核实）
+
+- **Borland `exit(status)`**：`0000:3531` 是多入口 far `exit`（一直延伸到 `0x35AC mov ah, 0x4c` / `0x35AE int 0x21`），**不返回**；`0x35A1` 只是内部标号而非独立无调用函数。
+- **`game_over`（`0FEA:77AF`，far `retf`，输入码在 `AX`）的四条真实分支（`out/ghidra/decomp.c` + `exe_map` 核实）**：
+  1. **`AX = 0x00..0x0F`（剧本结局原因码 `0..0xE`、皇宫真结局 `0x0F`，`in_AX & 0xF0 == 0`）**：
+     开场文本框 `sub_0FEA_490B`（返回地址 `0FEA:7838`）→ `title_flow(AL = 2 或 3)` 调 `save_game()`（`0FEA:6E50`，**10 格通关存档窗**）→ `sub_0FEA_772A` 清理 → 在 `DG[0xBB14]` 拼好英雄名+称号串 → **连续写 4 次 `int 0x65` 邮箱** → **`exit(1)`（`0FEA:7909`）**。原版 `KOUKAI2` 读到退出码 `AL==1` 才拉起片尾 `END.EXE`（读 `A:ENDGRP.DAT` 和 `A:END_PUT.DAT`）。
+     - 注意 `save_game` 内 `character_select` 的 `flags & 1 == 0` → `DG[0xA152] == 0` 时 **`0x46CA` 会把 ESC 吃掉并重开菜单**——玩家**必须选一个存档位**（按 Enter 后还有「要保存吗？」`yes_no_prompt` 确认是/否），**不能靠 ESC 跳过通关存档页**（脚本与 e2e 测试选最后槽 #10 或临时槽写入，`nosave=1` 不持久化）。
+  2. **标题主菜单第 3 项「結束遊戲」（`0FEA:7164`）**：`yes_no_prompt`（消息 `0x3BE`，栈返回 `0FEA:71AE`/`0FEA:48EC`）→ 选「是」调 `game_over(AX=0x80)` → `sub_0FEA_772A(0x80)`（画 KOEI 图形块 60/62；若 `DG[0x3D5] == 0` 跳 `0x779A` 自旋（原版 attract 模式）；`DG[0x3D5] != 0`（本环境实测恒为 1）走 `sub_0FEA_3359`）→ **`exit(0)`（`0x798C sub ax,ax; jmp 0x7908`），不写 `int 0x65` 邮箱**（邮箱 `seq` 保持 0）。原版 `KOUKAI2` 见 `AL==0` 直接退回 DOS 不播 `END.EXE`。
+     - **`sub_0FEA_3359` 是「先等松开、再等按下」防抖两段键等待**：先 `0x3343` 循环等 `poll_input_source == 0`（每次循环都调 `flush_keys`），再 `0x332D` 循环等 `poll_input_source != 0`（未按到键时也会调 `flush_keys`）。**用一次 1s 长按横跨两阶段会被第一段 flush 吃掉、松开后第二段永远等不到**；自动化测试必须发 **`hold=60ms` 的短促点按、每 1.5~1.8s 一次**。
+  3. **城内 F4 → 功能 → `system_menu` 第 3 项「結束遊戲」（`quit_to_title` `1FD9:17EF`）根本不是退出 DOS**！它弹确认框后选「是」只写 `DG[0x3EA] = 0x88` 并返回，回到 `main` 主循环后调 `game_over(0x88)` 走 `0x7991` 分支再 `retf` 回 `main`，经 `sub_0FEA_76DD` 重新 `game_run` **回到游戏内标题画面**（`quit_to_title` 字面意思）。此过程 `SS` 始终在游戏栈段、`int 0x65` 不写，重制 `sessionEnd` 刻意**不**对它触发。补充：城镇 F4 的 6 项菜单在 `scenes.json` 里报 `scene='command_menu'`（项为 `委任/停船(出航)/靠港/登陸/隨身物/功能`，`功能` 下标 5，`system_menu` 4 项 `環境設定/儲存檔案/取出存檔/結束遊戲`）。
+- **为什么必须有 `ENDIPC.COM`（`tools/dos_re/tsr/endipc.asm`）**：直启 `MAIN.EXE` 跳过 `KOUKAI2.COM` 后，`IVT[0x65]` 为 `0000:0000`（实测），原版 `game_over` 写 `int 0x65` 会跳进物理地址 `0x0` 导致栈冲毁（45+ 重复 `'0FEA:333B'` 帧卡死）。`ENDIPC.COM` 用 `int 0x27` 常驻（无需改栈、不动 `AH=4A`），在 `cs:` 段前缀下精确复刻 `KOUKAI2` 邮箱语义：
+  - `AH=0` 返回 `AX=status`；`AH=1` 从 `CX:BX`（段在 `CX`、偏移在 `BX`）复制 21 字节到字符串缓冲；`AH=2` 返回 `CX:BX` 指向该缓冲；`AH=3..8` 槽 `AH-3`：`AL==0` 写 `BX` 入槽、`AL!=0` 读 `AX=槽值`；`AH>=9` 空操作 `iret`。
+  - **TS 侧固定只读偏移（相对 TSR 运行时基址 `seg*16`，`seg` 由 `IVT[0x65]` 读取，`ENDIPC` 常驻地址固定）**：`0x104` ASCII `'ENDP'`（magic 校验）、`0x108` 版本 `1`、`0x10A` `flags`（`1`=armed，`3`=收到过写）、`0x10C` `seq`（每次写入自增的 u16）、`0x10E` `status`、`0x110/0x112/0x114` 为 slot0/slot1/slot2（`AH=3/4/5`）、`0x122` 起 21 字节邮箱字符串（`obs.decodeKoeiTw` 遇 `0` 自动截断）。
+  - `game_over(0x00..0x0F)` 写入解码：`encoded = slot2 ^ 0x1565` → **`local_e = encoded >> 7`（u16 右移）**、低 nibble `rank = encoded & 0xF`（`DG[char+0x31] & 0xF` 原字节）。**`local_e >= 0x100` 即胜利结局，且 `local_e & 0xFF` 精确等于主角索引 `DG[0x12B5]`**（因为 `local_e = CONCAT11(1, heroIndex)`）；`local_e` 在 `0..14` 为失败原因码。实测 `game_over(0x0F)` 通关链路（含 10 格存档页选 #10 确认）产出 `seq=4`、字符串 `'約翰 法雷爾'`、`local_e = 0x100`。
+- **不要把 DOSBox autoexec 后续行当成退出信号**：实测在 `[autoexec]` 的 `MAIN.EXE` 后面写 `IF ERRORLEVEL 1 SET ...` / `SET UW2DONE=yes` **在 `MAIN.EXE` 退出后都不会执行**——DOSBox 壳直接落进交互式 `C:\>`（BIOS `int 16h` 键盘等待 `CS=0xF000, SS=DS=COMMAND.COM 段`）。且游戏全程为 VGA 模式 `0x12`（`BDA[0x449]=18`），退回 DOS 提示符也不切回文本模式 3，读 `0xB8000` 文本页为空。**瞬时单点 `CS` 也不可靠**（正常游戏执行 `int 16h/21h` 时采样会瞬时落在 `0xF000` BIOS、`0xC80F` DOS 内核或 `0xE000` EMS 段）。
+  - 可靠的退出判定（已在 TS `readSessionEnd` 落地）：结局/通关直接看**邮箱 `seq` 比启动基线增长 ≥4 且 `flags==3`**（`exit(1)` 之前就写好，最早最干净）；纯退出 `exit(0)` 看 **`CS === 0xF000 && SS !== gameSs`（`gameSs = (exeBase + 0x3815) & 0xFFFF`）连续保持 ≥2000ms 不中断**，且要求 `reachedTitleOnce === true`（已进入过正常标题菜单，防启动期误判）。两者一旦锁存 `sessionEnd` 便**永久保持到页面刷新**（因为原版进程已退出 DOS，不可能回到游戏），避免任何 DOS 像素或 `C:\>` 露出。
+
 ### 2.2 浏览器存档
 
 - `game/kernel/saves.ts`：把模拟器 C 盘里的 `KOUKAI2.DAT`、`USERNAME.DAT` 原样镜像到 IndexedDB（库 `xiaowenz-sea2-kernel`），下次启动由 `loadSavedFiles` 在原始文件之后挂载（覆盖出厂文件）。
@@ -63,7 +80,7 @@
 ### 3.1 断点与事件（`game/public/kernel-assets/`，由 `tools/dos_re/gen_hooks.py` 生成）
 
 - `hooks.json`：24 个 `int D1` 断点（含文件原字节与预算好的转移桩序言）；`koei_tw.json`：KOEI-TW → Unicode；`state_fields.json`：35 个轮询 DGROUP 变量；`scenes.json`：场景根代码范围（同段互不重叠）；`menus.json`：`MENU.DAT` 全部 61 条记录的完整菜单项（不是只取第一项）。
-- 主要事件：`text`（`print_str` `0000:4B9C`：原文字节、Unicode、x/y 像素、颜色、`caller`）、`glyph`（`draw_glyph` `0000:46E0`：`x = AX*8` 像素宽 8，汉字占 16px 宽两列）、`key_raw`（`0000:3FCB`）、`key_code`（`0000:405E`）、`menu_load`、`menu_open`（`0FEA:442D`）、`menu_result`（`0FEA:449D`）、`state`、`scene`，以及设施/海战/剧情流程钩子。
+- 主要事件：`text`（`print_str` `0000:4B9C`：原文字节、Unicode、x/y 像素、颜色、`caller`）、`glyph`（`draw_glyph` `0000:46E0`：`x = AX*8` 像素宽 8，汉字占 16px 宽两列）、`draw_graphic`（`0000:5B5D`：**`graphicId = BX` 图形块号、`x = AX` 像素横坐标（注意不是 `AX*8`！边界检查在 `0000:0BCC`，范围 `0..640`）、`y = DX` 像素纵坐标**；当 `caller === '2E09:3E22'` 即来自 `story_read_graphic` 时附 `eventFile`（读 `DGROUP[0xA89]` ASCII `'1'..'6'` 减 `0x30` 得 `1..6`，非 `'1'..'6'` 为 `0`））、`key_raw`（`0000:3FCB`）、`key_code`（`0000:405E`）、`menu_load`、`menu_open`（`0FEA:442D`）、`menu_result`（`0FEA:449D`）、`state`、`scene`，以及设施/海战/剧情流程钩子。
 - **场景判定中的海陆共用修正（重要）**：
   - `port_read_key`（`1FD9:1361–13C1`）在 `scenes.json` 里属于 `port` 根，但**海上 `sea_step` 也调它读键**（栈上会出现 `1FD9:136C`）；`slot` 根（`town_scene`/`slot_loop` `0FEA:B332–B4FA`）同样陆海共用。
   - 因此 `observe.ts` `pollScene` 每次**直接读实时 `DG[0xCAE]`**（`0xFF` = 海上，读 DGROUP 字节无轮询延迟）：`name === 'slot'` 按 `0xCAE` 归为 `sea` 或 `port`；**`name === 'port'` 且 `0xCAE === 0xFF` 时也归为 `sea`**。不加这条，海上每次读键都会被误判为 `port`，重制层随即掉进 `scene_transition` 死循环回退。
@@ -75,7 +92,11 @@
 - `Key.ESC=256, ENTER=257, TAB=258, RIGHT=262, LEFT=263, DOWN=264, UP=265, F1=290, F2=291, F3=292, F4=293, KP0..KP9=320..329`。数字键 `'0'..'9'` 即 ASCII 48–57。
 - 给 `ci.sendKeyEvent` 必须发上述 js-dos 键码（例如 Enter 是 **257**，不是 13；`13` 发给模拟器不会被当成回车！）。`InputGate.tapKey(code, holdMs=80)` 发真实按下/抬起。
 - 游戏内部 `translate_key`（`0000:3FC5`）再折算成游戏键码，随后 `port_read_key`（`1FD9:1361`）二次折算右侧四按钮键：**F1 → `0x2F`、F2 → `0x2A`、F3 → `0x2B`、F4 → `0x3D`**（方向键 1D–1F 等、ESC `0x1B` 原样）。
-- **用宏按键要防 `flush_keys` 与绘制期假 `key_raw`**：原版光标/窗口动画会清键缓冲。`InputGate` 菜单宏用公开方法 `tapConfirmed(code, token?, settleMs = 420)`（轮询 `key_raw` 计数 + 动画落定等待），而 `selectMenuItem(targetIdx, expectedCount, preferKey?)` 进一步做三层硬保证（已反汇编 `menu_handler` `0x4464 call 0x3F50 menu_loop` 核实）：① **开始与每次发键前必须确认交互循环 `menu_loop` 在栈**（`menuLoopActive()` = 栈上有 `0FEA:4467`〔`menu_handler` 调 `menu_loop` 的返回地址，整个 `menu_loop` 生命周期都在栈〕或 `0FEA:[0x3F50,0x442D)` 内帧；区别于 `menuOnStack()` 在画框阶段就为真）；② **光标未精确等于 `targetIdx` 绝不按 Enter，首轮没移动不再直接放弃**（总预算 15s，未移动时重试候选方向并等 200ms）；③ **Enter 后核对内核菜单真的响应了**（TSR 硬件计数 `menu_result` 或 `menu_open` 增长，或 `menu_loop` 离场/`menu_count` 变化），若 ~800–900ms 仍停在原菜单循环说明 Enter 被吞，自动重发最多 4 次。支持 `preferKey` 首选方向键（主角选择 `Key.RIGHT`）。对话点击 `advanceDialogue` 有 260ms 节流防双击连跳两页。点击 UI 菜单按钮时 `uiOverlay` `btn.onclick` 直接把点击交给 `selectMenuItem` 实时校验，不用节流缓存的 `lastSnap` 预检丢弃点击。
+- **用宏按键要防 `flush_keys` 与绘制期假 `key_raw`**：原版光标/窗口动画会清键缓冲。`InputGate` 菜单宏用公开方法 `tapConfirmed(code, token?, settleMs = 420)`（轮询 `key_raw` 计数 + 动画落定等待；`key_raw` 在 `0000:3FCB` `translate_key` 内，计数增长代表 BIOS 键已被游戏读取）。而 `selectMenuItem(targetIdx, expectedCount, preferKey?)` 在 `menu_handler`（`0x4464 call menu_loop` 在循环中反复调用 `menu_loop`）机制上实现以下硬保证（**2026-12-25 加固版，消除ISR假阴性竞态**）：
+  - **预检与软活性确认**：开始前轮询等待 `menu.count === expectedCount` 且 `menuOnStack()`（栈 `0x0FEA:[0x3EE0,0x44C4)`，40 层深）与 `menuLoopActive()` 在栈；光标与 Enter 的 **20s 预算在预检与 220ms 落定之后才开始计时**（预检不再吃掉光标预算）。
+  - **为什么必须软确认（`menuLoopActiveSoft` / `menuPresentSoft`）**：`Observer.stack()` 在采样的那一微秒若 CPU `CS` 正落在 BIOS/DOS 中断或 TSR 段内会返回上一帧缓存 `lastFrames`（可能是进菜单前的旧栈帧，无 `0x4467`/`0x3F5C`），且 `menu_handler` 是循环调用 `menu_loop` 而非一次常驻循环。旧宏在目标下标处 `if (!menuLoopActive()) return` **一次假阴性就不发 Enter 直接放弃**（曾在 `newgame` F4→功能→儲存檔案 路径造成概率性卡死存档打不开）。现在发 Enter 前遇到 `!menuLoopActive()` 只用 `menuLoopActiveSoft`（连续多次 50ms 采样确认）等待重试，**绝不放弃也绝不在非菜单帧盲按 Enter**。
+  - **光标与 Enter 安全铁律**：① 目标项若在 `DG[0xA14C]` 禁用掩码内置位直接返回不动；② 光标未精确等于 `DG[0xA160] === targetIdx` 绝不按 Enter（方向键走 `tapConfirmed` + 单调收敛重试）；③ **`macroToken` 用户物理键取消优先级最高**，每次发键前后都检查，取消立即返回；④ **一旦某次 Enter 被 `tapConfirmed` 确认已送达内核**（`key_raw` 增长），随后进入「立即交还」监控：只要 `menu_result`/`menu_open` 计数变化、`DG[0xA158]` `count` 变化、**或 `menuLoopActive()` 连续 3 次（约 180ms）全为 false（`menu_loop` 真离场）就立刻 `return`**——绝不往刚打开的新子画面（如海战六边形选格窗 `poll_key 0x358D`，它不走 `menu_loop`）多补按一次 Enter；只有确认仍停留在同一个未变化的菜单循环里才重试（最多 4 次）。
+  - 支持 `preferKey` 首选方向键（主角选择 `Key.RIGHT`）。对话点击 `advanceDialogue` 有 260ms 节流防双击连跳两页。点击 UI 菜单按钮时 `uiOverlay` `btn.onclick` 直接把点击交给 `selectMenuItem` 实时校验，不用节流缓存的 `lastSnap` 预检丢弃点击。
 
 ### 3.3 菜单与覆盖/回退策略（`model.ts`）
 
@@ -172,6 +193,11 @@
   - `story_lookup`（`2E09:5481`）按 `(港, 设施)` 查索引（`0xA3` 补给村通配、`0xFF` 通配或结束），`story_event_due`（`2E09:53F0`）→ `story_eval`（`2E09:534B`）执行字节码：`opcode>>6` 四类处理器（`0x00` 条件 A `4BA9` / `0x40` 条件 B `4D93` / `0x80` 条件 C `4ECD` / `0xC0` 动作 `story_action` `5031`），动作 64 项跳转表在 `2E09:5055`（`0xC7` = 调文字框 `sub_0FEA_490B` `0x510E`；`0xC9` = `story_ask` 选择 `0x512A`）。**动作码的精确语义不需要在 TS 里重写**，由内核执行、观测层读效果。
   - 事件游标：进度块/子记录存 `DG[0xD5E]/[0xD5F]`，脚本正常推进分支设置内部 `0xB88E/0xB88C` 标志才在 `story_eval` 结尾 `inc` `0x40D/0x40C`；只走文本提示的分支不推进游标（如门事件引导你去别处），这是原版正常逻辑。
   - **剧情文本唯一干净全句来源：`print_str` 且 `caller === '2E09:3DA7'`（`story_print_text`）**——`text` 直接就是整句（如 `'〔桑多中尉〕\n卡特琳娜，我可找到你了，艾澤格司令在叫你呀。'`），常见坐标 `(x=192,y=32)` 或 `(x=248,y=192)`。`model.ts` 将它写入独立的 `storyLines`（不等 `scene` 三帧防抖，绝不被 `draw_glyph` 碎片覆盖）；`story_text_clear` 只标记下次替换不清空当前行防闪空。离开 `story` 场景时清空 `storyLines`。非剧情的街头 NPC 小框只有 `draw_glyph` 没有 `print_str`，用修正过「汉字占 2 个 8px 列」空格规则的 `buildBoxLinesFromGlyphs` 重建（y 聚类 ±4px）。
+  - **剧情事件 CG 与插图卡（C1/C2，NB3 文艺复兴油画版，2026-12-24 接线）**：
+    - 原版图形格式：`GRAPH.DAT` 是 65 块大端 u32 偏移表（块头 `LE u16 width,height`）；`EVENT0..6.DAT` 是纯图形块档案（块数 = 首大端 u32 偏移 / 4，分别 `1/5/6/5/5/6/4` 共 **32 块**，全部 `192×144`，MD5 去重后 **27 张独立 CG**）。**`GRAPH.DAT` 块 `60` 是 KOEI LOGO，严禁当剧情插图映射或展示！**
+    - `story_read_graphic`（`2E09:3DF1`，脚本动作 `0xCB`）临时把 `DG[0x3D8]` 切到 `C:EVENT<n>.DAT`（文件名 ASCII 数字写在 `DGROUP[0xA89]`），在 `2E09:3E1D` `lcall 0,5B5D` 调 `draw_graphic`，断点现场 `e.caller` 恒为 **`'2E09:3E22'`**（TSR 断点瞬间记录返回地址，无轮询延迟）。其余 `caller` 的 `draw_graphic` 来自 `GRAPH.DAT`。
+    - **C1 全屏剧情油画**：`assets.ts` `EVENT_CG_MAP`（32 个键 `'<eventFile>:<block>'`，其中 `'0:0'` 对应 `EVENT0.DAT` 块 0）映射到 27 张 `story_ev_01..27`。`model.ts` 在 `caller === '2E09:3E22'` 时设 `storyCgKey = EVENT_CG_MAP[...] ?? null`（非 C1 块立即清空），`scene` 离开 `'story'` 与 `'?'` 时清空（`'?'` 瞬态消抖保留，避免绘图帧闪回）；`resolveBackdropKey` 在 `scene === 'story' || (scene === '?' && storyCgKey)` 且 120s TTL 内且 `backdropProbe` 通过时优先返回 `storyCgKey` 走 WebGL POM 全屏油画，否则回退原 `resolveStoryBackdrop` 关键词正则的 7 张旧 `story_*` 背景。后续遇到非 C1 的 `draw_graphic` 会当页清掉 `storyCgKey`（不粘页）。
+    - **C2 对话插图卡**：`GRAPH_EVENT_CG_KEYS` 只含 `{57:'story_g_57', 58:'story_g_58', 59:'story_g_59', 61:'story_g_61', 63:'story_g_63', 64:'story_g_64'}`（无 60）。非 `'2E09:3E22'` 的 `draw_graphic` 命中这 6 块时记 `inlineCgKey`；`snapshot()` 仅在 **`boxWaiting && !menu.open` 且 60s TTL 内** 输出 `snap.inlineCgKey`，文字框一关即清空（重开其它文本框绝不复活旧卡）。`uiOverlay` 4 处对话挂载统一走 `pushDialogueWithCg`：用独立缓存 `section('inlineCgCard', cgKey, ...)`（**key 只放 `cgKey`，绝不含台词**，打字不重建 `<img>`）渲染 `#inline-cg-card`（`<img src=sceneColorUrl(cgKey)>` 即 16:9 `_color.webp`，点击调 `advanceDialogue`），只在油画覆盖且非 DOS 回退时挂载。
 
 ---
 
@@ -188,41 +214,45 @@
 │   ├── kernel/                          # 原版内核与观测层（不实现任何游戏规则）
 │   │   ├── boot.ts                      # js-dos 启动、画帧、键码 Key、Observer 后台创建、存档同步（含 20s 兜底）
 │   │   ├── kernel.ts / index.html       # 纯净 /kernel/ 诊断页入口
-│   │   ├── observe.ts                   # 观测桥：TSR int D1 断点、常规内存直接读写、40 字栈扫描、海陆场景修正、窄白名单 writeTownPositionBlock
+│   │   ├── observe.ts                   # 观测桥：TSR int D1 断点、常规内存直接读写、24KiB 栈扫描、海陆场景修正、draw_graphic 像素坐标/eventFile、窄白名单 writeTownPositionBlock
 │   │   └── saves.ts                     # KOUKAI2.DAT / USERNAME.DAT ↔ IndexedDB 原样镜像
 │   ├── remaster/                        # ★ 重制表现层（只做显示和发真实按键，零规则、零 RAM 写入）
 │   │   ├── main.ts                      # 入口编排：自动过片头/密码、预热资产、主循环、2s 零死屏保险阀、__REMASTER__ 调试接口
-│   │   ├── model.ts                     # GameModel 快照：菜单捕获与 verified、覆盖/回退决策、海/城/战/单挑数据（全读 DGROUP）
-│   │   ├── uiOverlay.ts                 # DOM 覆盖 UI：标题/新游戏选将/存读档账本/城镇/海/菜单/剧情对话与选择/海战/单挑/是与否（section 缓存 + 原地更新状态防点击丢失）
+│   │   ├── model.ts                     # GameModel 快照：菜单捕获与 verified、覆盖/回退决策、海/城/战/单挑/单挑道具图标 URL/D1 发现物索引/E1 sessionEnd 结局锁存（全读 DGROUP/邮箱/CPU 段，零写入）
+│   │   ├── uiOverlay.ts                 # DOM 覆盖 UI：标题/新游戏选将/存读档账本/城镇(122 热点表)/海/菜单/剧情对话与 C2/D1 插图卡/E1 结局油画剧场/海战/单挑/是与否（section 缓存 + 原地更新状态防点击丢失）
 │   │   ├── inputGate.ts                 # 物理键闸门、Tab 抽屉守卫、tapKey、key_raw 确认宏 selectMenuItem / dockAtPort(F4) / finishNameGridWithDefault / startNewGameDirect 一键默认名开局
 │   │   ├── seaPilot.ts                  # 海路直航（路线 A）：仅已发现港（+0x15&0x10）、主海洋连通域 A* 航点（worldmap 1:1 数据）、真实罗盘航向键巡航、F4靠港自动靠岸、战斗/剧情自动暂停
 │   │   ├── autoWalk.ts                  # 城镇点选目的地控制器：默认 instantTo（只写 8 字节坐标块到门旁可行走非门格 + 1 次真实方向键踩门，剧情/打烊/菜单即停交玩家）；观测未就绪回退 walkToClassic 真实键 BFS
-│   │   ├── sceneRenderer.ts             # Three.js 67 组油画 POM（按需懒加载 + LRU 缓存，启动只预载 3 组） Depth-2.5D 场景（12 步视差遮蔽 + 法线光照 + 粒子，LRU 缓存 ≤14）
+│   │   ├── sceneRenderer.ts             # Three.js 198 组油画 POM（按需懒加载 + LRU 缓存，启动只预载 3 组） Depth-2.5D 场景（12 步视差遮蔽 + 法线光照 + 粒子，LRU 缓存 ≤14）
 │   │   ├── seaRenaissanceRenderer.ts    # 全球 SDF 平滑海岸线油画海洋（worldmap_2160x1080.bin + windcur.json + 实时舰队/港口精灵）
 │   │   ├── battleIsoRenderer.ts         # 六边形海战沙盘（严格用 DG+0x9C06 奇偶列六方向拓扑 + BFS 高亮格/路径）
 │   │   ├── duelRenderer.ts              # 甲板单挑精灵渲染（叠加在 duel_deck 2.5D 背景上）
 │   │   ├── touchPad.ts                  # 黄铜虚拟手柄（DOS 回退画面自动弹出，点按等价真实键）
-│   │   ├── assets.ts                    # 所有美术资产路径、67 个 OIL_CATALOG、24 项 TOWN_CITY_OVERRIDES、区域变体池与补给村路由、立绘解析
+│   │   ├── assets.ts                    # 所有美术资产路径、198 个 OIL_CATALOG（122 town + 76 scene）、EVENT_CG_MAP(32)、GRAPH_EVENT_CG_KEYS(10 键无 60)、100 港全专属 TOWN_CITY_OVERRIDES、GENERATED_SHIP_CARD_TYPES(0..24)、itemIconImageUrl(0..42)、DISCOVERY_ITEMS(100 条 COLONY 官方名/图号/描述)+discoveryImageUrl、END_THEATER_SLIDES(18)
 │   │   ├── remaster.css                 # 1280×720 缩放舞台与移动端布局、面板防重叠覆盖样式
 │   │   └── index.html                   # /remaster/ 入口页
 │   ├── scripts/build_pages.mjs          # Cloudflare Pages 构建脚本（生成跳 ./remaster/ 的 dist/index.html 与 _headers）
 │   └── public/
 │       ├── dos-game/                    # 原版 DOS 文件只读镜像（stage_game.py 生成，含 KOUKAI2.COM / MAIN.EXE / EVENT*.DAT 等）
 │       ├── dos-tools/UW2TRACE.COM       # 观测 TSR（源码 tools/dos_re/tsr/uw2trace.asm）
+│       ├── dos-tools/endipc.com         # int 0x65 邮箱兼容 TSR（274B，源码 tools/dos_re/tsr/endipc.asm，tsr/build.sh 一并构建）
 │       ├── emulators/                   # js-dos wdosbox WASM 包
 │       ├── kernel-assets/               # gen_hooks.py 生成的 hooks.json / koei_tw.json / state_fields.json / scenes.json / menus.json
 │       ├── fonts/                       # 界面字体
 │       ├── data/                        # portmaps.bin(101×96×96) / windcur.json(45×30) / worldmap_2160x1080.bin
-│       └── assets/renaissance/          # 共 405 个 WebP（总计约 25MB）
-│           ├── scenes/                  # 21 幅 × {_color, _depth, _normal} = 63：title、12 类设施室内、duel_deck、event_ocean、7 张 story_* 事件画
-│           ├── towns/                   # 46 幅 × 3 通道 = 138：24 张专属城市 override 图 + 18 张区域通用/变体分流图（6 旧区域基础 + 12 新变体与北欧分流）+ 4 张补给村专属图
-│           ├── portraits/               # 152 张：128 张角色立绘（kao_00_joao.webp + kao_01..kao_127.webp，0..127 全覆盖）+ 24 张表情（expr_00..05 × {angry,determined,happy,shocked}）
+│       └── assets/renaissance/          # 共 1063 个 WebP（0 个 PNG；含 S1 25 船卡、136 图标、16 张 keeper 卡与 199 组 POM）
+│           ├── scenes/                  # 77 幅 × {_color, _depth, _normal} = 231：原 76 幅 + gamble_hall 酒馆赌局全屏油画背景（OIL_CATALOG 199 键）
+│           ├── towns/                   # 122 幅 × 3 通道 = 366：原 46 幅 + C4 76 座普通港专属全景（R1 已同名替换 city_malacca / city_athens）
+│           ├── portraits/               # 177 张：128 张 kao 立绘 + 24 张主角表情 + 25 张 S1 透明油画船卡（shipcard_00..24.webp）
 │           ├── sea/                     # 36 个透明精灵：7 文化区小港、玩家/敌舰 5 方向精灵、16 船级 hull、3 个炮战特效
-│           └── duel/                    # 16 个透明姿势：玩家 8 + 敌方 8（idle/slash/thrust/heavy/parry/dodge/hit/down 双方各一套）
+│           ├── duel/                    # 16 个透明姿势：玩家 8 + 敌方 8（idle/slash/thrust/heavy/parry/dodge/hit/down 双方各一套）
+│           ├── discovery/               # 85 张 640×640 发现物方形油画卡（discovery_00..84.webp；COLONY 100 项引用其中 84 个图号）
+│           ├── icons/                   # 136 张透明图标：I1 道具 43（item_icon_00..42）+ 商品 46（goods_icon_00..45）+ 补给/金币/货箱 6 + 船首像 17（figurehead_01..17）+ 技能能力 12（skill_icon_00..11）+ 门小图标 12（door_icon_00..11）
+│           └── keepers/                 # 16 张 640×640 设施掌柜/接待人物方形油画卡（keeper_00..15.webp，对应 GRAPH 块 6..21 槽位）
 ├── tools/
 │   ├── dos_re/                          # 逆向、观测与真机测试（详见第 5 节）
 │   ├── dos_extract/                     # DOS 资产解码：extract_preview.py、koei_tw_codec.py、export_web_data.py、export_exact_worldmap.py、export_dos_full.py
-│   ├── pixel_prep/                      # prepare_renaissance_assets.py（基础后处理）、process_nb3_batches.py（批处理后处理驱动）、optimize_renaissance_webp.py（PNG→WebP）
+│   ├── pixel_prep/                      # prepare_renaissance_assets.py（基础后处理）、process_nb3_batches.py（批处理后处理驱动）、optimize_renaissance_webp.py（PNG→WebP）、process_nb3_art_gaps.py（C1/C2 剧情 CG 与可选 O1 后处理）与 nb3_refs/（catalog.json、参考 PNG、shipcards_optional_catalog.json）
 │   └── vendor/                          # [gitignore] Ghidra + JDK25 离线反汇编工具链（~1.8GB，不参与 Web 构建；tools/dos_re/ghidra/run_decomp.sh 用）
 └── out/                                 # [gitignore] 测试报告、截图、trace（out/remaster_e2e/ 由 e2e 每次清空重生成）
 ```
@@ -281,7 +311,84 @@
    - **帧预算**（`main.ts` `renderLoop`）：幕布期间（`!bootCompleted`）**不调用 WebGL `render`、不 `overlay.render`**，仅每 ~80ms 查一次 `model.snapshot(60)` 是否可揭幕；进游玩后 WebGL 静态城镇/标题限 **20fps（50ms）**（流畅 40fps）、海/海战/单挑动态限 **~24fps（42ms）**（流畅 ~45fps），DOM `overlay.render` / 虚拟手柄显隐 / 海标签更新 ~20Hz（DOS 回退切换的当帧立即刷新不等节流），`stageEl` class 只在状态翻转时写 DOM，`document.hidden` 时整帧跳过，`ci.screenshot()` DOS 截图用 `shouldCaptureFrame` 限到 20Hz（50ms）。任何情况下 2s 无覆盖安全阀（`now - uncovSince >= 2000`）与 160ms `interactive_dos` 立即露屏逻辑原样保留。
    - **WebGL 与合成层**：`sceneRenderer` 构造 `antialias: false, preserveDrawingBuffer: false`（全项目无 `toDataURL`/`readPixels` 依赖）；POM `uPomSteps` uniform 省电 **4** 步 / 流畅 **10** 步（循环仍保留深度早退）；`fxCanvas`（`scene-fx` 全屏 2D 层）只在单挑（`duelRen` 在其上画精灵）或流畅模式可见，其余情况 `style.display='none'` 彻底移出合成树。
    - **观测读取零分配与缓存边界**：`model.snapshot(maxAgeMs = 0)` **默认参数 0 永远实时计算**（所有 Python 测试 `__REMASTER__.getSnapshot()`、宏、探针拿到的都是当刻真值）；只有 `main.ts` 渲染环传 `45/60` 才启用快照缓存与 `economy/fleet/party` 300ms 慢缓存，菜单三个标量改用 `obs.readDgroupU16` 直读不分配 TypedArray。`Observer`：`views()` 缓存视图包装对象（检测 wasm buffer detach 自动重建）、`stack()` 公开方法永远实时扫描、内部 UI 用 `stackPairs`/`stackFramesCached`（≤20ms/8ms TTL），`pollState` 用预分配缓冲 `readInto` 复用。`quickSupply.getSnapshot` 非激活时栈检查 120ms 节流（执行宏内部安全检查仍实时 `obs.stack()`），`seaPilot.getState` 120ms 缓存（`cancel()` 立即失效）。
-   - **懒预载**：启动只并行 `renderer.preload()`（title/lisbon/harbor 3 组首屏必需）；`seaRen/autoWalk/battleIso/duelRen` 在揭幕后再延迟 2s 起每 350ms 逐个后台预载，`seaPilot.preload` 仍在进海时懒触发。
+   - **懒预载**：启动只并行 `renderer.preload()`（title/lisbon/harbor 3 组首屏必需）；`seaRen/autoWalk/battleIso/duelRen` 在揭幕后再延迟 2s 起每 350ms 逐个后台预载，`seaPilot.preload` 仍在进海时懒触发；非海/非战的油画场景切换新 `backdropKey` 时 `main.ts` 调 `renderer.prefetch([key])` 提前拉取目标 bundle（`sceneRenderer` 未加载完前仍先画 `lastReadyKey`，不黑屏）。
+
+9. **事件 CG 背景、插图卡与船卡配图（2026-12-25 S1 入库后现行事实）**：
+   - **C1 覆盖范围**：只覆盖 `EVENT_CG_MAP` 命中的 32 个 `EVENT0..6.DAT` 源块（→ 27 张 `story_ev_*`）。原版 `GRAPH.DAT` 其余未被映射的图块或非 `story`/`'?'` 场景下的 `draw_graphic` 不会得到专属新油画：非 C1 块会清空 `storyCgKey` 并回退原 7 张关键词正则 `story_*` 背景或原回退策略。六位主角中后期所有含 `0xCB` 的分支未逐条人工打通（内核照常执行，画面保底不露死屏）。
+   - **C2 覆盖范围**：映射 `GRAPH.DAT` **10 块** `53/54/55/56`（G1 补漏 4 张灾害/事件 CG，`story_g_53..56`）+ `57/58/59/61/63/64`（共 10 键，**排除 `60` KOEI LOGO**），只在**文字框 `boxWaiting` 且无菜单**时作为右侧插图卡 `#inline-cg-card` 显示（16:9 `_color.webp`，独立 `section('inlineCgCard', cgKey)` key 不含台词）。`event_cg_live_test.py` 单测已同步为 10 键生命周期断言（共 42 项通过）。
+   - **Tab 抽屉船卡（S1 25 张已生成并接线）**：Tab 信息抽屉「艦隊」卡 `<img class="fleet-ship-thumb" src="${shipCardImageUrl(s.shipType)}">` 默认使用 **`GENERATED_SHIP_CARD_TYPES = [0..24]`** 对应的 `portraits/shipcard_XX.webp`（透明 RGBA 油画船卡，`object-fit: contain` + 柔和暗绒底衬）；`s.shipType` 来自 `readShipType` 读船名型录记录 `+0x0F` 的真实船型 `0..24`（同船型的两艘船显示同一船卡属正常）。旧 16 种海精灵仅作兜底分支。
+   - **调试/测试专用接口（生产逻辑不主动调用）**：`__REMASTER__.cancelNewGameMacro()`（调 `input.cancelMacro()` 停一键开局宏，不发 DOS 键、不写内存）与 `__REMASTER__.ingestTestEvents(events)`（直接把测试事件数组交给 `model.ingest`，**纯 JS 事件注入，零 guest RAM 写入、零 DOS 按键**；测试脚本用它时必须登记在报告 `testEventBusInjections` 或 `injected` 中）。
+
+10. **全量 253 项 NB3 素材 M2 接线契约（2026-12-25 已落地，覆盖 S1/C4/D1/I1/E1/G1/R1 与全部量图待办）**：
+    - **美术目录与 I1 道具图标**：当前 `OIL_CATALOG` **199** 个 POM 三通道键（122 城镇 + 77 场景，含新增 `gamble_hall`），当前目录共 **1063 个 WebP、0 个 PNG**（其中首批 253 项接线时为 198 键 / 951 WebP，453 个目录内文件曾被 `nb3_all_wiring_test.py` 验证通过；本轮新增 112 个 WebP 已由 `subui_oil_live_test.py` 全量 HTTP 200 `image/webp` + `Image.decode` 验证通过）（比接线前净增 447 个新文件 + 6 个 R1 同名覆盖文件 = 453 个目录内文件被 `nb3_all_wiring_test.py` 全量 HTTP 200 + `image/webp` + 非空验证通过）。`itemIconImageUrl(iconCat)` 映射 `icons/item_icon_XX.webp`（`iconCat` 读 `DG[0x8248 + itemId*20 + 15]`，**已与 `MAIN.EXE` 内嵌 20B 步长道具表全部 100 件道具核对 0 误差**）。`readDuel` 从装备槽 `DG[0xA01E + slot*7]`（`[0]` 武器、`[1]` 防具，有效道具 `0..99`）另输出 `DuelSnapshot.playerWeaponIcon / playerArmorIcon / enemyWeaponIcon / enemyArmorIcon` 4 个 URL，UI `buildDuelHud` 用 `.duel-gear-item` 渲染 `<img class="duel-gear-icon">`（24px 图标+名称并排，icon 为 null 时优雅退化为纯文字），4 个 URL 计入 `duelHud` section key。
+    - **D1 发现物油画卡（`#discovery-card`）**：
+      - 触发条件（机器码核实）：`waitState.boxWaiting && !menu.open` 且栈中存在返回地址 **`'2E09:680C'`**（`2E09:6710` 内 `0x6807 lcall sub_0FEA_490B` 的唯一一处文本框返回点）且 `discIndex = DG[0x8246]`（字节，`0..99` 有效，`0xFF` 无效不显示）——`snapshot().discoveryIndex` 非空并**强制 `covered=true, fallbackKind='none', fallbackReason=''`**。原版 `2E09:6710` 同时负责画像素发现物图（`0x7D4C`）和打印说明，卡片覆盖时只显示我们的油画卡。
+      - 文案与配图来自 `assets.ts` **`DISCOVERY_ITEMS`**（100 条元组 `[官方中文名, imageS图号, 官方中文描述]`，直接从 `COLONY.DAT`（100 条 × 177B，名在 `0..13` NUL 结尾、描述 `16..176`、图号 `+15`）离线解码预置成常量，**运行时零 fetch 零延迟**；`discoveryImageUrl` 按 `imageS` 两位补零拼 `discovery/discovery_XX.webp`）。100 个发现物引用其中 **84 个**不同图号（`0..84` 中图号 `12` 不被任何 `COLONY` 行引用，`discovery_12.webp` 为预生成备用图；85 个文件本身全部 HTTP+decode 验证通过）。
+      - DOM：`pushDialogueWithCg` 优先渲染 `#discovery-card`（有 D1 卡时不重复挂 C2 卡），独立缓存 `section('discoveryCard', 'disc|'+idx)`（**key 只放 discIndex**），方形油画 `<img class="discovery-card-img">` + 官方名 caption（完整描述放 `title` 悬浮提示），点击调 `advanceDialogue`。
+      - **文本框阅读态面板隔离（修截图叠字）**：`uiOverlay` 城镇分支的侧栏/图钉/生态卡/小地图挂载条件从 `!menuOverlayActive` 收紧为 `sidePanelsActive = !menuOverlayActive && !snap.waitState.boxWaiting`——**城镇 `boxWaiting` 纯文本对话框期间不挂载 `#town-cmd-rail`、`#town-minimap-wrap`（原本 `z-index:12` 会盖住 `#dialogue-box` 左边前两字）、`#town-eco-card` 和图钉**，玩家关掉文本框回 `townFree` 后由缓存 section 干净恢复。海上分支在 `boxWaiting` 时也暂缓挂载罗盘按钮（`updateSeaCompassLive` 对无节点有空值保护）。关闭框后模型端 `!boxWaiting` 当帧即清 `inlineCgKey`。
+    - **E1 结局/退出全屏油画剧场（`sessionEnd` + `#ending-theater`）**：
+      - `ModelSnapshot.sessionEnd: SessionEndSnapshot | null`（字段 `kind: 'victory'|'gameover'|'quit'`、`heroIndex`、`heroName`、`localE`、`rank`、`seq`、`slideIndex`、`backdropKey`）。非空时 `snapshot()` **在顶部提前返回精简快照**：`scene: 'session_end'`、`covered: true`、`fallbackKind: 'none'`、`sea/town/battle/duel/saveLoad/newGame/menu/open/dialogue` 全部置空（彻底屏蔽 `complexBlocker`/`menu` 覆盖分支把结局页拉回 DOS）。
+      - `main.ts` 行为：`snap.sessionEnd` 出现时立即一次性取消 `autoWalk`/`seaPilot`/`quickSupply`/`input.cancelMacro` 并 `renderer.prefetch(全部 18 幅 E1)`；强制 `dosOverlayVisible = false`（跳过 DOS 进出迟滞与 2s 保险阀，永不露 DOS）；WebGL 直接用 `sceneRenderer` POM 画 `sessionEnd.backdropKey`（`end_cg_*`，切新图未加载完时按 `sceneRenderer` 契约画 `lastReadyKey` 不黑屏）。`input.setBootingProbe` 扩展为 `() => !bootCompleted || model.isSessionEndActive()`，**结局剧场期间所有物理键盘按键被 `preventDefault` 拦截、不会漏进 DOS `C:\>` 提示符**；`isDrawerAllowed` 对 `sessionEnd` 返回 false（Tab 抽屉自动关闭）。
+      - UI `#ending-theater`：`section('endingTheater', 'ending|' + kind)`（**key 只放 `kind`**，切幻灯片/自动播放开关绝不重建按钮 DOM，已实测节点引用不变），`uiOverlay.render` 先 `mountChildren` 再 `renderEndingLive`（首帧即填文案不空标题），提供「上一幅 / 下一幅 / 自動播放：開關（7s 间隔）/ 返回標題畫面（`cb.onReturnToTitle` → `location.reload()` 干净重载整个内核与 `ENDIPC`）」。18 幅展示顺序在 `END_THEATER_SLIDES`（展示编排不是游戏规则；胜负 `kind`、英雄名、`heroIndex` 全来自原版内核的 `int 0x65` 邮箱）。顶部右上角保留 `©1993 KOEI CO.,LTD.` 说明与省電/手柄控制条。
+    - **S1/I1/D1 在新子界面中的复用**：S1 25 张船卡 `shipCardImageUrl(shipType)` 直接映射 `GRAPH.DAT` 块 `28..52`（`graphBlock = 28 + shipType`，已核实 `draw_ship 0000:8058 lea bx,[bx+0x1c]` 与 S1 `meta.graphBlock` 1:1 对应），无需重画船侧面像；I1 `itemIconImageUrl(iconCat)` 覆盖全部 100 件武器装备道具（用于商店/隨身物列表行图标），D1 `DISCOVERY_ITEMS` / `discoveryInfo` 覆盖发现物行图标。
+11. **子界面油画化与 110 张补充 NB3 素材 M2 接线契约（2026-12-25 落地，`PLAN_NB3_UI_SUBSCREENS.md`）**：
+    - **110 张新增素材与目录索引**：
+      - 来源与后处理：`tools/pixel_prep/build_nb3_subui_refs.py`（纯离线 `GRAPH.DAT` 字节码解码器导出 16 张 keeper 原像素参考图与无 UI 污染的块 27 赌馆参考图）+ `tools/pixel_prep/nb3_subui_refs/catalog.json`（7 批次 110 项完整 Prompt）。后处理用 `tools/pixel_prep/process_nb3_all_remaining.py --catalog tools/pixel_prep/nb3_subui_refs/catalog.json`（该脚本新增可选 `--catalog` 参数，`PUBLIC_SUBDIRS` 加入 `"keepers"`；默认行为不变）。
+      - 入库分布：93 个 `alpha` 透明图标进 `icons/`、16 个 `paint_card` 640×640 方卡进 `keepers/`、1 个 `pom` 三通道 `gamble_hall` 进 `scenes/`（`OIL_CATALOG['gamble_hall'] = { mode: 'interior' }`）。
+      - `assets.ts` 常量与 URL 函数（纯映射，无规则）：`GOODS_ICON_NAMES`（46 项，`goodsId 0..45`，`goodsIconImageUrl(goodsId)` → `icons/goods_icon_XX.webp`）、`FIGUREHEAD_NAMES`（`0` 空、`1..17` 船首像，`figureheadImageUrl(figId)` 仅 `1..17` 非空）、`SKILL_ATTR_NAMES`（12 项，`0..4` 为 5 技能「測量/地圖製作/砲術/會計/交涉」、`5..11` 为 7 能力「統禦力/航海術/知識/直覺/勇氣/劍術/魅力」，`skillIconImageUrl(0..11)`）、`supplyIconImageUrl(kind)`（`water/food/material/ammo/gold/crate`）、`doorIconImageUrl(doorIndex 0..11)`、`keeperImageUrlForBlock(6..21)`（映射 `keepers/keeper_{g-6:02d}.webp`）。
+      - **字码核实说明**：商品 #3 为「肉豆蔻」（`DGROUP 0x728` 指针表 + 循环上限 `0FEA:6912 cmp si,0x2E` 证实 46 项）；船首像 #1/#3/#13 真字为「**海獸 / 獨角獸 / 珍獸**」（原字码 `ac ca` 在 `koei_tw_codec` 因 `L1_SHIFTS` 在 4930 处未补偿而显示为「獺」，已按神话语义 + `ac c9` 全库零出现 + 兽油鞣革上下文交叉核实；为不影响其它已验证字符串**未改动 `koei_tw_codec.py`**）。船首像指针表在 `DGROUP 0x93C` 共 18 项（`0` 空字符串 + 17 种，下一表 `0x960` 起是道具类别），存于 `fleet_record+0x1D`。
+    - **三个通用自绘子面板（`uiOverlay.ts` 直接调 `this.input` 方法；section 缓存 key 只放结构量，文本/图标/`.selected`/`disabled` 全部原地更新）**：
+      - **`ListPicker`（`#list-picker`）**：驱动原版 `list_menu`（`0FEA:5BD0`）。机器码精确契约（反汇编 `0FEA:5BD0` / `0x5AA6` / `0x4F47` 核实）：
+        - 总项数 **`DG[0xBCD2]`**（不是 `0xA158`！）；当前页可见行数 **`DG[0xA158]`**；当前页内光标行号 **`DG[0xA160]`**（范围 `0 .. visCount-1`）；列表窗口槽号 `slot = u16(DG[0xBD94])`（槽参数步长 **10 字节**）；当前页起始绝对下标 **`u16(DG[0x10B0 + 10*slot])`**。选中绝对下标 = `pageStart + cur`，返回值为 `pageStart + cur`（ESC 返回 `0xFFFF`）。**严禁把 `selectMenuItem` 的全局光标假设直接套在 `list_menu` 上**。
+        - 行屏幕像素 y = `u16(DG[0x10AA + 10*slot]) + 0x20 + 16*r`；x 字符列起点 `u16(DG[0x10A8 + 10*slot])`、列宽参考 `u16(DG[0x10AC + 10*slot])`；行尾由 `0x4FCB` `put_char(' ')` 补齐到固定列宽。
+        - 翻页与移动键（`translate_key` 跳表 `0000:3FE5` 核实）：`Key.UP(265)`→游戏内 `0x1E` 上移、`Key.DOWN(264)`→`0x1F` 下移（页末自动翻页）、`Key.RIGHT(262)`→`0x1C` **下一页**、`Key.LEFT(263)`→`0x1D` **上一页**、`Key.ENTER(257)`/空格→`0x0D` 确认、`Key.ESC(256)`→`0x1B` 取消返回 `-1`。
+        - 行文本来自 `model.ts` 屏幕字符缓存 `screenGrid`（`glyph` 与 `text` 事件都按 8px 列 / 16px 行记录，后画覆盖先画；读取只取 `at >= listEnteredAt - 900ms` 且限定在列表框 `[xMin,xMax)` 横向范围的字），行左自动配图 `matchIconUrlForText`（依次按商品 46 名→短名精确船首像→技能能力→发现物→100 道具名（DGROUP `0x8248`）→船名型录（`0x5892`）匹配图标，只决定显示图标，不影响可选逻辑）。面板标题栏右侧内嵌 keeper 油画徽章（`keeperBlock` 来自近期 `graphicId 6..21` 的 `draw_graphic` 事件，60s TTL 且仅子面板/菜单/对话框覆盖期间显示，回城空闲自动消失）。
+      - **`NumberPadDialog`（`#numpad-dialog`）**：驱动原版数字键盘 `0000:592A`/`0000:5597`。上限读 `u32(DG[0xBAF2])` 展示（仍由内核 `592A` 自行判 `0<=x<=max` 范围，越界内核自动重输），回显取 `screenGrid` 中最近重画（3.5s 内）且横向跨度 ≤96px 的紧凑纯数字行（避开小键盘 `1 2 3` 稀疏按钮行），提示行排除菜单项同名行。
+        - 键码核实：`Key.PAGEDOWN(267)`（扫描 `0x51`→`translate_key` `0x3E`）在 `5597` 内触发**清零缓冲**（已真机验证输入 `12` 后清零再敲 `7` 回显精确为 `'7'`）。**取消不能只在已输数字后敲 `0`**（会变成 `X0`），统一用 `numpadZeroExit()` = 先清零（PAGEDOWN）→ 敲 `'0'` → 敲 `Key.ENTER`（已验证存款取消后现金分文不变）。
+        - **快速补给保护**：`main.ts` 注入 `model.setNumpadOverlayProbe(() => !quickSupply.isRunningNow())` —— `quickSupply` 宏运行期间不弹油画键盘，继续走原 DOS 补给画面 + 顶栏快速补给条。**`QuickSupply.isRunningNow()` 只读 `active/phase` 字段，绝不调用 `getSnapshot()`**（`getSnapshot` 回调 `model.snapshot` 会无限递归栈溢出，已踩坑修复）。
+      - **`GridPicker`（`#grid-picker`）**：非补给、非战斗、非名字网格的 `character_select` 小网格（`1..20` 项、`cols 1..8`），方向键按 `cols` 曼哈顿收敛 `DG[0xA160]` 到目标线性下标后发一次 Enter 即交还。**港「補給」格窗显式排除**（栈上有 `0x1FD9:[0x80A1, 0x81A0)` 时不拦截，保持原 DOS + `quickSupply` 流程）；海战 `battle` 格窗同样排除。
+    - **`InputGate` 新宏安全铁律**：`selectListItem` / `listPageStep` / `selectGridCell` 均使用 `const token = ++this.macroToken`（与旧宏互斥，玩家物理键/取消立即作废旧宏），方向键走 `tapConfirmed`（`key_raw` 计数确认送达）；**发 Enter 前必须实时确认 `listPollingNow()`（栈前 10 层有 `0FEA:[0x5AC4,0x5AD0)`）或 `menuLoopActive()` 且光标精确等于目标下标，Enter 确认送达后立即 `return`，绝不补按第二次 Enter、绝不代答后续报价/确认框**。小键盘数字/确认/清零/取消全部走 `numpadChain` Promise 链串行执行，防快速连点交错丢键。`input.setSubscreenCacheClearer(() => model.clearSubscreenTextCache())` 在翻页与清零前清空旧缓存，翻页后由内核重画行字填入。
+    - **`model.ts` 覆盖策略新增项与刻意保留的排除边界**（`complexBlocker` 原表达式未删，新分支仅在满足条件时提前覆盖，未覆盖时自然落入原 `complexBlocker` 回退）：
+      - `saveLoad`/`newGame` 仍最先分支；其后依次 `numPadSnap` → `listSnap` → `gridSnap` → 原 `complexBlocker` → `yesNoPrompt`（`subOverlayScopeOk`）→ `menuVerifiedOk` 非顶 standard 子菜单（verified 文字捕获 + count 匹配）→ 港内纯文本 `boxWaiting`（`!menu.open && !menuHandlerOnStack && portIndex < 130`）。
+      - **港内多栏报表文本框**（如 F1 `主公情報`，`scene='info_menu'` 下普通 `boxWaiting`）：用 `reportLines`（`readGridRowsInBand` 按 y 差 ≤10px 聚类合并左右两栏、横向空格对齐并剔除时钟碎片）覆盖 `dialogueCopy.lines`，玩家点击 `#dialogue-box` 走原 `advanceDialogue`（260ms 节流发真实 Enter）翻页/关闭，**绝不自动代翻**。
+      - **港内 `yesNoPrompt`** 现在油画覆盖（`#yesno-bar`；`uiOverlay` 对 `yesNoPrompt` 直接渲染 `buildYesNoBar`，点击经 `selectMenuItem` 内部菜单预检保护，不再因 `!isRenderableMenu` 而没按钮）。`harbor_depart_to_sea` 已优先点 `#btn-yesno-yes`，港出航适配不受影响。
+      - **排除域（`subOverlayScopeOk` 与专项排除）保持原已验证流程不动**：`saveLoad`、`newGame`、`captureNaming`（抓船命名）、`nameGridOnStack`（汉字笔画命名网格 `0x75`）、`scene ∈ {duel, encounter, game_over, title, story}`；补给函数栈上的 `character_select` 与补给运行中的数字键盘。这些仍走 DOS + 黄铜手柄（或存档/新游戏专用 UI）。
+      - **`gamble_hall` 背景**：近期 `draw_graphic` 非剧情块 `graphicId === 27`（酒店「賭博」`1FD9:778B` 绘制）且当前 `scene` 为 `'tavern'`/`'?'`、不在酒店顶菜单 `facility_menu` 栈帧内时，`resolveBackdropKey` 返回 `'gamble_hall'` POM 全屏背景；退回酒店顶菜单自动恢复 `tavern` 室内背景。
+      - **UI 挂载优先级**：`uiOverlay.render` 在 `TopHud` 之后若检测到 `snap.listPicker || snap.numPad || snap.gridPicker` 非空，只挂载该子面板并提前返回（不挂右侧菜单、图钉、小地图、城镇导览栏、罗盘或对话泡，杜绝重叠与双重点击）。三个面板在桌面 1280×720、手机横屏 844×390、手机竖屏 390×844 均有独立 CSS 约束（内部滚动区 `max-height + overflow-y:auto`），真机验证包围盒不越界且与 HUD 0 重叠。
+      - **门导览小图标**：`buildTownRail` 的 `.town-nav-btn` 内嵌 `doorIconImageUrl(d.doorId)` 小图标（inline `vertical-align: middle`，不改按钮 display/宽度；港口实际有多少个门就有多少个图标，如柯钦 9 门即 9 个图标）。
+      - **全局 DOM 点击稳定性加固（本轮顺带根治的旧隐患，改 UI 前必读）**：之前 `uiOverlay` 有三处违反「按钮面板 section key 只放结构」铁律，导致按钮在点击瞬间被销毁重建而丢点击：
+        - `buildFacilityMenu` 的 key 曾含 `snap.scene`（菜单绘制/栈帧瞬变时 `'harbor'`↔`'command_menu'` 抖动重建菜单）→ 现 key 只放 `recordId/items/count`，标题文字 `.menu-title-label` 原地更新；
+        - `buildBattlePrompt` 的 key 曾含 `b.selectingGrid`，而 `selectingGrid` 旧定义依赖 `cellFlags.length > 0` 缓冲高亮（重画间隙可瞬时为空）→ 现 `model.ts` `selectingGrid` 进入立即生效、**退出仅在战斗小菜单重新打开（`menu.open && count <= 20`）或离开海战场景时**，同时 `buildBattlePrompt` 固定 key `'battlePromptFixedStable'`、预建两组按钮 `.btl-grid-actions` / `.btl-wait-actions` 用 `style.display` 原地切换显隐，按钮 DOM 永不销毁；
+        - `buildYesNoBar` 的 key 曾含打字题干 `text`（打字机逐字打印每帧重建是/否按钮）→ 现固定 key `'yesNoBarFixed'`，`.yesno-prompt` 文字原地更新。
+        - `mountChildren` 由「有差异就整树 `replaceChildren`」升级为**最小 diff 原位调和**：只 `removeChild` 不在新列表中的节点，再用 `insertBefore` 把位置不对的节点插入正确位置；已在正确位置的节点零 DOM 调用、不 detach、不 blur。测试端对按钮显隐判据统一用 `page.is_visible`（非选格隐藏时正确走键盘分支），不用单纯 `query_selector` 存在性判断隐藏节点。
+        - `main.ts` 海面活画布瞬态保持 `seaCanvasHold`：`portIndex === 0xFF` 且非海战/单挑/剧情/存读档/新游戏、未露 DOS 时，对不超过 600ms 的海面扫描/遭遇瞬态继续保持 `seaRen` 活海图与 `sea-active` class（用最近非空 `lastSeaSnapForHold` 继续渲染），真进战斗/剧情/DOS 立即切换不延迟。
+      - **已知文字边界（诚实记录）**：`screenGrid` 与列表行文字来自观测层 `glyph`/`text` 事件，部分存档自带船名含旧片假名/特殊码字符，经现有 `tw` 表解码后显示为形近汉字（如「力力…號」——与 `readFleet` 船名旧解码同源，见 §7 第 3 条）；位置、字数、列结构真实对应屏幕内容。F1 `航海圖/航海日誌/海港地圖` 自 2026-12-25 起已由專屬油畫面板覆蓋（見 §5 第 12 條）；仍保留 DOS 的自繪頁為系統 `環境設定` 調色條頁等無法安全重建標籤的裸輪詢界面。
+
+12. **F1 情報十項與子選擇器補完、ListPicker/GridPicker 宏可靠性契約（2026-12-25 落地，反匯編 + 真機逐項核實）**：
+    - **F1 `info_menu`（`1FD9:0E33`，菜單記錄 26 共 10 項）分派跳表 `cs:[1FD9:0x0F08]`**（Ghidra 對該函數 switch 反編譯錯位，不可信，以線性 capstone 反匯編為準）：
+      - 0 自艦隊情報 `0FEA:D7BE`（內體 `0FEA:D248`：先簡報 `boxWaiting`（返 `0FEA:D36B`）再畫艦隊統計卡 + 結尾 `boxWaiting`（返 `0FEA:D761`）→ 走原 `landReportCovered` 油畫對話框，點擊翻關；`landReportCovered` 橫帶 `xMin=112` 排除左側 HUD，cutoff `boxEnteredAt - 1200` 納入卡片正文）。
+      - 1 艦船情報 `0FEA:D7E8`（循環選船 `D767` → 船詳情卡 `C303`）；2 人物情報 `0FEA:D81F`（循環選人 `D79B` → 人物詳情卡 `C999`）；3 主公情報 `0FEA:D843`（報表 `boxWaiting`）；4 積載情報 `0FEA:D848`（`list_menu` 選船 → `CECC` 貨物 `boxWaiting`（返 `0FEA:CF9A`）→ 關框回選船列表）；5 積載一覽表 `0FEA:D866`（`D062` 選商品 → 會計/行情建議 `boxWaiting`（返 `0FEA:D164`/`D1D6`））；6 發現物情報 `0FEA:D86B`（`D1E4` 循環 `list_menu` **slot = `0x92 & 0x3F` = 18 (`0x12`)** → `2E09:681C` 顯示 D1 發現物卡 `boxWaiting`（`2E09:680C`）→ 點關後回發現物列表）；7 航海圖 `0FEA:DC2E`（caller 返 `1FD9:0FBB`）；8 航海日誌 `0FEA:E47E`（caller 返 `1FD9:0FC2`）；9 海港地圖 `0FEA:E10F`（caller 返 `1FD9:0FC9`）。
+    - **人物/艦船詳情卡是「選擇器列表 + 詳情卡同屏並存」循環，不是一次選完就退出的彈窗**：`C999`/`C303` 畫完左側詳情卡後**立即 `retf` 不等鍵**，外層 `D81F`/`D7E8` 馬上重開 `list_menu`（`5BDD` 重置頁內游標 `0xA160=0`），重開列表只覆蓋右上小窗（VGA 實測人物列表在 `x≈408..608`、人物詳情卡在 `x≈128..400`；船詳情卡在 `x≈136..384`）。舊版單獨掛居中 `#list-picker` 把左側剛畫好的詳情卡完全蓋住，造成「點具體人物沒有任何展示界面、像沒反應」。現用 **`#info-viewer`（`InfoViewerSnapshot`）**：
+      - 作用域純按外層循環返回地址判定（與 `scene`/`portIndex` 無關，城內與海上 F1 通用）：人物循環 `inStack(0x0FEA, 0xD827, 0xD840, 40)`（`D834` 在 `C999` 內、`D838` 在選人 `list_menu` 內）；艦船循環 `inStack(0x0FEA, 0xD806, 0xD81B, 40)`（`D810` 在 `C303` 內、`D814` 在 `list_menu` 內）；須滿足 `subOverlayScopeOk` 且 `listMenuActive`。兩次 `list_menu` 之間約 60ms 的畫卡間隙用最近快取列表保持 `covered=true` 零閃爍，不落入 `port_menu_transition`。
+      - 左卡詳情區純展示無按鈕（只在自己的數據簽名變化時更新 `innerHTML`）；右側 `.iv-row` 按鈕在 `visCount` 不變時**原地更新文字/圖標/`.selected`**，面板/行按鈕/ESC 鈕 DOM 引用跨多次切換 0 重建；點行先經 `cb.onInfoViewerRowSelect` 調 `model.noteInfoViewerRowSelected(absIdx)` 做樂觀回饋，再走 `input.selectListItem`。
+      - **顯示哪個人的判定（`buildInfoViewerSnapshot`）**：① 優先用 `draw_portrait` 事件（`0000:7CDD` 已掛鈎，`pid` = KAO 立繪號 = **`u16(char_record+0x1A)`**，不是 `charId`！如恩里克 `charId=70` 但 KAO 塊 `32` → `kao_32.webp`）在 `0x538` u16 候選人物表中匹配 `u16(+0x1A)`；多個人共用立繪時用左卡姓名行 `screenGrid` 消歧；② 2.5s 內 UI 點擊樂觀行；③ `viewerConfirmedCharId`（**只在立繪事件匹配確認時更新**，不拿游標預覽污染已確認值）；④ 初次未選時預覽當前游標行（永不留白）。
+      - **人物卡數值全部直讀 `char_record`（`DG+0x12B6+50*charId`，50B）與 DGROUP 指針表（零公式近似）**：名字 `+0..12` + `'・'` + `+0x0D..25`；立繪塊 `u16(+0x1A)`（`b[+0x1B]&0xC0==0`）；年齡 `+0x2A`；國籍表 `0x8DE` 只有 **7 項**（`0x8EC` 緊接其後，不可讀第 7 項越界到技能表）對應 `cr[0x31]&0xF`、職業 `0x81C` 表 `cr[0x2E]`（有效 1..6：`船長/船長/助手/會計/水手長/水手`）；7 能力 `cr[+0x1C..+0x22]`（圖標 `skillIconImageUrl(5+i)`）；5 技能位掩碼 `cr[+0x30]` 位 `0x10>>i`（`i=0..4` 對應測量/地圖製作/砲術/會計/交涉，`skillIconImageUrl(i)`）；航海/戰鬥水平 `cr[+0x24]/+0x25`、經驗 `u16(+0x26)/+0x28`；工資 = 船長座位表 `DG[0x2E1B+i]===charId` 處 `10*DG[0x2E39+i]`（`C999` `CD44` 原式）；爵位僅主角 `0x125A+14*heroIdx` 的 `+0xD` 索引爵位池 `0x82A`（西洋）/`0x884`（阿蘭奧斯曼），步長 **9**、0 顯示「沒有」；船長座船掃 10 船位在隊且 `fleet_record(+0x52D4+30*i)[0x1B]===charId`。
+      - **艦船卡數值直讀機器碼原式**：`ship_record(slot)`（`0000:5C58`：`<10` 為 `DG[u16(0xC2D4)]+0x2B+9*slot`，否則 `0x572A+9*slot`）、`fleet_record` `0x52D4+30*slot`、`ship_name_record` `0x5892+22*sr[7]`、`shiptype_record` `0x5E28+12*shipType`（`shipType=sn[0x0F]`，S1 船卡 `shipCardImageUrl(shipType)`）；7 行對照 `MENU.DAT` 記錄 41 標籤與 `C303` 棧局部變數：`[sr[2]/sr[3]]`、`[sr[4]/st[2]]`、`[sr[5]/st[3]]`、`[u16(sr)/u16(sn+0x12)]`、`[fl[0x1C]/100]`、`[usedCargo/u16(sn+0x14)]`、`[5D8B 值/u16(st+6)]`，其中 `usedCargo = floor(水raw/10)+floor(食raw/10)+資材+砲彈+Σ商品件數`（`5D36` 原式），`5D8B = usedCargo + u16(sr,0) + sr[6]`。
+    - **`list_menu` 槽位與 `selectListItem` 硬契約（本輪根治的兩處真 bug）**：
+      - **槽參數表在 `DGROUP 0x10A8`，10B 一項，靜態有效槽為 `0..20`（`0x00..0x14`）共 21 個**（槽 21 起是字串資料垃圾）。`model.ts` 的 `listGeom` 與 **`inputGate.ts` 的 `readListLive()` 都必須用同一上限 `listSlot <= 20`**（舊版兩處都寫 `<=16` 把槽 18 發現物列表擋住；只改 model 不改 inputGate 會出現「列表畫出來但宏讀 `null` 空轉不發鍵」——本輪實踩並根治）。行像素 x 起點 = **`(u16(0x10A8+10*slot)+1)*8`**（`5C09`），列步寬 = **`colWidth*8`**（`colWidth=u16(0x10AC+10*slot)`，真機 6..29；僅 `<3` 異常/單測 mock 未設時回退寬 260），第 0 行 y = `u16(0x10AA)+0x20`（行距 16px）。`titleLines` 只在列表自身 `[xMin,xMax)` 內讀並濾掉連續 4+ 同字亂碼。
+      - **列表覆蓋活性必須用壽命期穩定的 `listLoopStable = inStack(stack, 0x0FEA, 0x5AA6, 0x5CD1, 44)`（`model.ts` 驅動 `listEnteredAt`/邊沿檢測與 `listSnap`），不能用只看棧前 10 層 `0x5AC4` 的 `waitState.listWaiting`**：`list_menu` 在 `4F47` 深調用回調指針表 `DG[0xA1D8 + 4*slot]` 格式化商品/價格時，`0x5AC4` 會被深嵌套壓出前 10 層，窄 `listWaiting` 瞬態 false→true 會誤觸發 `listEntryEdge` 把 `listPageCutoffAt` 刷到剛重繪完之後、濾掉剛畫的全部行字（實測物價列表按下 DOWN 後行字全空 700ms，觸發零空屏護欄掉出 ListPicker 露 43 幀 DOS）。現用 `listLoopStable` 做邊沿（整個重繪過程保持 true，不重置 cutoff）；並用 `lastGoodListSnap` 粘性快取本次會話最後一次非空行（游標實時讀 `0xA160`），重繪文字空窗期保持上次行不閃 DOS；只有從頭 **>2s** 完全沒有任何文字行且無快取時才落入 `complexBlocker` 的 `interactive_dos` 保底（`waitState.listWaiting` 原字段不變以兼容既有測試）。
+      - **`selectListItem` 硬保證**：發 Enter 前 `listLoopActive()`（`0x5AA6..0x5BD0`）軟確認 + `pageStart+cur===target` 精確復核，**一次 `tapConfirmed(ENTER)` 後立即 `return`**（絕不補第二次 Enter）；翻頁/游標步在 12s 預算內重試。游標步改用 **`tapKeyUntil`**（30ms 短按 + `key_raw` 鉤子計數確認本次鍵已被內核讀取 + 每 8ms 輪詢 `listPollingNow() && cur===nextLocal`——`listPollingNow()` 在 `list_menu` 做完 `flush_keys` 回到輪詢點才為真，既不會被清鍵吞掉又省去固定 sleep）。**UI 高亮固定（`input.activeMacroTarget`）**：`selectMenuItem`/`selectListItem`/`selectGridCell` 宏開始即設 `{ kind, index, at }` 並在 `try/finally` 結束且 token 未變時清除（`cancelMacro()` 立即清除）；`uiOverlay` 的 `updateMenuButtonStates`（含 ▸ 箭頭）、InfoViewer `.iv-row`、`updateListPickerLive`、`updateGridPickerLive`、單挑卡 `.duel-move-card` 在宏期間**只高亮玩家點的目標項**，不渲染內核游標路過的中間項；模型/`getSnapshot()` 輸出的 `menu.cursor` 等仍是 100% 內核真值。實測 F1 10 項點第 7 項高亮序列只有 `[0,7]`、菜單 0.42s 關閉執行、0.55s 開出目標頁；人物第 5 行高亮只有 `[0,5]`。
+      - **零空屏護欄**：非 InfoViewer 的 `listSnap` 若所有行文字全空且已超過進入後 700ms 繪製寬限，必須回退 `complexBlocker` 顯示 DOS（`interactive_dos`），絕不用空油畫面板蓋住 DOS；`gridSnap` 同樣要求每個 cell 有非空標籤。
+    - **其餘三個 F1 自繪大屏的油畫面板（`uiOverlay` 在 `TopHud` 後獨立早分支掛載，不掛側欄/羅盤/對話泡）**：
+      - **航海圖 `#sea-chart-panel`（`SeaChartSnapshot`）**：`inSeaChart` 判 `stack` 含 caller 返 `1FD9:0FBB`（前 44 層）或內部 `0FEA:[0xDC2E,0xDE70)`。內核是 90 列 × 45 行網格（`cols=u16(0xBAFE)=90`、`rows=u16(0xBB00)=45`，每格 24×24 世界像素與 `worldmap_2160x1080.bin` 及艦隊 `+0/+2` 1:1 同尺度）。`5F74`/`5ED6` 游標循環在棧（`inStack(0x0FEA,0x5ED0,0x6111,36)`）時 `mode='cursor'`：方向鍵移線性游標 `DG[0xA160]`（實測 RIGHT ±1、DOWN/UP ±90），Enter 放大視口進入局部重繪後的 **`3359` 任意鍵兩段等待**（`mode='view'`）；在 `3359` 階段 `ESC` 或 `'0'` 在 `5F74` 才退出海圖，`ESC` 在 `5F74` 一次即退。宏 `seaChartMoveToCell`（真方向鍵驅動 `0xA160`）、`seaChartZoomCursor`（一次真 Enter）、`seaChartBackToCursor` 與 `closeSeaChart`（60ms 短促 ESC 每 ~440ms 一次、**每次發鍵前重查 `seaChartActiveNow()`，離開棧立即停止**）全程真鍵驅動、零 DOS 露出。**內核海圖放大規則（已反匯編 `DC97–DD14` 核實）**：在 `5F74` 按 Enter 後會檢查目標格周圍 3×3 的探索位圖 `DG[0xDE8]`（每行 12B），**若全為 0（未探索海域）`DD11` 直接跳回游標循環、拒絕放大**——這是原版規則，UI 保持覆蓋不收起；玩家從已探索海域/本艦位置即可正常放大。UI 畫布預繪羊皮紙海岸線（`worldmap` 位元組 `<2` 為水），只標**已發現港**（`port_name_record` `+0x15 & 0x10`，與原版「委任」過濾同源）+ 本艦隊金菱 + 內核游標金框；側欄點港移游標到該港格、放大/返回全圖/關閉三鈕 `section` 固定 key。
+      - **航海日誌 `#voyage-log-panel`（`VoyageLogSnapshot`）**：`inVoyageLog` 判 `1FD9:0FC2` 或 `0FEA:[0xE47E,0xE788)` 在棧且 `!menu.open && !boxWaiting`。底部按鈕選擇器是 `E730 call 38C2 → 382B`（裸 `poll_key`，輪詢返址 `0FEA:3647`），`DG[0xA158]` 為按鈕數 1..2、`0xA160` 為按鈕游標；標籤字串在 `DGROUP 0xA803`（前頁）與 `0xA808`（後頁），畫在 `y≈328`；選下標 0 回按鈕值 0 → 前頁（`dec page`）、下標 1 → 後頁（`inc page`）；`ESC`/`'0'` 返回 `0xFF` 直接關日誌回 F1 10 項菜單。條目 6 條/頁，首行 y = `40+48*i`、折行續行在 `y+16` 且縮進 `x>=208`，重建時無空格拼接回原句。`voyageLogSelectIndex` 收斂游標後一次 Enter 並先調 `noteVoyageLogRedraw()` 清舊頁字；前頁/後頁 `disabled` 依實時按鈕數與頁腳文字更新。
+      - **海港地圖 `#port-map-panel`（`PortMapSnapshot`）**：`inPortMap` 判 `1FD9:0FC9` 或 `0FEA:[0xE10F,0xE35F)` 在棧（排除 `menu.open`/`boxWaiting`）。原版畫完城區圖後在 `E319` 進 `3359` 任意鍵兩段等待——單次長按或普通一次點按常被 `flush_keys` 吃掉，舊版還會 12s 卡在 `port_menu_transition` 不露圖。現用 `portmaps.bin` + 實時 `town.doors` + 玩家格坐標秒開羊皮紙城區地圖，「返回城鎮」`closePortMap` 發短促 Enter（60ms、間隔 450ms、每次查 `portMapActiveNow()` 在棧才發）穩定穿過 `3359` 且零殘留鍵進 F1 菜單。
+    - **`GridPicker`（F2 單列 `character_select` 小選單）與 `character_select` 標籤時序**：
+      - `character_select`（`0FEA:4684`）把 `DG[0xA156]` **恒寫 0**（不是列數！`menu_loop` 真正列步長在傳給 `menu_handler` 的 `AL` 參數），所以 `buildGridPickerSnapshot` 不再讀 `0xA156` 當列數；標籤也**不在 `menu_open` 時由 `0x3A6E` 批次產生**，而是多在 `menu_result` 之後、`menu_open` 之前由呼叫方 `print_str` 印出（如 F2 船名標籤 `caller='0FEA:E839'`，然後 `menu_open` 返址 `0x46C7` 才觸發）。
+      - 因此 `charSelectTexts` 記錄所有非 `3A6E` 非空 `text` 事件（**不在 `menu_open` 清空，只在 `menu_result` 清空**），`buildGridPickerSnapshot` 用時間窗 `max(lastMenuResultAt-30, lastMenuOpenAt-1800)` 過濾並**按 `caller` 分組**，只接受**唯一一個**去重格子數精確等於 `0xA158`、同 x 列、y 嚴格遞增且不含 `'：'` 的組作為標籤（多欄或側欄混排無法唯一核實時直接 `null` 保持原 DOS+手柄，絕不畫錯標籤）。排除域維持 `saveLoad/newGame/duel/encounter/story/battle/system_menu/supply/captureNaming/nameGrid` 及 F2 `積載分配` 複雜循環（`0xFEA:[0xFE00,0xFE40)`）。`selectGridCell` 在 `0xA156=0` 時按 `cols=1` 收斂 `0xA160`。
+      - `selectMenuItem` 對無 `preferKey` 菜單新增**單位步長自校準與最短繞圈方向**（首次用 `tapKeyUntil` 測得 `DOWN` 是 `+1` 後，去第 7/10 項走 3 步 `UP` 繞圈而非 7 步 `DOWN`，每步 `key_raw` + 游標到位即走下一步），遇到非單位步自動回落原自適應方向鍵池；所有 `menu_loop` 軟活性、禁用掩碼、光標精確復核與 Enter 後立即交還鐵律（`tapConfirmed` 不變）原樣不變。
+    - **`screenGrid` 鬼影治理**：`window_pop` 還原像素時**不發 `glyph`/`text` 事件**，已關閉視窗的字會永久留在 `screenGrid`（舊版導致標題混入 `'汆…號水手'`、積載報告混入行殘字）。現 `case 'window_pop'` 清空 `screenGrid`（關窗發生在重畫詳情卡與重開列表之前，其後進入的都是當屏新字），並在 `list_menu` 進入沿或 `pageStart` 翻頁變化沿只刪除列表矩形內 `at < listPageCutoffAt`（`now - 260ms`）的舊格子（**絕不清剛畫的新行**）。
+    - 專項回歸腳本 `tools/dos_re/f1_info_oil_live_test.py`（專屬 preview **4197**、進程組自清理、`nosave=1`、零記憶體注入且頁面包裝 `obs.mem.write` 核實 0 調用、零 `model.ingest` 注入）35 項覆蓋上述全部鏈路、三視口 0 越界 0 HUD 重疊與金錢零變化。
 
 ## 6. 构建与真机校验命令
 
@@ -336,7 +443,11 @@ python3 tools/dos_re/cannon_branch_test.py       # 炮击 0000:E8CC 分支验证
 python3 tools/dos_re/shop_hours_test.py          # 商店门 9 凌晨 02:00 密商与相邻打烊等 8 个时间槽边界踩门验证（注入 DG[0x535]）
 python3 tools/dos_re/sea_cruise_test.py          # 海路直航全链路（专属 4182 preview，零测试内存注入）：仅已发现港门禁、柯钦→麻六甲真实航向自动靠港
 python3 tools/dos_re/quick_supply_test.py        # 快速补给真机验证（专属 4186 preview，零测试内存注入）：僅旗艦 50% 与全艦隊 100% 只增不减/1:1/范围/不碰資材砲彈/零重叠
-python3 tools/dos_re/sea_flash_regression_test.py  # 开船防闪屏与双向 DOS 稳定性回归（专属 4187 preview，零测试内存注入）
+python3 tools/dos_re/sea_flash_regression_test.py  # 开船防闪屏与双向 DOS 稳定性回归（专属 4187 preview，零测试内存注入）：物價改测油画 ListPicker 零 DOS，真 DOS 稳露反向验证改用保留 DOS 的港补给格窗
+python3 tools/dos_re/event_cg_live_test.py       # 剧情/事件 CG 油画接线专项（专属 4190 preview，42 项 Node 单测/资产/WebGL/真 TSR 断点/桌面与手机插图卡 DOM；含已登记并复原的临时 15B 8050 测试桩注入）
+python3 tools/dos_re/nb3_all_wiring_test.py       # 全量 253 项 NB3 素材 M2 接线专项（专属 4192 preview，进程组自清理，56 项：14 单测 + 42 真机/DOM/WebGL；OIL 断言已同步 199）
+python3 tools/dos_re/subui_oil_live_test.py        # 子界面油画化与 110 张新素材 M2 接线专项（专属 4196 preview，进程组自清理，32 项：8 Node 单测 + 24 真机/资产/WebGL/三视口 DOM；浏览器部分零内存注入、零事件注入）
+python3 tools/dos_re/f1_info_oil_live_test.py       # F1 情報補完與列表宏可靠性專項（专属 4197 preview，进程组自清理，35 项）：人物/艦船雙欄 InfoViewer、油畫航海圖/日誌/海港地圖、槽 18 發現物 ListPicker→D1 卡→回列表、F2 GridPicker、四面板三視口；零内存/零事件注入
 python3 tools/dos_re/bridge_test.py              # 浏览器桥 vs Python tracer 差分 + 640KiB 直接内存逐字节对账
 python3 tools/dos_re/hookdiff.py --keep --modes walk,bridge,hooked,tsr,hook:print_str,hooked@again   # 透明性差分（walk 必须被检出）
 ```
@@ -345,7 +456,75 @@ python3 tools/dos_re/hookdiff.py --keep --modes walk,bridge,hooked,tsr,hook:prin
 
 ---
 
-### 最近一次全套实测基线（2026-12-23，发布前同一份生产构建 `dist/`，严格串行实测）
+### 2026-12-25 菜單/列表選擇即時高亮與列表深重繪穩定覆蓋最終基線（字节级同一份 `dist/`，独立严格串行）
+
+> 当前生效最终构建 `dist/`（`selftest.py && npm run build` 通过）：入口 bundle `dist/assets/main-PmT2biKi.js`，**`sha256 = 9c951986a8e3fe6ec3dc050b6a3efc533c6f1507785b7c61529750a91ab815d2`**。下表全部套件均在**同一个字节 sha256** 上串行实测通过（测前测后及全量 e2e 前后 sha256 完全一致）。`MAIN.EXE`、`dos_game/`、`hooks.json`、TSR 均未改动；用户 4173 preview 持续运行并已直接 serve `main-PmT2biKi.js`。注：本轮曾有一轮 e2e 在战后续跑的海路直航位移子项出现 `moved=0`（战后近海起锚环境相关，与海战逻辑及菜單宏無關，直航由 `seaPilot` 直接發羅盤鍵），同一 sha 不改任何代碼独立复跑全量 e2e **93/93 全过**。
+
+| 校验 | 结果 |
+| :-- | :-- |
+| `selftest.py` | **82/82 通过**（exit 0，测后复跑仍 82/82） |
+| `npm run build`（`tsc --noEmit` strict + `vite build`） | **0 error / exit 0** |
+| `remaster_e2e_test.py --skip-build`（独立串行全量四组） | **93/93 通过**（`newgame` **27/27** + `heroes` **30/30** + `sea_battle` **27/27** + `mobile` **9/9**，444.0s，exit 0；`sea_battle_injections` 3 条登记于 `out/remaster_e2e/report.json`） |
+| `f1_info_oil_live_test.py`（专属 **4197**，零内存/零事件注入） | **35/35 通过**（`allPass=true`，exit 0，108.2s；`injected=0`、`testEventBusInjections=0`、`obs.mem.write` 0 调用、金钱零变化、四面板三视口 0 越界 0 HUD 重叠；报告内 sha256 前缀 `9c951986…`） |
+| `subui_oil_live_test.py`（专属 **4196**） | **32/32 通过**（`allPass=true`，exit 0，`injected=0`，`testEventBusInjections=0`） |
+| `sea_flash_regression_test.py`（专属 **4187**） | **11/11 通过**（`all_pass=true`，exit 0，`injected=0`；物價 ListPicker 物理 DOWN 後仍 0 DOS 幀、港補給 DOS 格窗穩露 0 掉落、海面 35s 零閃） |
+| `quick_supply_test.py`（专属 **4186**） | **16/16 通过**（exit 0，`allPass=true`，`injected=0`） |
+| `build_test.py --skip-build` | **PASS**（exit 0） |
+| `event_cg_live_test.py`（专属 **4190**） | **42/42 通过**（`allPass=true`，exit 0；8 注入已复原，7 条纯 JS 注入） |
+| `nb3_all_wiring_test.py`（专属 **4192**） | **56/56 通过**（`allPass=true`，exit 0；6 注入已复原） |
+
+**即時高亮與速度專項實測（同代码链）**：F1 點第 7 項「航海圖」的 `.menu-item.selected` 15ms 高頻採樣序列為 **`[0, 7]`**（無任何 1..6 中間高亮），菜單從點擊到關閉執行 **421ms**、航海圖油畫面板 **551ms** 出現；人物情報點第 5 行的 `.iv-row.selected` 序列為 **`[0, 5]`**。
+
+### 2026-12-25 子界面油画化与 110 张补充 NB3 素材 M2 接线回归实测（字节级同一份 `dist/`，独立严格串行）
+
+> 本轮实测共用的生产构建 `dist/`（标准 `npm run build`，`tsc --noEmit` strict + `vite build` exit 0）：入口 bundle `dist/assets/main-D3r5eWUr.js`，**`sha256 = 618142f526141b467924988ef6df8e29bba870a37caebe4a1b466907d8252434`**（已用 sha256 对账确认下列全部测试跑的是同一字节文件；测前测后 `selftest` 均 exit 0，末尾补跑的 R1 为纯离线资产核验）。未改任何游戏规则、`MAIN.EXE`、`hooks.json`、`UW2TRACE.COM`、`dos_game/`（`MAIN.EXE` 在 `dos_game`/`public`/`dist` 三处 sha256 完全一致）。全程未跑 `build:pages`，用户的 4173 preview 保持运行并直接 serve 该 `dist/`（HTTP 200）。
+
+| 校验 | 结果 |
+| :-- | :-- |
+| `selftest.py`（离线静态护栏） | **82/82 通过**（exit 0；8 字节位置块白名单、禁词护栏、密码框与 2s 保险阀全过） |
+| `npm run build`（`tsc --noEmit` strict + `vite build`） | **0 error / exit 0**；`dist` mtime 晚于全部 `kernel/`、`remaster/` 源文件，1063 个 WebP 与 `gamble_hall` POM 均已拷贝进 `dist/` |
+| 离线资产 `--verify`（`process_nb3_all_remaining.py`） | 新 110 项 `--catalog tools/pixel_prep/nb3_subui_refs/catalog.json --verify --batch all --require-all` **110/110**（`missing=0, bad=0, strayPng=0`）；旧默认 catalog **251/251** 与 `r1_touchup` **2/2** 同轮全过；`public` 共 **1063 WebP / 0 PNG** |
+| `subui_oil_live_test.py`（新专项，专属 preview **4196**，进程组自清理） | **32/32 通过**（`allPass=true`，exit 0；8 项 Node 单测 + 24 项浏览器/真机/WebGL/三视口检查）。含 112 个新 WebP HTTP 200 `image/webp` + 全量 `Image.decode`、gamble_hall 真 WebGL POM 渲染；门导览图标全部解码；F1 主公情報油画多栏报表全程 0 DOS 帧；船厂修理 ListPicker 选船→报价（「修理這條船需要220枚金幣，怎麼樣？」）油画是/否框、取消后**金钱分文不变**；船厂改造非顶 4 项子菜单油画；银行数字键盘（`12`→清零→`7` 回显精确、取消后存款 0 变动）；赌馆 `gamble_hall` POM 背景；ListPicker/NumberPadDialog 三视口 0 越界 0 HUD 重叠。**`injected` 0 条、`testEventBusInjections` 0 条，`nosave=1` 全程**。报告 `out/dos_ref/traces/subui_oil_live_test.json` |
+| `sea_flash_regression_test.py`（专属 4187，已同步新覆盖预期） | **11/11 通过**（exit 0，**零测试内存注入**）：市集物價油画 ListPicker 3s 0 DOS 帧、ESC 回城 3s 0 回闪；保留 DOS 的港补给格窗 4s 稳露 276/276 帧 0 掉落、ESC 回港 3s 0 回闪；快速补给 100% `done` 与出航；海面 35s 1403 帧 `noSeaActive=0 / dimFrames=0 / fbOn=0 / maxDosOpacity=0`；0 error。报告 `out/dos_ref/traces/sea_flash_regression.json` |
+| `build_test.py --skip-build` | **PASS**（exit 0；复用 4173 现有 preview 测试，三入口相对路径，`/` 与 `/remaster/` 进 verified 标题，裸 `/kernel/` 无 observer，BridgeDriver 进里斯本与 F4） |
+| `quick_supply_test.py`（专属 4186） | **16/16 通过**（exit 0，`all_pass=true`，零测试内存注入；证明油画小键盘探针未干扰 `quickSupply` 格窗/购买键盘宏） |
+| `event_cg_live_test.py`（专属 4190，断言同步 OIL 199） | **42/42 通过**（exit 0，`allPass=true`）。测试桩注入 8 条登记 `codeRestored` 全 true，`testEventBusInjections` 7 条纯 JS，0 error。报告 `out/dos_ref/traces/event_cg_live_test.json` |
+| `nb3_all_wiring_test.py`（专属 4192，断言同步 OIL 199） | **56/56 通过**（exit 0，`allPass=true`；D1 发现物卡三视口与对话框/小地图/导览栏恢复全 0 重叠；注入 6 条登记并 `codeRestored` 全 true，0 `testEventBusInjections`）。报告 `out/dos_ref/traces/nb3_all_wiring_test.json` |
+| `remaster_e2e_test.py --skip-build`（独立全量四组一次串行） | **93/93 通过**（`newgame` **27/27** + `heroes` **30/30** + `sea_battle` **27/27** + `mobile` **9/9**，耗时 **447.0s**，exit 0，0 console/page error）。`newgame` 物價改测油画 ListPicker（7 行全有重建文字与图标、ESC 干净返回），`mobile` DOS 虚拟手柄测试改用保留 DOS 的港补给格窗（光标 0→4）；`sea_battle` 战后命名/货舱/列表/键盘仍全部在可见 DOS 走通（排除域保护生效）。`sea_battle_injections` 3 条照旧登记于 `out/remaster_e2e/report.json` |
+
+### 2026-12-25 全量 NB3 素材 M2 接线 + ENDIPC 结局/退出剧场 + 菜单宏加固回归实测（字节级同一份 `dist/`，严格串行）
+
+> 本轮实测共用的生产构建 `dist/`（标准 `npm run build`，未跑 `build:pages`）：入口 bundle `dist/assets/main-CByo6Rga.js`，**`sha256 = ff98c1328af29d28f321057e1dc8ec35be107f44dede2fe4e6923b2e1e3eb322`**（已用 sha256 对账确认 `nb3_all_wiring_test`、`build_test`、全量 `remaster_e2e` 与 `event_cg_live_test` 跑的是同一字节文件；`selftest` 在测前测后均 exit 0）。`scene_test.py` 是在 `observe.ts` 定稿后、仅后续改过 `remaster/inputGate.ts` 的中间构建上跑的，`observe.ts` 与 `/kernel/` 加载内容此后零变化。
+
+| 校验 | 结果 |
+| :-- | :-- |
+| `selftest.py`（离线静态护栏） | **82/82 通过**（exit 0；8 字节位置块白名单、`main.ts` 密码/2000ms 保险阀、禁词导入护栏全过） |
+| `npm run build`（`tsc --noEmit` strict + `vite build`） | **0 error / exit 0**；`dist` mtime 晚于全部 `kernel/`、`remaster/` TS 源文件，`dist/dos-tools/endipc.com` 274B 与全部新 WebP 均已拷贝进 `dist/` |
+| `process_nb3_all_remaining.py --verify` | `--verify --batch all --require-all` **251/251 通过**（`selected=251, checkedOk=251, missing/bad/strayPng=0`）；`--batch r1_touchup --allow-overwrite` **2/2 通过**；目录共 **951 WebP / 0 PNG** |
+| `nb3_all_wiring_test.py`（新专项，专属 preview **4192**，进程组自清理） | **56/56 通过**（14 Node 单测 + 42 浏览器/真机检查，`allPass=true`，exit 0，耗时 ~118s；0 console/page error）。含：453 个目录内 WebP 全量 HTTP 200 `image/webp`、153 张船卡/图标/发现物全 `Image.decode` 成功、12 组新 POM WebGL 实渲非空；90 张热点表桌面与手机横屏真实 DOM 0 重叠；S1 物理 Tab 抽屉真船卡解码；D1 两组真内核栈发现物卡三视口与对话框/小地图/门栏全 0 重叠并干净关闭；E1 胜利剧场 50/50 样本零 DOS 露出、换片节点引用不变、物理键拦截、重载回标题，以及零注入正常退出剧场。**测试注入全部登记于报告 `injected`（6 条 = 3 组 27B 一次性测试桩 + 3 次复原，`codeRestored` 全为 `true`），`testEventBusInjections` 0 条，`nosave=1` 全程不持久化**。报告 `out/dos_ref/traces/nb3_all_wiring_test.json` |
+| `event_cg_live_test.py`（专属 preview **4190**，断言已更新为 OIL 198 / C2 10 键） | **42/42 通过**（`allPass=true`，exit 0，0 error）。C1 32 映射、C2 10 键（含 G1 `53..56`）完整生命周期单测、真 TSR `story_read_graphic` 断点、门 0 剧情通读无残留均通过；测试桩 15B 注入照旧登记并 100% 复原。报告 `out/dos_ref/traces/event_cg_live_test.json` |
+| `build_test.py --skip-build` | **PASS**（exit 0；`/` 与 `/remaster/` 带 `ENDIPC.COM` 新 autoexec 自动进 verified 4 项标题（本轮首屏实测 ~2.85s）、裸 `/kernel/` 无 observer、BridgeDriver 进里斯本与 F4） |
+| `remaster_e2e_test.py --skip-build`（全量四组一次串行） | **93/93 通过**（`newgame` **27/27** + `heroes` **30/30** + `sea_battle` **27/27** + `mobile` **9/9**，耗时 **517.3s ≈ 8.6 分钟**，`e2e_rc=0`，0 console/page error）。报告 `out/remaster_e2e/report.json`（海战相邻舰队/水手等测试注入照旧登记在 `sea_battle_injections`；本轮含带 `ENDIPC` 存档 #10 与 IndexedDB 逐字节一致、刷新读档恢复，以及海战移動/取消/朝向/单挑全流程） |
+| `scene_test.py --tag nb3all_scene`（验证 `observe.ts` 改动透明性） | **PASS**（20 步与 50 个结构钩子事件 Python tracer 与浏览器桥 **完全一致**，`draw_graphic` 11/11，0 error，报告 `out/dos_ref/traces/nb3all_scene.scene_test.json`；注：之后仅修改了 `/kernel/` 不加载的 `inputGate.ts`） |
+
+---
+
+### 2026-12-24 事件 CG 油画（C1/C2）M2 接线后增量回归实测（历史基线，非本轮构建）
+
+> 本轮只改了 `observe.ts`（`draw_graphic` 像素坐标/`eventFile` 解码）、重制层显示与测试脚本，**未改任何游戏规则、`hooks.json`、`UW2TRACE.COM`、`dos_game/`**。下表全部为本轮实测重跑项；`quick_supply_test` / `sea_cruise_test` / `sea_flash_regression_test` / `build:pages` / 发热物理 CPU 未在本轮重跑，沿用下方 2026-12-23 基线。
+
+| 校验 | 结果 |
+| :-- | :-- |
+| `selftest.py`（离线静态护栏） | **82/82 通过**（exit 0；8 字节位置块白名单与禁词护栏未动） |
+| `npm run build`（`tsc --noEmit` strict） | **0 error / exit 0**；已核对 `dist/` 晚于全部 TS 源码与 `public/` 文件 |
+| `event_cg_live_test.py`（专属 preview **4190**，`out/dos_ref/traces/event_cg_live_test.json`） | **38/38 通过**（`allPass=true`，exit 0）：Node `GameModel` 单测覆盖 C1 32 键映射与 `'?'` 保留/离开清理、C2 6 键 `inlineCgKey` 全生命周期与块 60 黑名单；33×3=99 新 WebP HTTP 200、33 张 `_color.webp` 全部 `Image.decode` 1280×720、真实 WebGL POM 渲染 8 组新图非空（PNG 在 `out/dos_ref/art_cg_renders/`）；被动 `startNewGameDirect` 证实 `draw_graphic` 像素坐标在 `0..640/0..400`；真 TSR `int D1` 捕获 `story_read_graphic` 断点验证 `caller='2E09:3E22'`、`eventFile` 与 `x=333`（非 ×8）；应用 `model.ingest` 渲染 ≥3 张不同 `story_ev_*` 全屏油画且非 C1 绘制即清除；`#inline-cg-card` 非空挂载（`img.naturalWidth>0`）、节点引用跨渲染复用、1280×720 / 844×390 / 390×844 三视口与 `#dialogue-wrap` 重叠面积全为 `0`、非 C2 图卸载干净；独立零注入门 0 剧情 UI 通读回 `townFree` 后背景恢复 `lisbon` 稳定 2s。全程 0 console/page error。**测试注入全部登记并复原**：`injected` 8 条（4 组临时 15 字节 `8050` 测试桩 + `0xA89` 字节写入及 `finally` 复原，`codeRestored && a89Restored` 全 true），`testEventBusInjections` 7 条（纯 JS `model.ingest` 事件，0 guest 内存写入/0 DOS 键），全程 `nosave=1` |
+| `remaster_e2e_test.py --skip-build`（全量四组一次串行） | **93/93 通过**（`newgame` 27 + `heroes` 30 + `sea_battle` 27 + `mobile` 9），耗时 **490.3s**，exit 0，0 console/page error，报告 `out/remaster_e2e/report.json`（本轮首屏进 verified 标题 **2.84s**，默认名开局到塞维利亚 **12.26s**，瞬移进旅店 **4.15s**） |
+| `build_test.py --skip-build` | **PASS**（exit 0，3 入口相对路径，`/` 与 `/remaster/` 进 verified 标题，裸 `/kernel/` 无 observer，BridgeDriver 进里斯本与 F4） |
+| `scene_test.py --tag artgap_scene` | **PASS**（exit 0，20 步与 50 个结构钩子事件 Python tracer 与浏览器桥完全一致，`draw_graphic` 命中 `11/11`，0 error，报告 `out/dos_ref/traces/artgap_scene.scene_test.json`） |
+
+---
+
+### 2026-12-23 发布前全套实测基线（当时同一份生产构建 `dist/`，严格串行实测；上轮记录保留供未重跑项参照）
 
 | 校验 | 结果 |
 | :-- | :-- |
@@ -365,21 +544,21 @@ python3 tools/dos_re/hookdiff.py --keep --modes walk,bridge,hooked,tsr,hook:prin
 
 ## 7. 已知限制与无法在本环境自行补齐的边界（诚实清单）
 
-> 补充素材状态见根目录 **`PLAN_NB3_REMAINING.md`**：B0/B1/B2 共 **34 个原文件（33 张城镇全景 + 1 张敌方 4 姿势 2×2 图集）已完成本地后处理、WebP 转换与代码接线（0 次新 NB3 调用）**。该文件现在记录已完成事实，并在第 3 节列出真正还需要 NB3 配额的可选美术扩展、第 4 节列出纯代码/纯测试可选扩展。
-
+> 补充素材状态见根目录 **`PLAN_NB3_REMAINING.md`**（B0/B1/B2 城镇与单挑姿势补充，已完成）与 **`PLAN_NB3_ART_GAPS.md`**（C1 27 张剧情 CG + C2 6 张事件插图，**已全部完成 NB3 生成与 M1 入库及 M2 代码接线**；其旧 O1 方案已被新总 Plan 的 S1 升级取代）。**`PLAN_NB3_ALL_REMAINING.md` 所列的 253 项固定素材（G1 4 + E1 18 + S1 25 + C4 76 + D1 85 + I1 43 + R1 同名微调 2）已由外部 NB3 会话全部生成，经 `process_nb3_all_remaining.py` 入库后处理与严格验收（251/251 + R1 2/2 全过），并完成全部 M2 代码接线与真机回归（2026-12-25）**。可选 N1（NPC 表情差分，默认不跑）未生成，非必需。旧的 `O1` 方案已被 S1 25 张独立船卡替代并落地。
 
 以下都是当前版本真实存在、用户可能注意到的边界，写清原因与现状，**不要谎称为已完美**：
 
-1. **城镇背景是静态油画全景，不是 `PORTMAP` 逐格瓦片地图（覆盖已大幅扩充，但仍有边界）**：
-   - 现共 **46 幅**城镇油画（67 个 `OIL_CATALOG` 键里的 46 个 `towns/` 背景）：`TOWN_CITY_OVERRIDES` 为 **24 座**港口指定专属全景（含全部 6 位主角母港：里斯本 `0`、塞維爾 `1`、伊斯坦堡 `2`、倫敦 `29`、阿母斯特丹 `33`、熱那亞 `8`，以及威尼斯 `13`、亞力山卓 `18`、柯欽 `82`、長崎 `99` 与 14 座新增大港）。六位主角母港都有与地理位置匹配的专属油画（塞维利亚、阿姆斯特丹、热那亚不再显示里斯本）。
-   - 其余 **76 座非 override 普通港（`0..99` 中）** 使用按文化区/地区分流的**确定性区域变体池**（只按 `portIndex` 散列选池内一幅，同港永不随帧或刷新切换）：北欧 `areaId=1` 走 `region_0_north`，地中海非专属在 `region_0_med_a`/`lisbon` 间分配，中东/非洲/印度/东南亚/东亚/新大陆各在 2～3 幅区域画中分配。补给村（`portIndex 100..129`）走 4 张专属小聚落全景（按区域分 `west/arid/east/newworld`）。
-   - 新 33 幅背景在 `uiOverlay.ts` 的 `TOWN_HOTSPOTS_BY_BACKDROP` 中已逐张量图填了独立热点坐标（396 点过 ≥6% 间距检查），图钉和主角光环最小二乘仿射都按各自背景表计算。部分变体画主体房屋仍略偏欧式红顶（如 `city_malacca`），属美术风格微小瑕疵，非代码问题。
-   - 投影折中仍存：因为背景是静态油画而非实时瓦片地图，主角光环是格坐标投影到油画上的近似位置（有时落在油画路缘/建筑边），左下小地图始终显示真实 96×96 地形与门格。
-   - 若还要为其余 76 座普通港各画 100% 专属全景，需要额外 NB3 调用（纯美术扩展，候选港与执行步骤见 `PLAN_NB3_REMAINING.md` 第 3.1 节）。
-2. **大量设施子画面保留原版 DOS 像素界面**（市集買進/賣出/投資表格、物價表、造船廠改装、船長/人事子画面、`隨身物`、海战战果配舱与命名网格、数字键盘等；港的補給子画面也在 DOS 上跑，但顶部叠加了「快速補給（水食1:1）」百分比横条）：
-   - 这是**有意为之的保真边界**，不是 bug：这些子画面控件极多且与原版内存布局强耦合，直接让原版画既 100% 保规则又不会画错菜单项；重制层负责在进出时无缝切换，并自动弹出黄铜虚拟手柄与 ESC/确认键供触屏操作。DOS 窗口本身保持原版像素不变，但外框已做软化包装：`#dos-backdrop-blur` 用当前城镇油画 `_color.webp` 模糊压暗铺底，`#dos-frame-tag` 显示中文场景标题（如 `市集交易所 · 原版列表畫面（Enter 選擇 / ESC 返回）`），不再露出突兀的深色底框与英文内部码。
+1. **城镇背景是静态油画全景，不是 `PORTMAP` 逐格瓦片地图（100 普通港已 100% 专属全景 + 122/122 专属热点，保留投影近似边界）**：
+   - `OIL_CATALOG` 共 **199** 个 POM 键（`towns/` **122** 个 + `scenes/` **77** 个，含 `gamble_hall`），`TOWN_CITY_OVERRIDES` 已扩展为 **`0..99` 全部 100 座普通港专属全景**（24 座原专属 + 76 座 C4 新专属，**100 个互不相同的油画键**，100 个键全部存在于磁盘并 HTTP/WebGL 验证过；六位主角母港键 `lisbon/city_seville/city_istanbul/city_london/city_amsterdam/city_genoa` 保持不变）。`resolveTownBackdropKey` 对 `0..99` 恒命中 `TOWN_CITY_OVERRIDES`（旧 `REGION_VARIANT_POOLS` 区域画键仍保留在目录里作备用但普通港不再使用）。
+   - **图钉热点表已 122/122 全覆盖**（`TOWN_HOTSPOTS_BY_BACKDROP` 含 `lisbon: DEFAULT_TOWN_HOTSPOTS` 共 122 个键，公开只读访问器 `townHotspotsForBackdrop(key)` 供测试使用）：原 33 条专属表中 `city_malacca / city_athens` 按 R1 新画重新量图，其余 **76 张 C4 新图 + 12 张原缺表旧背景**全部逐张叠加 10% 网格目视量图填写。**所有非里斯本城镇不再回退套用里斯本热点**。
+   - 新量 90 张表的严格坐标约束：12 门标签统一（`市集/酒館/造船廠/港灣碼頭/旅店/皇宮/事務所/民宅/銀行/商店/教會/占卜師`）；`x ∈ [6,76]`、`y ∈ [11,86]`；`y >= 60 → x >= 40`（避开左下小地图和生态卡）；两两欧氏距离 `>= 9.0%` 且 `|dx|>=9.5%` 或 `|dy|>=7.5%`（保证桌面与手机横屏 844×390 标签胶囊两两 0 重叠）。DOM 实测全部 90 张：桌面与 `#town-cmd-rail`、`#town-minimap-wrap`、`#town-eco-card` **全部 0 重叠**，手机横屏与 `#town-cmd-rail` **0 重叠**（手机竖屏图钉容器为紧凑 56.25vw 横幅，触摸门操作同时由右侧 12 门导览栏承担）。
+   - **补给村文化区分流已接通**：`model.ts` `readHud()` 在 `portIndex < 130` 分支里对 `100..129` 补给村直接赋 `cultureRegion = pn[0x15] & 7`（`port_name_record +0x15` 低 3 位文化区，纯显示读取），`resolveTownBackdropKey` 据此把 30 个补给村分流到 `supply_village_west / arid / east / newworld` **4 张画全部活跃**（单测验证 4 类全部可达）。
+   - **投影折中仍是真实边界**：背景仍是静态全景油画而非逐格瓦片地图，主角光环与 `fitTownProjection` 是用 12 门真实格坐标对热点做的最小二乘投影近似（小人光环有时落在油画路缘/建筑边），**左下小地图始终显示真实 96×96 地形与门格**，瞬移进门落点判定也始终用真实瓦片碰撞与门坐标（不受油画视觉影响）。
+2. **部分复杂子画面仍保留原版 DOS 像素界面（清单已大幅缩小，2026-12-25 更新）**：
+   - **已油画化（截至 2026-12-25 最新）**：`list_menu` 列表选择界面（含槽 `0..20` 全部有效槽，含槽 18 F1 發現物情報 50 项列表、船厂修理/卖船/船首像选船、F1 艦船/積載/隨身物选择、市集「物價」等非排除域场景）由油画 `ListPicker`（或人物/艦船情報双栏 `InfoViewer`）覆盖；F1 `人物情報`、`艦船情報` 为左侧立绘/船卡详情 + 右侧常驻选择列表的 InfoViewer，F1 `航海圖`（羊皮纸世界海图）、`航海日誌`（羊皮纸日志分页）、`海港地圖`（城區门位地图）均有专属油画面板且全程不露 DOS；通用数字键盘 `592A/5597` 由油画 `NumberPadDialog` 覆盖（快速补给宏运行时除外）；可唯一 `caller` 标签核实的单列小 `character_select`（如 F2 `船長變更`/`水手比例`）由油画 `GridPicker` 覆盖；verified 非顶子菜单与港内 `yes_no_prompt`、港内纯文本/报表框（F1 `主公情報`/`自艦隊情報`/`積載情報` 报告等）均已油画化；酒店「賭博」铺 `gamble_hall` 油画背景。
+   - **仍刻意保留 DOS + 黄铜手柄的界面（保真/防误操作边界，非 bug）**：港「補給」格窗本体（顶部叠加快速補給横条，供 `quickSupply` 与手动补给使用）、海战战果配舱/命名网格/战后交互流（`encounter`）、单挑（`duel` 内交互）、汉字笔画命名网格（`0x75` 船名/角色改名）、系统 `環境設定` RGB 调色条与自绘字符页（非标准文字标签）、F2 `積載分配` 多环分配/确认循环与 `人事變更` 等标签无法按唯一 `caller` 组精确对应 `count` 的 `character_select`、皇宫密会等裸轮询页，以及未 verified 的菜单。保留 DOS 的窗口外框仍有软化包装（`#dos-backdrop-blur` 当前油画模糊铺底 + `#dos-frame-tag` 中文场景标题）与自动弹出的黄铜虚拟手柄。
 3. **角色立绘为静态预绘 + 关键词表情**：
-   - 128 张 `kao_*.webp` 是预生成固定立绘（`resolvePortraitAsset` 按 `charId` 直接映射，文件 0..127 已核实 0 缺失，不会裂图）。新游戏当前只提供原版默认姓名（重制层不再提供改名 UI），立绘固定不变。6 主角虽有 4 张表情差分（`expr_`），但 `detectEmotion` 只是按台词里「！」「！」类关键词正则粗判情绪（纯显示效果，不参与游戏）。海战 `battleIsoRenderer` 用舰船精灵而非人物立绘。
+   - 128 张 `kao_*.webp` 是预生成固定立绘（`resolvePortraitAsset` 按 `charId` 直接映射，文件 0..127 已核实 0 缺失，不会裂图）。新游戏当前只提供原版默认姓名（重制层不再提供改名 UI），立绘固定不变。6 主角虽有 4 张表情差分（`expr_`），但 `detectEmotion` 只是按台词里「！」「！」类关键词正则粗判情绪（纯显示效果，不参与游戏）。海战 `battleIsoRenderer` 用舰船精灵而非人物立绘。另：Tab 舰队抽屉的船名文本沿用既有 `readFleet` 旧解码路径（部分船名在截图里显示为重复字如「力力…號」），属本轮美术接线之前已有的显示小瑕疵；本轮未改 `readFleet` 寻址以免触碰已验证的舰队数值路径，留作后续纯代码修正项。
 4. **单挑招式精灵由“交锋结果码”驱动而非严格绑定所选招式（双方 8 姿势已补齐）**：双方精灵现已各有全部 8 个姿势（`idle/slash/thrust/heavy/parry/dodge/hit/down`，败北会用专门 `down` 倒地精灵）。但要注意：渲染器读取的 `DuelSnapshot.playerMove / enemyMove` 实际取自内核交锋历史字节 `0x9D4A/0x9D4B` 的最低 2 位（`hist & 3` 是 `shl 2; or` 移位寄存器里的最近交锋结算码 `0/1/2`），因此招式精灵是在三个攻击/防御姿势间按交锋结果轮换呈现，不是严格“选了哪招就画哪招”（若要严格按选招映射姿势，需在内核 `duel` 状态块里另定位当前选招变量并扩展 `DuelSnapshot`——纯代码扩展，不需要新美术）。
 5. **音乐音效完全使用原版 FM**：`FMDRV.COM` 在模拟器里直接播放 `D2.MML`，还原度最高；重制层没有另做 Web Audio 配乐混音，也不会接管原版 BGM。
 6. **剧本覆盖广度未穷尽**：剧本虚拟机完全由原版 `MAIN.EXE` 执行，不会因重制层改变分支；但我们真机逐句验证过的剧情是「六主角开局（新游戏→序章→母港→第一扇剧情门）」以及「卡特琳娜第一章市集传闻 → 司令部主线 → 回市集贸易」这条链。**六位主角中后期全部主线分支、所有 `EVENT*.DAT` 条目未逐条跑过**（内核自己跑是原版逻辑，风险在于重制 UI 未覆盖的罕见菜单已统一回退 DOS 保底，不会死锁）。

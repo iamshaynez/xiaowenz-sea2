@@ -1,0 +1,257 @@
+{
+ "batch": "o1_ship_cards",
+ "count": 25,
+ "note": "Optional batch: default is OFF. Only run when user explicitly asks for independent 25 ship cards. Pass items[*].refPng and items[*].prompt to NB3 serially. Never use 2x2 sheets.",
+ "items": [
+  {
+   "shipType": 0,
+   "shipcardKey": "shipcard_00",
+   "spriteKey": "ship_sloop",
+   "nameZh": "輕木帆船",
+   "descMsgId": 168,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_sloop.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_00.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '輕木帆船' (shipType 0). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 1,
+   "shipcardKey": "shipcard_01",
+   "spriteKey": "ship_sloop",
+   "nameZh": "單桅帆船",
+   "descMsgId": 169,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_sloop.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_01.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '單桅帆船' (shipType 1). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 2,
+   "shipcardKey": "shipcard_02",
+   "spriteKey": "ship_lateen",
+   "nameZh": "單桅三角帆船",
+   "descMsgId": 170,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_lateen.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_02.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '單桅三角帆船' (shipType 2). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 3,
+   "shipcardKey": "shipcard_03",
+   "spriteKey": "ship_brigantine",
+   "nameZh": "多桅帆船",
+   "descMsgId": 171,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_brigantine.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_03.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '多桅帆船' (shipType 3). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 4,
+   "shipcardKey": "shipcard_04",
+   "spriteKey": "ship_lateen",
+   "nameZh": "三角帆船",
+   "descMsgId": 172,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_lateen.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_04.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '三角帆船' (shipType 4). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 5,
+   "shipcardKey": "shipcard_05",
+   "spriteKey": "ship_lateen",
+   "nameZh": "多桅三角帆船",
+   "descMsgId": 173,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_lateen.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_05.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '多桅三角帆船' (shipType 5). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 6,
+   "shipcardKey": "shipcard_06",
+   "spriteKey": "ship_carrack",
+   "nameZh": "多桅橫帆船",
+   "descMsgId": 174,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_carrack.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_06.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '多桅橫帆船' (shipType 6). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 7,
+   "shipcardKey": "shipcard_07",
+   "spriteKey": "ship_brigantine",
+   "nameZh": "多桅小型帆船",
+   "descMsgId": 175,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_brigantine.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_07.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '多桅小型帆船' (shipType 7). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 8,
+   "shipcardKey": "shipcard_08",
+   "spriteKey": "ship_carrack",
+   "nameZh": "中型帆船",
+   "descMsgId": 176,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_carrack.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_08.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '中型帆船' (shipType 8). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 9,
+   "shipcardKey": "shipcard_09",
+   "spriteKey": "ship_frigate",
+   "nameZh": "武裝帆船",
+   "descMsgId": 177,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_frigate.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_09.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '武裝帆船' (shipType 9). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 10,
+   "shipcardKey": "shipcard_10",
+   "spriteKey": "ship_galleon",
+   "nameZh": "西班牙大帆船",
+   "descMsgId": 178,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_galleon.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_10.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '西班牙大帆船' (shipType 10). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 11,
+   "shipcardKey": "shipcard_11",
+   "spriteKey": "ship_fullrig",
+   "nameZh": "三桅帆船",
+   "descMsgId": 179,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_fullrig.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_11.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '三桅帆船' (shipType 11). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 12,
+   "shipcardKey": "shipcard_12",
+   "spriteKey": "ship_sloop",
+   "nameZh": "輕型帆船",
+   "descMsgId": 180,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_sloop.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_12.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '輕型帆船' (shipType 12). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 13,
+   "shipcardKey": "shipcard_13",
+   "spriteKey": "ship_sloop",
+   "nameZh": "單桅快船",
+   "descMsgId": 181,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_sloop.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_13.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '單桅快船' (shipType 13). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 14,
+   "shipcardKey": "shipcard_14",
+   "spriteKey": "ship_frigate",
+   "nameZh": "武裝快船",
+   "descMsgId": 182,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_frigate.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_14.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '武裝快船' (shipType 14). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 15,
+   "shipcardKey": "shipcard_15",
+   "spriteKey": "ship_fullrig",
+   "nameZh": "三桅大型帆船",
+   "descMsgId": 183,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_fullrig.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_15.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '三桅大型帆船' (shipType 15). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 16,
+   "shipcardKey": "shipcard_16",
+   "spriteKey": "ship_fullrig",
+   "nameZh": "大型輪船",
+   "descMsgId": 184,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_fullrig.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_16.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '大型輪船' (shipType 16). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes. Special note: although its Chinese name is 大型輪船, in this 16th-century game it is a large square-rigged sailing ship like the reference image - DO NOT draw a steamboat, steam engine, smokestack or paddle wheels."
+  },
+  {
+   "shipType": 17,
+   "shipcardKey": "shipcard_17",
+   "spriteKey": "ship_junk",
+   "nameZh": "中國式帆船",
+   "descMsgId": 185,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_junk.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_17.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '中國式帆船' (shipType 17). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 18,
+   "shipcardKey": "shipcard_18",
+   "spriteKey": "ship_lateen",
+   "nameZh": "輕型三角帆船",
+   "descMsgId": 186,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_lateen.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_18.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '輕型三角帆船' (shipType 18). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 19,
+   "shipcardKey": "shipcard_19",
+   "spriteKey": "ship_hansa",
+   "nameZh": "佛蘭德帆船",
+   "descMsgId": 187,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_hansa.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_19.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '佛蘭德帆船' (shipType 19). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 20,
+   "shipcardKey": "shipcard_20",
+   "spriteKey": "ship_galley",
+   "nameZh": "威尼斯炮艦",
+   "descMsgId": 188,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_galley.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_20.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '威尼斯炮艦' (shipType 20). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 21,
+   "shipcardKey": "shipcard_21",
+   "spriteKey": "ship_xebec",
+   "nameZh": "混合式快船",
+   "descMsgId": 189,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_xebec.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_21.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '混合式快船' (shipType 21). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 22,
+   "shipcardKey": "shipcard_22",
+   "spriteKey": "ship_ironclad",
+   "nameZh": "鐵甲船",
+   "descMsgId": 190,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_ironclad.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_22.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '鐵甲船' (shipType 22). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 23,
+   "shipcardKey": "shipcard_23",
+   "spriteKey": "ship_atakebune",
+   "nameZh": "安宅船",
+   "descMsgId": 191,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_atakebune.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_23.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '安宅船' (shipType 23). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  },
+  {
+   "shipType": 24,
+   "shipcardKey": "shipcard_24",
+   "spriteKey": "ship_atakebune",
+   "nameZh": "關船",
+   "descMsgId": 192,
+   "refPng": "tools/pixel_prep/nb3_refs/ship_hulls/ship_atakebune.png",
+   "rawOutPng": "out/nb3_raw/o1_ship_cards/shipcard_24.png",
+   "prompt": "Redraw the exact ship in the reference image as a single isolated, museum-quality 16th-century Renaissance oil painting ship illustration for the ship type '關船' (shipType 24). Preserve the reference ship's hull silhouette, hull colors, mast count, sail rigging arrangement, canvas colors and decorative ornaments, upgrading fine wood grain, ropes and canvas brushwork. Three-quarter side view, bow pointing to the RIGHT (same as reference), the ENTIRE ship hull and every sail fully inside the canvas with at least 6 percent plain margin on all four sides. Background must be a completely uniform, flat, pure #FF00FF (RGB 255, 0, 255) solid magenta canvas only: NO sea, NO water, NO waves, NO waterline reflection, NO shadows on the background, NO ground, NO sky, NO gradient. Strictly NO text, NO letters, NO numbers, NO writing on sails or flags, NO watermark, NO signature, NO logo, NO border, NO frame. Avoid modern ship shapes."
+  }
+ ]
+}

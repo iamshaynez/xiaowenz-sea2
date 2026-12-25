@@ -1,0 +1,853 @@
+{
+ "styleSuffix": " Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects.",
+ "gSuffix": " Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects.",
+ "items": [
+  {
+   "key": "story_ev_01",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT0.DAT",
+     "block": 0
+    },
+    {
+     "eventFile": "EVENT3.DAT",
+     "block": 4
+    },
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 5
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT0.DAT",
+    "block": 0,
+    "offset": 4,
+    "compressedBytes": 8537
+   },
+   "md5Prefix": "ca7f6c9d6057",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_01.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_01.png",
+   "subjectZh": "一艘挂深色帆（带十字纹章）的大型欧式盖伦帆船在蔚蓝海面破浪前行，多层尾楼与白色船帆细节清晰，蓝天白云",
+   "prompt": "Redraw the scene shown in the reference image: A grand multi-masted European galleon with dark sails bearing cross insignias, multiple tiered sterncastle decks and billowing square sails, sailing strongly through deep blue ocean waves under a bright sky with soft white clouds, three-quarter side view. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_02",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT1.DAT",
+     "block": 0
+    },
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 0
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT1.DAT",
+    "block": 0,
+    "offset": 20,
+    "compressedBytes": 10536
+   },
+   "md5Prefix": "701bc6d15360",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_02.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_02.png",
+   "subjectZh": "三名年轻人剑拔弩张的对峙近景：左侧红卷发女子愤怒斜举利剑，中间金发蓝衣年轻贵族侧脸冷峻，右后一名金发少年/少女惊愕注视，放射状深色张力背景",
+   "prompt": "Redraw the scene shown in the reference image: Dramatic close-up confrontation of three young nobles: on the left a fierce red-curly-haired young woman raising a gleaming steel sword diagonally with an angry expression, beside her a blonde young nobleman in teal-blue doublet looking tense in profile, and behind them a wide-eyed younger blonde youth watching in shock, dramatic chiaroscuro with diagonal rays of light. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_03",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT1.DAT",
+     "block": 1
+    },
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 1
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT1.DAT",
+    "block": 1,
+    "offset": 10556,
+    "compressedBytes": 11720
+   },
+   "md5Prefix": "f118fb405a69",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_03.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_03.png",
+   "subjectZh": "海港帆船前的四人伙伴群像：左深发黑衣男子开怀笑谈，右上金发蓝衣少年握拳微笑，右下红棕发女子神情惊讶，背景蓝天碧海与木帆船桅帆",
+   "prompt": "Redraw the scene shown in the reference image: Group portrait of four companions on a sunlit harbor dock before moored wooden sailing ships and masts: a dark-haired man in dark navy doublet smiling broadly on the left, a cheerful blonde youth in blue raising a fist at upper right, a surprised auburn-haired young woman at lower right, bright sea and blue sky behind them. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_04",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT1.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT1.DAT",
+    "block": 2,
+    "offset": 22276,
+    "compressedBytes": 10112
+   },
+   "md5Prefix": "bc789a6c6ade",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_04.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_04.png",
+   "subjectZh": "海港阅兵/军职授任场面：金发蓝甲青年军官与披深蓝披风的棕发指挥官在军旗与持长矛士兵队列前郑重握手，红旗与蓝天辉映",
+   "prompt": "Redraw the scene shown in the reference image: A formal military commissioning or diplomatic handshake on a sunny harbor parade ground: a young blond officer in polished blue-and-steel armor shaking hands firmly with an older brown-haired commander in a dark blue cloak, red banners and halberd-bearing soldiers lined up behind them against a bright sky. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_05",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT1.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT1.DAT",
+    "block": 3,
+    "offset": 32388,
+    "compressedBytes": 8271
+   },
+   "md5Prefix": "c6bd4d8a9dcc",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_05.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_05.png",
+   "subjectZh": "古典宅邸书房门口的白发白须老贵族与年轻随从：紫袍金边马甲的年长绅士正抬手嘱咐，身后铁艺雕花门框内一名棕发年轻人低头聆听，庭院绿意隐约可见",
+   "prompt": "Redraw the scene shown in the reference image: An elderly silver-haired, white-bearded nobleman in a violet brocade robe and gold-trimmed waistcoat gesturing as he gives instructions in a doorway of a Renaissance townhouse, an iron-grille carved wooden portal framing a younger brown-haired attendant standing behind him with head bowed, a glimpse of sunlit courtyard greenery beyond. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_06",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT1.DAT",
+     "block": 4
+    },
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT1.DAT",
+    "block": 4,
+    "offset": 40659,
+    "compressedBytes": 8400
+   },
+   "md5Prefix": "ec91b4d45efb",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_06.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_06.png",
+   "subjectZh": "冲天火海中的海战/纵火激战：前景怒目圆睁的黑发男子拔剑嘶喊，身后燃烧的木帆船、翻滚浓烟与金橙色烈火吞噬画面",
+   "prompt": "Redraw the scene shown in the reference image: Intense naval fire battle: a fierce dark-haired swordsman shouting with sword raised amid an inferno, behind him a wooden galleon engulfed in towering orange and crimson flames, billowing black smoke and flying sparks, a bandana-wearing figure at lower left, dramatic fiery chiaroscuro. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_07",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT2.DAT",
+    "block": 3,
+    "offset": 30680,
+    "compressedBytes": 10552
+   },
+   "md5Prefix": "ac959329d2c6",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_07.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_07.png",
+   "subjectZh": "古典拱廊室内的沉思密谈：右侧红棕发女子披橙红斗篷手托下颌沉思，左侧拱门阴影下金发少年与棕发少年在倾听",
+   "prompt": "Redraw the scene shown in the reference image: An intimate indoor conversation in a shadowed Renaissance loggia: at right a thoughtful auburn-haired woman in a rust-orange cloak resting her chin on her hand, through a stone archway on the left two young listeners (a blond youth and a brown-haired youth) watching her attentively, warm candlelight and deep emerald shadows. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_08",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 4
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT2.DAT",
+    "block": 4,
+    "offset": 41232,
+    "compressedBytes": 10683
+   },
+   "md5Prefix": "458d06ef7d69",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_08.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_08.png",
+   "subjectZh": "船上水手眺望远处海面相撞/燃烧的帆船：前景栏杆旁白衣水手与橙衣男子回望，后方绿衣少年，远处海面上有一艘帆船正燃起熊熊烈焰与浓烟",
+   "prompt": "Redraw the scene shown in the reference image: Sailors on a wooden ship deck witnessing distant trouble at sea: a white-shirted seaman at the rail and an auburn-haired man turning back, a green-clad youth behind them, while far on the horizon across blue ocean waves another sailing ship is ablaze with flames and rising dark smoke. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_09",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT2.DAT",
+     "block": 5
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT2.DAT",
+    "block": 5,
+    "offset": 51915,
+    "compressedBytes": 10963
+   },
+   "md5Prefix": "3bd9b08fe3ca",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_09.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_09.png",
+   "subjectZh": "海战胜利欢呼群像与远方海战：前景粉衣红发女子、蓝衣少年与绿衣头巾水手们举手欢呼，远景蔚蓝海面上多艘战舰交火、炮火硝烟升腾",
+   "prompt": "Redraw the scene shown in the reference image: Triumphant sailors and young companions celebrating on deck in the foreground (a cheerful red-auburn haired young woman in pink, a smiling youth in blue, turbaned sailors raising their arms) while in the background several warships exchange cannon fire on the blue sea with smoke and flashes of battle. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_10",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT3.DAT",
+     "block": 0
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT3.DAT",
+    "block": 0,
+    "offset": 20,
+    "compressedBytes": 10395
+   },
+   "md5Prefix": "97cd348d5816",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_10.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_10.png",
+   "subjectZh": "酒馆长桌上堆满大块金块与欢笑人群：满桌金条金砖闪闪发光，周围白衣商人、红头巾男子与戴帽老者开怀大笑",
+   "prompt": "Redraw the scene shown in the reference image: A jubilant tavern banquet scene with a long wooden table heaped with gleaming gold ingots and bullion bars, surrounded by cheering merchants in period doublets, a man in a red headscarf and a grinning older man in a white cap, warm tavern interior lighting. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_11",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT3.DAT",
+     "block": 1
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT3.DAT",
+    "block": 1,
+    "offset": 10415,
+    "compressedBytes": 9038
+   },
+   "md5Prefix": "36fe3227e976",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_11.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_11.png",
+   "subjectZh": "书房密室内三人对坐密谈：白发蓝袍年长绅士侧脸陈词，红卷发粉衣人托腮沉思，后方黑发随从侍立，深色木书架与一杯红酒",
+   "prompt": "Redraw the scene shown in the reference image: A secretive study meeting between three figures: an older silver-haired nobleman in blue speaking in profile, beside him a curly red-haired figure in rose-pink resting chin on hand in thought, a dark-haired attendant standing behind them, dark carved wooden bookshelves and a goblet of red wine on the table. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_12",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT3.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT3.DAT",
+    "block": 2,
+    "offset": 19453,
+    "compressedBytes": 10937
+   },
+   "md5Prefix": "221a505c07ca",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_12.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_12.png",
+   "subjectZh": "港口码头上的两位绅士与白色帆船：白发蓝披风年长绅士微笑叉腰，黑发绿衣青年相伴，背景停泊的白色风帆帆船与碧海蓝天",
+   "prompt": "Redraw the scene shown in the reference image: Two gentlemen conversing at a Mediterranean harbor quay: a white-haired elder in a blue cape and white breeches smiling with hand on hip, accompanied by a dark-haired young man in green, white-sailed merchant ships moored behind them under a bright blue sky. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_13",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT3.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT3.DAT",
+    "block": 3,
+    "offset": 30390,
+    "compressedBytes": 8026
+   },
+   "md5Prefix": "f6dd729f485c",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_13.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_13.png",
+   "subjectZh": "酒馆烛光下痛饮密谈的两位男子：黑发男子仰头举杯大口喝酒，白发年长男子双手捧银杯，桌上烛台火光摇曳",
+   "prompt": "Redraw the scene shown in the reference image: Two men drinking and talking quietly in a dim Renaissance tavern: a dark-haired man tilting his head back to drink deeply from a mug, across from him an older grey-haired bearded man holding a pewter goblet with both hands, a lit candle on the wooden table casting warm amber light. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_14",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT4.DAT",
+     "block": 0
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT4.DAT",
+    "block": 0,
+    "offset": 20,
+    "compressedBytes": 5419
+   },
+   "md5Prefix": "ba70121514a6",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_14.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_14.png",
+   "subjectZh": "东亚庭院回廊前的黑发齐刘海少女正面半身像：穿棕色传统对襟衣裳，背景是东方格栅门窗与绿意庭院日光",
+   "prompt": "Redraw the scene shown in the reference image: A serene East Asian young woman with straight black hair and bangs wearing a simple brown traditional collarless tunic, facing the viewer in upper body portrait, standing before a traditional East Asian wooden courtyard veranda with lattice doors and sunlit green foliage. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_15",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT4.DAT",
+     "block": 1
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT4.DAT",
+    "block": 1,
+    "offset": 5439,
+    "compressedBytes": 10652
+   },
+   "md5Prefix": "756f83fa50d9",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_15.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_15.png",
+   "subjectZh": "船舱航海桌旁的议事：右侧金发白衣男子伸臂指点航线，左绿衣黑发男子托腮倾听，中间黑发少年惊讶睁大眼，桌上铺海图与红色小圆杯",
+   "prompt": "Redraw the scene shown in the reference image: Inside a ship cabin at a chart table: a blond navigator in white pointing ahead to explain the course, a dark-haired man in green listening with chin in hand, a wide-eyed dark-haired youth looking surprised between them, nautical charts and a small red cup spread on the table. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_16",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT4.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT4.DAT",
+    "block": 2,
+    "offset": 16091,
+    "compressedBytes": 8080
+   },
+   "md5Prefix": "6a5b213b2d4f",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_16.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_16.png",
+   "subjectZh": "蓝色柔光背景中的男女双人温柔特写：黑发齐刘海女子与金发男子并肩靠近低头凝视，神情羞涩温柔",
+   "prompt": "Redraw the scene shown in the reference image: An intimate, tender double portrait of a young couple against a deep cobalt-blue softly lit background: a dark-haired young woman with bangs and a long-haired blond young man leaning close together with downcast affectionate gazes, Renaissance romantic mood. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_17",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT4.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT4.DAT",
+    "block": 3,
+    "offset": 24171,
+    "compressedBytes": 9972
+   },
+   "md5Prefix": "bf6735bff43b",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_17.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_17.png",
+   "subjectZh": "绿树庭院人群前的结交握手：左绿袍黑发男子与右金发青年双手紧握，中间黑发少年/少女低头，周围各色长袍市民微笑围观",
+   "prompt": "Redraw the scene shown in the reference image: A warm outdoor meeting and handshake in a leafy courtyard: a dark-haired man in a sage-green robe clasping hands firmly with a blond young man, a shy dark-haired youngster bowing between them, several townsfolk in colorful Renaissance robes smiling around them. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_18",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT4.DAT",
+     "block": 4
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT4.DAT",
+    "block": 4,
+    "offset": 34143,
+    "compressedBytes": 10625
+   },
+   "md5Prefix": "13513a537330",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_18.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_18.png",
+   "subjectZh": "帆船甲板上的兴奋指点与欢呼：金发白衣少年侧脸微笑，绿衣棕发男子张嘴大笑伸臂向左前方指去，下方黑发少年仰望，背景满帆与蓝天",
+   "prompt": "Redraw the scene shown in the reference image: Excited sailors on a wooden sailing ship deck spotting something ahead: a laughing brown-haired man in green pointing eagerly into the distance, a blond youth in white smiling beside him, a young dark-haired boy looking up in awe below, billowing white sails and blue sky filling the background. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_19",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 0
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT5.DAT",
+    "block": 0,
+    "offset": 24,
+    "compressedBytes": 10248
+   },
+   "md5Prefix": "0bd68880b2b6",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_19.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_19.png",
+   "subjectZh": "海边帆船旁装载行李的两人：左橙衣红棕发男子肩扛大麻袋微笑，右绿衣黑发男子弯腰搬起棕色货箱，背景是停靠的木帆船与碧海",
+   "prompt": "Redraw the scene shown in the reference image: Loading supplies beside a moored wooden sailing ship at a sunny shore: an auburn-haired young man in an orange tunic carrying a heavy canvas sack over his shoulder and smiling, a dark-haired young man in green lifting a brown wooden crate, turquoise sea and bright clouds behind. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_20",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 1
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT5.DAT",
+    "block": 1,
+    "offset": 10272,
+    "compressedBytes": 9350
+   },
+   "md5Prefix": "9a452da7bed6",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_20.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_20.png",
+   "subjectZh": "室内年轻人展示一件带链金器/提灯圣物：橙棕外套青年微笑讲解并举着金色链饰器物，右侧深发男子凝神细看，背景货架与三名围观者",
+   "prompt": "Redraw the scene shown in the reference image: An antique or treasure appraisal scene indoors: a young man in a rust-brown doublet smiling as he holds up an ornate golden chain-like lantern or reliquary artifact, a dark-haired man beside him examining it intently, wooden shelves and three onlookers in the background. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_21",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT5.DAT",
+    "block": 2,
+    "offset": 19622,
+    "compressedBytes": 10277
+   },
+   "md5Prefix": "4b9cb69676c0",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_21.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_21.png",
+   "subjectZh": "室内金发卷发优雅女子与两名看呆的男子：金发女子披蓝紫衣粉巾从容微笑轻抚披肩，后方橙衣红发男子惊讶张嘴，最右少年双手托腮",
+   "prompt": "Redraw the scene shown in the reference image: A lighthearted aristocratic salon scene: an elegant curly blonde woman in blue-violet dress and pink shawl smiling gracefully with her hand on her shawl, behind her a red-haired young man in orange gaping in surprise and another youth cupping his cheeks in wide-eyed admiration. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_22",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT5.DAT",
+    "block": 3,
+    "offset": 29899,
+    "compressedBytes": 8614
+   },
+   "md5Prefix": "80caa7ca09ea",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_22.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_22.png",
+   "subjectZh": "阳光海岸沙滩上的野外救助：红发橙衣男子蹲在沙滩上扶查看一位倒地灰紫衣人，后方背包裹绿衣同伴跑赶来，背景海湾与青山",
+   "prompt": "Redraw the scene shown in the reference image: A rescue on a sunlit sandy beach beside a blue bay with green hills in the distance: a red-haired man in an orange vest kneeling to tend to a fallen traveler in grey-violet clothes lying on the sand, a companion with a backpack running up from the shore. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_23",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT5.DAT",
+     "block": 4
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT5.DAT",
+    "block": 4,
+    "offset": 38513,
+    "compressedBytes": 7891
+   },
+   "md5Prefix": "41ef07462786",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_23.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_23.png",
+   "subjectZh": "红棕短发青年高举顶端带金色太阳放射纹圆盘的权杖/圣杖，身穿蓝绿翻领军服与橙红肩饰，深蓝放射线背景，神情坚毅",
+   "prompt": "Redraw the scene shown in the reference image: A resolute reddish-brown-haired young commander in a teal-blue doublet with orange-red shoulder trim raising high a ceremonial staff topped with a golden sunburst medallion, dramatic deep-blue radiating background, heroic chiaroscuro lighting (keep both his face and the sunburst staff head clearly in the upper-middle frame). Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_24",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "title",
+   "aliases": [
+    {
+     "eventFile": "EVENT6.DAT",
+     "block": 0
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT6.DAT",
+    "block": 0,
+    "offset": 16,
+    "compressedBytes": 10931
+   },
+   "md5Prefix": "2ddbfe09dd2f",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_24.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_24.png",
+   "subjectZh": "中东/奥斯曼风格石砌圆拱门建筑前的人群：穿绿袍白腰带的男子与怀抱账簿/书本的男女及众多市民在拱门下交谈",
+   "prompt": "Redraw the scene shown in the reference image: Before an Ottoman / Middle Eastern stone building with a grand rounded archway and domed windows: a group of townspeople including a tall man in green robes with a sash, men and women holding ledgers or books, and other citizens in turbans and robes conversing in warm sunlight. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_25",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT6.DAT",
+     "block": 1
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT6.DAT",
+    "block": 1,
+    "offset": 10947,
+    "compressedBytes": 10035
+   },
+   "md5Prefix": "37437b8c6f9f",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_25.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_25.png",
+   "subjectZh": "三位头巾男子手提鼓鼓钱袋/金袋开怀大笑：中间年轻男子双手各提一只沉甸甸的钱袋，两侧同伴提袋微笑，橄榄金暖色背景",
+   "prompt": "Redraw the scene shown in the reference image: Three merry merchants in turbans and Middle Eastern robes celebrating profit: a smiling young merchant in the center holding up a bulging money pouch in each hand, flanked by two companions also holding coin bags with big grins, warm golden-olive glow. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_26",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT6.DAT",
+     "block": 2
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT6.DAT",
+    "block": 2,
+    "offset": 20982,
+    "compressedBytes": 7818
+   },
+   "md5Prefix": "0724c49c9d80",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_26.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_26.png",
+   "subjectZh": "波斯/阿拉伯风室内窗边男女：左戴头巾面纱女子在桌边低头（桌上深色长颈油灯瓶），右深色卷发男子抱臂站立，暖色窗光",
+   "prompt": "Redraw the scene shown in the reference image: An intimate Middle Eastern / Persian interior by a warm sunlit lattice window: a dark-haired woman in a headscarf and veil leaning over a small table with a dark glass ewer and oil lamp on the left, a dark-haired curly young man in a dark waistcoat standing with arms crossed on the right. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_ev_27",
+   "batch": "c1_event_cg",
+   "group": "C1",
+   "origW": 192,
+   "origH": 144,
+   "origAspect": "4:3",
+   "targetKind": "pom_scene",
+   "mode": "interior",
+   "aliases": [
+    {
+     "eventFile": "EVENT6.DAT",
+     "block": 3
+    }
+   ],
+   "primarySource": {
+    "eventFile": "EVENT6.DAT",
+    "block": 3,
+    "offset": 28800,
+    "compressedBytes": 9460
+   },
+   "md5Prefix": "df9dfa0e32ee",
+   "refPng": "tools/pixel_prep/nb3_refs/story_ev_27.png",
+   "rawOutPng": "out/nb3_raw/c1_event_cg/story_ev_27.png",
+   "subjectZh": "深夜密谈近景：左侧戴大红头巾蓄黑胡子的男子手托腮神情凝重沉思，右侧前景一位包浅色头巾人物的侧背影，深蓝暗色背景",
+   "prompt": "Redraw the scene shown in the reference image: A tense late-night council in close-up: on the left a bearded man in a crimson turban resting his chin on his hand with a worried, brooding expression, in the right foreground the shoulder and back-of-head profile of a companion wrapped in a pale turban, deep midnight-blue shadowy background (faces kept in upper half of frame). Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep all human faces and the main narrative focus within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_57",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 240,
+   "origH": 160,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "interior",
+   "graphBlock": 57,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_57.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_57.png",
+   "subjectZh": "船上货舱闹鼠患：木船货舱/甲板下层里，两名水手拿着灯笼惊慌查看，数只大老鼠在木箱与缆绳间乱窜（前景老鼠清晰）",
+   "prompt": "Redraw the scene shown in the reference image: Inside the cramped wooden cargo hold of a tall ship overrun by rats: two sailors holding a flickering lantern look alarmed among wooden barrels, crates and coiled ropes while several large brown rats scurry prominently in the foreground, moody lantern-lit oil painting. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_58",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 240,
+   "origH": 160,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "title",
+   "graphBlock": 58,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_58.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_58.png",
+   "subjectZh": "海上狂风暴雨巨浪拍船：深蓝雨夜海面上巨浪翻腾，几名水手在倾斜甲板与桅杆间苦苦支撑、紧握绳索，电光雨幕与飞溅浪花",
+   "prompt": "Redraw the scene shown in the reference image: A fierce ocean tempest battering a tall sailing ship at night: torrential rain, towering deep-blue and white-capped waves crashing over a heeling deck, several sailors in drenched clothes desperately clinging to ropes and rigging for dear life, dramatic storm chiaroscuro. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_59",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 240,
+   "origH": 160,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "title",
+   "graphBlock": 59,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_59.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_59.png",
+   "subjectZh": "水手在甲板上染病（坏血病/重病）痛苦挣扎：前景一名灰发水手表情痛苦扭曲，旁边同伴俯身照料，背景风帆与桅杆",
+   "prompt": "Redraw the scene shown in the reference image: Sailors stricken by severe illness (scurvy/fever) on a ship deck: in the foreground a grey-haired sailor grimacing in agony and clutching himself while a crewmate leans over to help him, pale sails and wooden mast rigging behind, harsh sea daylight and somber mood. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_61",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 272,
+   "origH": 176,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "title",
+   "graphBlock": 61,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_61.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_61.png",
+   "subjectZh": "漆黑夜晚舰队/帆船在青灰色冰山林立的危险海域触礁倾覆：多艘帆船船身倾斜、船帆破裂、在深蓝浪涛中沉没",
+   "prompt": "Redraw the scene shown in the reference image: A catastrophic night shipwreck among towering jagged pale-blue icebergs or sharp sea stacks: tall sailing ships tilting heavily with torn rigging and broken masts sinking into dark churning midnight-blue waves, ghostly moonlight on spray, dramatic tragic atmosphere. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_63",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 240,
+   "origH": 160,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "interior",
+   "graphBlock": 63,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_63.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_63.png",
+   "subjectZh": "绘图纸上的古老世界海图与制图圆规：泛黄羊皮卷轴地图、经纬网格、大圆规斜压在地图上，一只手执笔/指点，旁有墨水瓶",
+   "prompt": "Redraw the scene shown in the reference image: A still-life of Renaissance cartography on a wooden desk: an aged yellowed parchment world chart with latitude and longitude lines and coastlines, a large brass drafting divider compass lying diagonally across the map, a hand holding a quill pointing at a sea route, an inkwell nearby, warm candlelit study lighting, no readable letters or labels on map. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  },
+  {
+   "key": "story_g_64",
+   "batch": "c2_incident_cg",
+   "group": "C2",
+   "origW": 240,
+   "origH": 160,
+   "origAspect": "3:2",
+   "targetKind": "pom_scene_color_card",
+   "mode": "interior",
+   "graphBlock": 64,
+   "refPng": "tools/pixel_prep/nb3_refs/story_g_64.png",
+   "rawOutPng": "out/nb3_raw/c2_incident_cg/story_g_64.png",
+   "subjectZh": "幽暗洞穴/藏宝地中发现打开的宝箱，箱内满溢金光闪闪的金币珠宝放射光芒，两名持弯刀/工具的探险者惊喜俯身查看",
+   "prompt": "Redraw the scene shown in the reference image: Treasure discovery in a dark rocky cavern: two explorers leaning over an open wooden chest overflowing with glittering gold coins, jewels and goblets that radiate warm golden light beams, one holding a curved blade and the other a tool or lantern, rich chiaroscuro against deep cavern shadows. Painted as an authentic 16th-century Renaissance oil painting in the tradition of Venetian and Flemish masters (rich oil glazes, subtle canvas weave texture, warm amber and deep umber palette, dramatic chiaroscuro, realistic anatomy and period detail, early Age of Sail circa 1520-1580). Reimagine and faithfully preserve the subject matter, characters, poses, relationships and historical setting of the provided reference illustration, extending the environment naturally into a full-bleed cinematic 16:9 widescreen composition (never stretch, squash or crop off faces). Keep the main narrative focus and any human faces within the upper 72 percent of the frame; keep the bottom 28 percent visually calm and uncluttered (floor, tabletop, sea or clothing) so a game dialogue box can overlay it without hiding faces. Strictly NO text, NO letters, NO numbers, NO calligraphy, NO logos, NO watermarks, NO artist signatures, NO speech bubbles, NO user interface windows, NO decorative frames, NO borders, NO black letterbox bars. Avoid pixel art, dithering, comic/anime line-art, cel-shading and modern objects."
+  }
+ ],
+ "blacklist": [
+  {
+   "file": "GRAPH.DAT",
+   "block": 60,
+   "refPng": "tools/pixel_prep/nb3_refs/BLACKLIST_graph_block60_koei_logo.png",
+   "reason": "原图是黑底橙字 KOEI 公司社标 LOGO，不是游戏事件插画。严禁用 NB3 油画化，严禁加入 OIL_CATALOG 或映射为游戏背景。"
+  }
+ ]
+}

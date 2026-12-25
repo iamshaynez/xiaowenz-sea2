@@ -25,6 +25,7 @@ import { SceneRenderer } from './sceneRenderer';
 import { SeaRenaissanceRenderer, type PortScreenLabel } from './seaRenaissanceRenderer';
 import { TouchPad } from './touchPad';
 import { UIOverlay, type DrawerTab } from './uiOverlay';
+import { END_THEATER_SLIDES } from './assets';
 
 const query = new URLSearchParams(location.search);
 
@@ -80,6 +81,10 @@ input.setUserKeyCallback(() => { autoWalk.cancel(); seaPilot.cancel(); quickSupp
 
 const renderer = new SceneRenderer(glCanvas, fxCanvas);
 model.setBackdropProbe((key) => renderer.hasScene(key));
+// Oil NumberPadDialog stays hidden while quickSupply macro actively types on its own (quickSupply keeps DOS + bar UX).
+model.setNumpadOverlayProbe(() => !quickSupply.isRunningNow());
+input.setSubscreenCacheClearer(() => model.clearSubscreenTextCache());
+input.setVoyageLogRedrawCallback(() => model.noteVoyageLogRedraw());
 const seaRen = new SeaRenaissanceRenderer();
 const battleIso = new BattleIsoRenderer();
 const duelRen = new DuelRenderer();
@@ -101,6 +106,9 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   onQuickSupplyCancel: () => {
     quickSupply.cancel();
   },
+  onInfoViewerRowSelect: (absIndex: number) => {
+    model.noteInfoViewerRowSelected(absIndex);
+  },
   onSupplyEsc: () => {
     void input.tapKey(Key.ESC, 80);
   },
@@ -119,6 +127,13 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
     seaPilot.cancel();
   },
   getDiscoveredPortsForSea: () => seaPilot.getDiscoveredPorts(),
+  onEndingSlideStep: (delta) => {
+    model.endingStepSlide(delta);
+  },
+  onReturnToTitle: () => {
+    // Clean restart of the unmodified kernel back to its title menu (MAIN.EXE already exited to DOS).
+    window.location.reload();
+  },
   onUseDosNameGrid: (allow) => {
     model.setUseDosNameGrid(allow);
   },
@@ -157,7 +172,7 @@ input.setDrawerOpenAllowedProbe(() => overlay.isDrawerAllowed(model.snapshot()))
 // Boot completion flag (declared before input probe closure usage)
 let bootCompleted = false;
 let bootTimedOut = false;
-input.setBootingProbe(() => !bootCompleted);
+input.setBootingProbe(() => !bootCompleted || model.isSessionEndActive());
 input.bindKeyboard();
 
 // Direct tap/click on tactical hexes during Naval Battle
@@ -182,11 +197,15 @@ glCanvas.addEventListener('pointerdown', (e) => {
 let wantDosCapture = false;
 let lastDosShotAt = 0;
 let dosOverlayVisible = false;
+let sessionEndHandled = false;
 let freshDosFrames = 0;
 let uncovSince = 0;
+let lastSeaCanvasHoldAt = -10000;
+let lastSeaSnapForHold: ModelSnapshot['sea'] = null;
 let uncovReasonKey = '';
 let dosCoveredSince = 0;
 let lastBackdropKey = 'title';
+let lastPrefetchedBackdropKey = '';
 let kernel: KernelHandle | null = null;
 const startTime = performance.now();
 let prevFrameTime = startTime;
@@ -325,6 +344,21 @@ function renderLoop(): void {
   const timeSec = (now - startTime) / 1000;
   const snap = model.snapshot(45);
 
+  if (snap.sessionEnd) {
+    if (!sessionEndHandled) {
+      sessionEndHandled = true;
+      autoWalk.cancel();
+      seaPilot.cancel();
+      quickSupply.cancel();
+      input.cancelMacro();
+      renderer.prefetch([...END_THEATER_SLIDES]);
+    }
+    dosOverlayVisible = false;
+    dosCoveredSince = 0;
+  } else if (sessionEndHandled) {
+    sessionEndHandled = false;
+  }
+
   // Uncovered tracking: reset clock whenever the uncovered REASON changes, so alternating
   // transition <-> interactive_dos blips never accumulate toward a DOS reveal threshold.
   const uncovKey = `${snap.fallbackKind}|${snap.fallbackReason}`;
@@ -367,6 +401,13 @@ function renderLoop(): void {
 
   const seaSceneOpen = snap.hud.portIndex === 0xff && !snap.saveLoad && !snap.newGame
     && snap.scene !== 'battle' && snap.scene !== 'duel' && !!snap.sea;
+  // Keep live oil ocean canvas & sea-active class over brief non-combat/non-story sea scan transients
+  // (e.g. a few frames where pollScene reports 'encounter' or snap.sea momentarily null while turning).
+  // Real battle/duel/story/DOS never wait on this hold.
+  if (seaSceneOpen && snap.sea) { lastSeaCanvasHoldAt = now; lastSeaSnapForHold = snap.sea; }
+  const seaCanvasHold = !dosOverlayVisible && snap.hud.portIndex === 0xff && !snap.saveLoad && !snap.newGame
+    && snap.scene !== 'battle' && snap.scene !== 'duel' && snap.scene !== 'story'
+    && (seaSceneOpen || (now - lastSeaCanvasHoldAt < 600));
   const isTransition = !dosOverlayVisible && !snap.covered && snap.fallbackKind === 'transition' && !seaSceneOpen;
   const showRemasterBg = !dosOverlayVisible;
 
@@ -381,9 +422,10 @@ function renderLoop(): void {
   setStageClass('show-fallback', dosOverlayVisible);
   setStageClass('transition-dim', isTransition);
   setStageClass('town-active', isTown);
-  setStageClass('sea-active', showRemasterBg && seaSceneOpen);
+  setStageClass('sea-active', seaCanvasHold);
   setStageClass('battle-active', isBattle);
   setStageClass('duel-active', isDuel);
+  setStageClass('ending-active', !!snap.sessionEnd);
 
   const saver = powerMode === 'saver';
   // Frame budget: static oil panoramas 20fps in saver (40fps smooth); dynamic sea/battle/duel ~24fps (45fps smooth).
@@ -410,17 +452,21 @@ function renderLoop(): void {
 
   if (glDue) {
     lastGlDrawAt = now;
-    if (isTown) {
+    if (snap.sessionEnd) {
+      lastBackdropKey = snap.sessionEnd.backdropKey;
+      renderer.render(snap.sessionEnd.backdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
+    } else if (isTown) {
       lastBackdropKey = snap.townBackdropKey;
       if (snap.hud.portIndex !== lastPrefetchedPort) {
         lastPrefetchedPort = snap.hud.portIndex;
         renderer.prefetch([snap.townBackdropKey, 'harbor', 'tavern', 'market']);
       }
       renderer.render(snap.townBackdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
-    } else if (showRemasterBg && seaSceneOpen && snap.sea) {
+    } else if (seaCanvasHold && (snap.sea || lastSeaSnapForHold)) {
       // Always render the live ocean while in sea context (never flash a static oil panorama mid-sail)
+      const seaRenderSnap = snap.sea ?? lastSeaSnapForHold!;
       renderer.setRenderSize(1280, 720);
-      lastSeaLabels = seaRen.render(renderer.getWebGLRenderer(), snap, snap.sea, timeSec, dt, false);
+      lastSeaLabels = seaRen.render(renderer.getWebGLRenderer(), snap, seaRenderSnap, timeSec, dt, false);
     } else if (isBattle && snap.battle) {
       renderer.setRenderSize(1280, 720);
       battleIso.render(renderer.getWebGLRenderer(), snap, snap.battle, timeSec, false);
@@ -431,6 +477,10 @@ function renderLoop(): void {
     } else {
       const key = snap.covered ? snap.backdropKey : lastBackdropKey;
       if (snap.covered) lastBackdropKey = key;
+      if (snap.covered && key !== lastPrefetchedBackdropKey) {
+        lastPrefetchedBackdropKey = key;
+        renderer.prefetch([key]);
+      }
       renderer.render(key, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
     }
   }
@@ -545,6 +595,8 @@ async function runAutoBootToTitle(): Promise<void> {
   isFallbackVisible: () => dosOverlayVisible,
   isBootCompleted: () => bootCompleted,
   tapKey: (code: number, holdMs = 80) => input.tapKey(code, holdMs),
+  cancelNewGameMacro: () => { input.cancelMacro(); },
+  ingestTestEvents: (events: any[]) => { model.ingest(events); },
   setTouchPadVisible: (v: boolean | null) => {
     touchPad.setUserOverride(v);
     overlay.setTouchPadActive(Boolean(v));
@@ -572,7 +624,10 @@ async function start(): Promise<void> {
     observe: true,
     // Direct MAIN.EXE boot (same as kernel reference trace_run): skips KOUKAI2.COM launcher and
     // OPEN.EXE intro ship animation entirely while still loading FMDRV sound driver and UW2TRACE TSR.
-    autoexec: 'UW2TRACE.COM\nFMDRV.COM\nMAIN.EXE',
+    autoexec: 'UW2TRACE.COM\nENDIPC.COM\nFMDRV.COM\nMAIN.EXE',
+    // Pass explicit tools list so observer TSR is still staged alongside the int 0x65 mailbox TSR
+    // (passing tools overrides bootKernel's default ['uw2trace.com']).
+    tools: ['uw2trace.com', 'endipc.com'],
     // Batch 2: fixed 12000 cycles for faster emulation on remaster pages only (URL ?cycles= overrides;
     // /kernel/ defaultConf keeps 'auto'). URL 'cycles' is read back in defaultConf with higher priority.
     cycles: 'fixed 12000',

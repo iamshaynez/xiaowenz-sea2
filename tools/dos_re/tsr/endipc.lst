@@ -1,0 +1,169 @@
+     1                                  ; ENDIPC.COM -- int 0x65 mailbox compatibility shim for direct MAIN.EXE autoexec.
+     2                                  ;
+     3                                  ; Original KOUKAI2.COM stays resident and hooks int 0x65 as an IPC mailbox between
+     4                                  ; MAIN.EXE's game_over (0FEA:77AF) and END.EXE:
+     5                                  ;   AH=0: returns AX = status_word
+     6                                  ;   AH=1: copies 21 bytes from CX:BX (segment in CX, offset in BX) into mailbox string buffer
+     7                                  ;   AH=2: returns CX:BX pointing to the 21-byte mailbox string buffer
+     8                                  ;   AH=3..8: if AL==0 write BX into slot[AH-3], else read AX = slot[AH-3]
+     9                                  ;   AH>=9: ignored (no-op iret)
+    10                                  ; Remaster autoexec runs MAIN.EXE directly without KOUKAI2.COM, leaving IVT[0x65]=0000:0000
+    11                                  ; (verified by live probe: swi(0x65) jumps to physical 0x0000 and corrupts stack).
+    12                                  ; Loading this tiny resident COM before MAIN.EXE restores the exact official mailbox semantics,
+    13                                  ; keeping MAIN.EXE byte-identical and game rules unchanged. TS side reads it strictly read-only.
+    14                                  
+    15                                  bits 16
+    16                                  org 0x100
+    17                                  
+    18                                  start:
+    19 00000000 E9C100                      jmp init
+    20 00000003 90                          nop
+    21                                  
+    22                                  align 4
+    23                                  ipc_magic:
+    24 00000004 454E4450                    db 'ENDP'                 ; 0x104..0x107 magic ASCII 'ENDP'
+    25                                  ipc_ver:
+    26 00000008 0100                        dw 1                      ; 0x108 version
+    27                                  ipc_flags:
+    28 0000000A 0000                        dw 0                      ; 0x10A bit0=armed(1), bit1=received-write(3)
+    29                                  ipc_seq:
+    30 0000000C 0000                        dw 0                      ; 0x10C increments on every accepted write
+    31                                  ipc_status:
+    32 0000000E 0000                        dw 0                      ; 0x10E word returned by AH=0
+    33                                  ipc_slots:
+    34 00000010 0000<rep 9h>                times 9 dw 0              ; 0x110..0x121 slot[0..8] for AH=3..8 (AH=3 -> slot0 @0x110)
+    35                                  ipc_str:
+    36 00000022 00<rep 18h>                 times 24 db 0             ; 0x122..0x139 21-byte string buffer (AH=1 writes 21B here)
+    37                                  
+    38                                  %define S_FLAGS  0x10A
+    39                                  %define S_SEQ    0x10C
+    40                                  %define S_STATUS 0x10E
+    41                                  %define S_SLOTS  0x110
+    42                                  %define S_STR    0x122
+    43                                  
+    44                                  %if S_FLAGS != 0x10A
+    45                                      %error "layout drift S_FLAGS"
+    46                                  %endif
+    47                                  %if S_SLOTS != 0x110
+    48                                      %error "layout drift S_SLOTS"
+    49                                  %endif
+    50                                  %if S_STR != 0x122
+    51                                      %error "layout drift S_STR"
+    52                                  %endif
+    53                                  
+    54                                  int65_handler:
+    55 0000003A 06                          push es
+    56 0000003B 53                          push bx
+    57 0000003C 80FC09                      cmp ah, 9
+    58 0000003F 7311                        jae .exit2
+    59 00000041 80FC03                      cmp ah, 3
+    60 00000044 730F                        jae .slot_op
+    61                                  
+    62 00000046 53                          push bx
+    63 00000047 88E3                        mov bl, ah
+    64 00000049 30FF                        xor bh, bh
+    65 0000004B D1E3                        shl bx, 1
+    66 0000004D 2EFFA7[BE00]                jmp word [cs:bx + jump_lo]
+    67                                  
+    68                                  .exit2:
+    69 00000052 5B                          pop bx
+    70 00000053 07                          pop es
+    71 00000054 CF                          iret
+    72                                  
+    73                                  .slot_op:
+    74 00000055 80EC03                      sub ah, 3
+    75 00000058 56                          push si
+    76 00000059 51                          push cx
+    77 0000005A BE1001                      mov si, S_SLOTS
+    78 0000005D 88E1                        mov cl, ah
+    79 0000005F 30ED                        xor ch, ch
+    80 00000061 D1E1                        shl cx, 1
+    81 00000063 01CE                        add si, cx
+    82 00000065 3C00                        cmp al, 0
+    83 00000067 7408                        je .write_slot
+    84 00000069 2E8B04                      mov ax, [cs:si]
+    85 0000006C 59                          pop cx
+    86 0000006D 5E                          pop si
+    87 0000006E 5B                          pop bx
+    88 0000006F 07                          pop es
+    89 00000070 CF                          iret
+    90                                  .write_slot:
+    91 00000071 2E891C                      mov [cs:si], bx
+    92 00000074 2EFF060C01                  inc word [cs:S_SEQ]
+    93 00000079 2EC7060A010300              mov word [cs:S_FLAGS], 3
+    94 00000080 59                          pop cx
+    95 00000081 5E                          pop si
+    96 00000082 5B                          pop bx
+    97 00000083 07                          pop es
+    98 00000084 CF                          iret
+    99                                  
+   100                                  icase0:
+   101 00000085 2EA10E01                    mov ax, [cs:S_STATUS]
+   102 00000089 5B                          pop bx
+   103 0000008A 5B                          pop bx
+   104 0000008B 07                          pop es
+   105 0000008C CF                          iret
+   106                                  
+   107                                  icase1:
+   108 0000008D 5B                          pop bx
+   109 0000008E 1E                          push ds
+   110 0000008F 8ED9                        mov ds, cx
+   111 00000091 56                          push si
+   112 00000092 57                          push di
+   113 00000093 51                          push cx
+   114 00000094 89DE                        mov si, bx
+   115 00000096 BF2201                      mov di, S_STR
+   116 00000099 0E                          push cs
+   117 0000009A 07                          pop es
+   118 0000009B B91500                      mov cx, 21
+   119 0000009E FC                          cld
+   120 0000009F F3A4                        rep movsb
+   121 000000A1 59                          pop cx
+   122 000000A2 5F                          pop di
+   123 000000A3 5E                          pop si
+   124 000000A4 1F                          pop ds
+   125 000000A5 2EFF060C01                  inc word [cs:S_SEQ]
+   126 000000AA 2EC7060A010300              mov word [cs:S_FLAGS], 3
+   127 000000B1 5B                          pop bx
+   128 000000B2 07                          pop es
+   129 000000B3 CF                          iret
+   130                                  
+   131                                  icase2:
+   132 000000B4 5B                          pop bx
+   133 000000B5 8CC9                        mov cx, cs
+   134 000000B7 BB2201                      mov bx, S_STR
+   135 000000BA 58                          pop ax
+   136 000000BB 07                          pop es
+   137 000000BC CF                          iret
+   138                                  
+   139 000000BD 90                      align 2
+   140                                  jump_lo:
+   141 000000BE [8500][8D00][B400]          dw icase0, icase1, icase2
+   142                                  init:
+   143 000000C4 8CC8                        mov ax, cs
+   144 000000C6 8ED8                        mov ds, ax
+   145 000000C8 2EC7060A010100              mov word [cs:S_FLAGS], 1
+   146                                  
+   147 000000CF 1E                          push ds
+   148 000000D0 31C0                        xor ax, ax
+   149 000000D2 8EC0                        mov es, ax
+   150 000000D4 B8[3A00]                    mov ax, int65_handler
+   151 000000D7 26A39401                    mov [es:0x194], ax
+   152 000000DB 268C0E9601                  mov [es:0x196], cs
+   153 000000E0 1F                          pop ds
+   154                                  
+   155 000000E1 B409                        mov ah, 9
+   156 000000E3 BA[ED00]                    mov dx, msg_ok
+   157 000000E6 CD21                        int 0x21
+   158                                  
+   159 000000E8 BA[ED00]                    mov dx, resident_end
+   160 000000EB CD27                        int 0x27
+   161                                  
+   162                                  resident_end:
+   163                                  
+   164                                  msg_ok:
+   165 000000ED 454E44495043207631-         db 'ENDIPC v1: int 65h mailbox resident$', 0
+   165 000000F6 3A20696E7420363568-
+   165 000000FF 206D61696C626F7820-
+   165 00000108 7265736964656E7424-
+   165 00000111 00                 

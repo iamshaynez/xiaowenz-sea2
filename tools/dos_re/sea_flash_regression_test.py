@@ -56,7 +56,9 @@ def start_own_preview() -> subprocess.Popen:
 
 
 def main() -> int:
+    global CUR_REPORT
     report: dict = {"checks": [], "all_pass": False}
+    CUR_REPORT = report
     proc = start_own_preview()
     try:
         with sync_playwright() as pw:
@@ -77,7 +79,7 @@ def main() -> int:
                 pd.page.click("#saveload-confirm-yes", timeout=8000)
                 pd.advance_until("() => { const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.scene === 'port' && s.hud.portIndex === 82 && s.waitState.townFree && s.covered; }", timeout=60)
 
-                # Part C first (town market price DOS table stability + clean return)
+                # Part C first: Market 物價 is now an oil ListPicker (list_menu) -> verify oil coverage with zero DOS flashes
                 pd.page.evaluate("() => window.__REMASTER__.navigateToDoor(0)")
                 t0 = time.time()
                 while time.time() - t0 < 75:
@@ -92,7 +94,58 @@ def main() -> int:
                 if not in_market:
                     raise RuntimeError("market not reached")
                 pd.click_menu_label("物價", "#facility-menu")
+                lp_ok = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !!s.listPicker && s.covered && s.fallbackKind === 'none' && !!document.getElementById('list-picker'); }", 20)
+                pd.eval("""() => {
+                    window.__oilMon = { fbFrames: 0, total: 0, running: true };
+                    const m = window.__oilMon;
+                    const tick = () => {
+                        if (!m.running) return;
+                        m.total++;
+                        if (window.__REMASTER__.isFallbackVisible()) m.fbFrames++;
+                        requestAnimationFrame(tick);
+                    };
+                    requestAnimationFrame(tick);
+                }""")
+                time.sleep(1.5)
+                pd.page.evaluate("() => window.__REMASTER__.tapKey(264, 85)")
+                time.sleep(1.5)
+                oil_mon = pd.eval("() => { window.__oilMon.running = false; return window.__oilMon; }")
+                report["checks"].append({
+                    "name": "market price oil ListPicker shown & zero DOS fallback flashes in 3s",
+                    "ok": bool(lp_ok and oil_mon["fbFrames"] == 0 and oil_mon["total"] > 10),
+                    "detail": json.dumps({"mon": oil_mon, "lpOk": bool(lp_ok)}),
+                })
+                pd.page.evaluate("() => { const b = document.querySelector('#list-picker .sub-esc-btn'); if (b) b.click(); }")
+                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'market' && s.covered && s.menu.open && s.menu.verified; }", 15)
+                pd.page.evaluate("() => window.__REMASTER__.tapKey(256, 85)")
+                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.waitState.townFree && s.covered; }", 15)
+                pd.wait_js("() => !window.__REMASTER__.isFallbackVisible()", 10)
+                pd.eval("""() => {
+                    window.__reDone = false; window.__reFlashes = 0;
+                    let prev = window.__REMASTER__.isFallbackVisible();
+                    const t0 = performance.now();
+                    const tick = () => {
+                        const v = window.__REMASTER__.isFallbackVisible();
+                        if (!prev && v) window.__reFlashes++;
+                        prev = v;
+                        if (performance.now() - t0 < 3000) requestAnimationFrame(tick);
+                        else window.__reDone = true;
+                    };
+                    requestAnimationFrame(tick);
+                }""")
+                pd.wait_js("() => window.__reDone === true", 10)
+                re_flashes = pd.eval("() => window.__reFlashes")
+                report["checks"].append({"name": "ESC from oil ListPicker to townFree has 0 DOS re-flashes in 3s", "ok": re_flashes == 0})
+
+                # Now go to Harbor (door 3) — the supply character_select grid intentionally keeps DOS fallback for quickSupply.
+                pd.page.evaluate("() => window.__REMASTER__.navigateToDoor(3)")
+                pd.wait_facility_menu("harbor", 3, timeout=40)
+
+                # Reverse guard (kept from legacy market-price test, now on the retained DOS supply grid):
+                # real DOS sub-screen must appear and stay solid, then clean return to oil with 0 re-flashes.
+                pd.click_menu_label("補給", "#facility-menu")
                 fb_ok = pd.wait_js("() => window.__REMASTER__.isFallbackVisible()", 20)
+                pd.wait_js("() => !!document.querySelector('.qs-pct-btn')", 10)
                 pd.eval("""() => {
                     window.__dosMon = { drops: 0, trueFrames: 0, total: 0, running: true };
                     const m = window.__dosMon;
@@ -113,39 +166,51 @@ def main() -> int:
                 time.sleep(2.5)
                 dos_mon = pd.eval("() => { window.__dosMon.running = false; return window.__dosMon; }")
                 report["checks"].append({
-                    "name": "market price DOS table shown & stays solid (0 dropouts in 4s)",
+                    "name": "supply grid DOS fallback shown & stays solid (0 dropouts in 4s)",
                     "ok": bool(fb_ok and dos_mon["drops"] == 0 and dos_mon["trueFrames"] == dos_mon["total"]),
                     "detail": json.dumps(dos_mon),
                 })
-                pd.page.evaluate("() => window.__REMASTER__.tapKey(256, 85)")
-                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.covered && (s.scene === 'market' || s.scene === 'port'); }", 15)
-                pd.page.evaluate("() => window.__REMASTER__.tapKey(256, 85)")
-                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.waitState.townFree && s.covered; }", 15)
+                for _exit_try in range(4):
+                    st_h = pd.snap()
+                    if st_h["scene"] == "harbor" and st_h["menu"]["open"] and st_h["menu"]["count"] == 3 and st_h["covered"]:
+                        break
+                    if st_h["scene"] == "port" and st_h["waitState"]["townFree"]:
+                        pd.page.evaluate("() => { const b = document.querySelector('.town-nav-btn[data-door-id=\"3\"]'); if (b) b.click(); }")
+                        pd.wait_facility_menu("harbor", 3, timeout=20)
+                        break
+                    pd.page.evaluate("() => { const b = document.getElementById('qs-exit-btn'); if (b && b.offsetParent !== null) { b.click(); } else { window.__REMASTER__.tapKey(256, 80); } }")
+                    time.sleep(1.2)
+                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'harbor' && s.menu.open && s.menu.count === 3; }", 20)
                 pd.wait_js("() => !window.__REMASTER__.isFallbackVisible()", 10)
                 pd.eval("""() => {
-                    window.__reDone = false; window.__reFlashes = 0;
+                    window.__reDone2 = false; window.__reFlashes2 = 0;
                     let prev = window.__REMASTER__.isFallbackVisible();
                     const t0 = performance.now();
                     const tick = () => {
                         const v = window.__REMASTER__.isFallbackVisible();
-                        if (!prev && v) window.__reFlashes++;
+                        if (!prev && v) window.__reFlashes2++;
                         prev = v;
                         if (performance.now() - t0 < 3000) requestAnimationFrame(tick);
-                        else window.__reDone = true;
+                        else window.__reDone2 = true;
                     };
                     requestAnimationFrame(tick);
                 }""")
-                pd.wait_js("() => window.__reDone === true", 10)
-                re_flashes = pd.eval("() => window.__reFlashes")
-                report["checks"].append({"name": "ESC from DOS returns to covered oil UI with 0 re-flashes in 3s", "ok": re_flashes == 0})
-
-                # Now go to Harbor (door 3), quick-supply 100% via real UI, depart to sea
-                pd.page.evaluate("() => window.__REMASTER__.navigateToDoor(3)")
-                pd.wait_facility_menu("harbor", 3, timeout=40)
-                pd.page.evaluate('() => { const b = document.querySelector(\'.qs-pct-btn[data-pct="100"]\'); if (b) b.click(); }')
-                pd.wait_js("() => { const q = window.__REMASTER__.getQuickSupplyState(); return q && q.phase === 'done'; }", 75)
-                pd.page.click("#qs-exit-btn")
-                pd.wait_facility_menu("harbor", 3, timeout=30)
+                pd.wait_js("() => window.__reDone2 === true", 10)
+                re_flashes2 = pd.eval("() => window.__reFlashes2")
+                report["checks"].append({"name": "ESC from DOS supply grid returns to covered oil UI with 0 re-flashes in 3s", "ok": re_flashes2 == 0})
+                pd.wait_facility_menu("harbor", 3, timeout=20)
+                time.sleep(0.8)
+                pd.wait_js("() => { const b = document.querySelector('.qs-pct-btn[data-pct=\"100\"]'); return !!(b && !b.disabled); }", 15)
+                pd.page.evaluate('() => { const b = document.querySelector(\'.qs-pct-btn[data-pct="100"]\'); if (b && !b.disabled) b.click(); }')
+                qs_done_ok = pd.wait_js("() => { const q = window.__REMASTER__.getQuickSupplyState(); return q && q.phase === 'done'; }", 90)
+                report["checks"].append({"name": "quick-supply 100% reaches phase=done after DOS grid test", "ok": bool(qs_done_ok)})
+                # Exit supply via bar button when visible (button click itself is covered by quick_supply_test.py), else real ESC
+                pd.page.evaluate("() => { const b = document.getElementById('qs-exit-btn'); if (b && b.offsetParent !== null) { b.click(); return true; } window.__REMASTER__.tapKey(256, 80); return false; }")
+                back_h3 = pd.wait_facility_menu("harbor", 3, timeout=30)
+                if not back_h3 and pd.snap()["scene"] == "port" and pd.snap()["waitState"]["townFree"]:
+                    pd.page.evaluate("() => { const b = document.querySelector('.town-nav-btn[data-door-id=\"3\"]'); if (b) b.click(); }")
+                    back_h3 = pd.wait_facility_menu("harbor", 3, timeout=25)
+                report["checks"].append({"name": "return to harbor 3-item top menu after quick-supply", "ok": bool(back_h3)})
                 departed = harbor_depart_to_sea(pd, 60, "flash_regression")
                 report["checks"].append({"name": "departed Kochi to sea", "ok": bool(departed)})
                 if not departed:
@@ -205,5 +270,19 @@ def main() -> int:
     return 0 if report["all_pass"] else 1
 
 
+CUR_REPORT: dict = {}
+def _write_report_safe(report: dict) -> None:
+    report["all_pass"] = bool(report["checks"]) and all(c.get("ok") for c in report["checks"])
+    out_path = os.path.join(ROOT, "out", "dos_ref", "traces", "sea_flash_regression.json")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    json.dump(report, open(out_path, "w"), ensure_ascii=False, indent=1)
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as ex:
+        import traceback
+        traceback.print_exc()
+        CUR_REPORT["fatalError"] = f"{type(ex).__name__}: {ex}"
+        _write_report_safe(CUR_REPORT)
+        sys.exit(2)

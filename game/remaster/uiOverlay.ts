@@ -7,7 +7,7 @@
  * movement). We never wipe innerHTML on timer/blink ticks.
  */
 import { Key } from '../kernel/boot';
-import { resolvePortraitAsset } from './assets';
+import { resolvePortraitAsset, OIL_CATALOG, sceneColorUrl, shipCardImageUrl, discoveryInfo, END_THEATER_SLIDES, doorIconImageUrl, keeperImageUrlForBlock, supplyIconImageUrl } from './assets';
 import type { ActiveRoute } from './autoWalk';
 import type { InputGate } from './inputGate';
 import type { SeaCruiseState } from './seaPilot';
@@ -33,6 +33,7 @@ export interface OverlayCallbacks {
   onStartHeroDirect?: (heroIndex: number) => void;
   onQuickSupplyRun?: (pct: number, scope: 'all' | 'flagship') => void;
   onQuickSupplyCancel?: () => void;
+  onInfoViewerRowSelect?: (absIndex: number) => void;
   onSupplyEsc?: () => void;
   onCancelAutoWalk: () => void;
   onUseDosNameGrid?: (allow: boolean) => void;
@@ -43,6 +44,8 @@ export interface OverlayCallbacks {
   onPauseSeaCruise?: (pause: boolean) => void;
   onCancelSeaCruise?: () => void;
   getDiscoveredPortsForSea?: () => Array<{ id: number; name: string; x: number; y: number; cultureRegion: number; distance: number }>;
+  onEndingSlideStep?: (delta: number) => void;
+  onReturnToTitle?: () => void;
 }
 
 const DOOR_ORDER = [3, 0, 1, 2, 4, 8, 6, 9, 10, 5, 7, 11];
@@ -69,207 +72,137 @@ type HotspotPoint = { leftPct: number; topPct: number; label?: string };
 /** Measured landmark hotspots per generated backdrop key (doorId -> position in % of painting). */
 /** Measured landmark hotspots per generated backdrop key (doorId -> position in % of painting). */
 const TOWN_HOTSPOTS_BY_BACKDROP: Record<string, Record<number, HotspotPoint>> = {
-  city_aden: {
-    0: { leftPct: 56, topPct: 54, label: '市集' }, 1: { leftPct: 28, topPct: 46, label: '酒館' }, 2: { leftPct: 23, topPct: 60, label: '造船廠' },
-    3: { leftPct: 23, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 30, label: '旅店' }, 5: { leftPct: 80, topPct: 13, label: '皇宮' },
-    6: { leftPct: 44, topPct: 43, label: '事務所' }, 7: { leftPct: 37, topPct: 32, label: '民宅' }, 8: { leftPct: 78, topPct: 50, label: '銀行' },
-    9: { leftPct: 90, topPct: 63, label: '商店' }, 10: { leftPct: 18, topPct: 26, label: '教會' }, 11: { leftPct: 28, topPct: 24, label: '占卜師' },
-  },
-  city_amsterdam: {
-    0: { leftPct: 56, topPct: 62, label: '市集' }, 1: { leftPct: 30, topPct: 36, label: '酒館' }, 2: { leftPct: 15, topPct: 50, label: '造船廠' },
-    3: { leftPct: 28, topPct: 63, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 30, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 52, topPct: 45, label: '事務所' }, 7: { leftPct: 52, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 43, label: '銀行' },
-    9: { leftPct: 86, topPct: 76, label: '商店' }, 10: { leftPct: 38, topPct: 16, label: '教會' }, 11: { leftPct: 25, topPct: 18, label: '占卜師' },
-  },
-  city_antwerp: {
-    0: { leftPct: 55, topPct: 47, label: '市集' }, 1: { leftPct: 22, topPct: 36, label: '酒館' }, 2: { leftPct: 23, topPct: 60, label: '造船廠' },
-    3: { leftPct: 28, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 42, topPct: 44, label: '旅店' }, 5: { leftPct: 44, topPct: 16, label: '皇宮' },
-    6: { leftPct: 80, topPct: 20, label: '事務所' }, 7: { leftPct: 64, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 38, label: '銀行' },
-    9: { leftPct: 80, topPct: 56, label: '商店' }, 10: { leftPct: 14, topPct: 16, label: '教會' }, 11: { leftPct: 70, topPct: 64, label: '占卜師' },
-  },
-  city_athens: {
-    0: { leftPct: 60, topPct: 63, label: '市集' }, 1: { leftPct: 75, topPct: 44, label: '酒館' }, 2: { leftPct: 14, topPct: 55, label: '造船廠' },
-    3: { leftPct: 28, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 38, label: '旅店' }, 5: { leftPct: 80, topPct: 13, label: '皇宮' },
-    6: { leftPct: 52, topPct: 45, label: '事務所' }, 7: { leftPct: 48, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 55, label: '銀行' },
-    9: { leftPct: 90, topPct: 82, label: '商店' }, 10: { leftPct: 14, topPct: 23, label: '教會' }, 11: { leftPct: 33, topPct: 19, label: '占卜師' },
-  },
-  city_barcelona: {
-    0: { leftPct: 65, topPct: 65, label: '市集' }, 1: { leftPct: 53, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 35, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 40, topPct: 47, label: '事務所' }, 7: { leftPct: 64, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' },
-    9: { leftPct: 91, topPct: 83, label: '商店' }, 10: { leftPct: 12, topPct: 18, label: '教會' }, 11: { leftPct: 39, topPct: 25, label: '占卜師' },
-  },
-  city_basra: {
-    0: { leftPct: 68, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 58, label: '造船廠' },
-    3: { leftPct: 30, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 63, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' },
-    6: { leftPct: 44, topPct: 47, label: '事務所' }, 7: { leftPct: 44, topPct: 30, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' },
-    9: { leftPct: 88, topPct: 80, label: '商店' }, 10: { leftPct: 12, topPct: 14, label: '教會' }, 11: { leftPct: 30, topPct: 20, label: '占卜師' },
-  },
-  city_genoa: {
-    0: { leftPct: 48, topPct: 58, label: '市集' }, 1: { leftPct: 72, topPct: 45, label: '酒館' }, 2: { leftPct: 26, topPct: 62, label: '造船廠' },
-    3: { leftPct: 23, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 68, topPct: 33, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' },
-    6: { leftPct: 22, topPct: 48, label: '事務所' }, 7: { leftPct: 56, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' },
-    9: { leftPct: 85, topPct: 76, label: '商店' }, 10: { leftPct: 10, topPct: 26, label: '教會' }, 11: { leftPct: 40, topPct: 22, label: '占卜師' },
-  },
-  city_goa: {
-    0: { leftPct: 60, topPct: 58, label: '市集' }, 1: { leftPct: 24, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 48, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 66, topPct: 36, label: '旅店' }, 5: { leftPct: 78, topPct: 14, label: '皇宮' },
-    6: { leftPct: 42, topPct: 47, label: '事務所' }, 7: { leftPct: 50, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 42, label: '銀行' },
-    9: { leftPct: 86, topPct: 76, label: '商店' }, 10: { leftPct: 20, topPct: 25, label: '教會' }, 11: { leftPct: 38, topPct: 20, label: '占卜師' },
-  },
-  city_hamburg: {
-    0: { leftPct: 55, topPct: 52, label: '市集' }, 1: { leftPct: 20, topPct: 40, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 38, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 44, topPct: 42, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' },
-    6: { leftPct: 48, topPct: 24, label: '事務所' }, 7: { leftPct: 65, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' },
-    9: { leftPct: 92, topPct: 78, label: '商店' }, 10: { leftPct: 25, topPct: 16, label: '教會' }, 11: { leftPct: 40, topPct: 22, label: '占卜師' },
-  },
-  city_havana: {
-    0: { leftPct: 70, topPct: 64, label: '市集' }, 1: { leftPct: 56, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 50, topPct: 38, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 18, topPct: 44, label: '事務所' }, 7: { leftPct: 36, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 48, label: '銀行' },
-    9: { leftPct: 90, topPct: 78, label: '商店' }, 10: { leftPct: 20, topPct: 24, label: '教會' }, 11: { leftPct: 72, topPct: 14, label: '占卜師' },
-  },
-  city_macau: {
-    0: { leftPct: 56, topPct: 66, label: '市集' }, 1: { leftPct: 30, topPct: 48, label: '酒館' }, 2: { leftPct: 12, topPct: 54, label: '造船廠' },
-    3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 65, topPct: 48, label: '旅店' }, 5: { leftPct: 80, topPct: 20, label: '皇宮' },
-    6: { leftPct: 68, topPct: 24, label: '事務所' }, 7: { leftPct: 62, topPct: 20, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' },
-    9: { leftPct: 88, topPct: 78, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 43, topPct: 25, label: '占卜師' },
-  },
-  city_malacca: {
-    0: { leftPct: 46, topPct: 45, label: '市集' }, 1: { leftPct: 26, topPct: 40, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 32, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 70, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' },
-    6: { leftPct: 78, topPct: 62, label: '事務所' }, 7: { leftPct: 56, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' },
-    9: { leftPct: 90, topPct: 82, label: '商店' }, 10: { leftPct: 24, topPct: 18, label: '教會' }, 11: { leftPct: 14, topPct: 20, label: '占卜師' },
-  },
-  city_marseille: {
-    0: { leftPct: 60, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' },
-    3: { leftPct: 23, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 12, label: '皇宮' },
-    6: { leftPct: 42, topPct: 47, label: '事務所' }, 7: { leftPct: 62, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' },
-    9: { leftPct: 90, topPct: 78, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 28, topPct: 28, label: '占卜師' },
-  },
-  city_naples: {
-    0: { leftPct: 64, topPct: 62, label: '市集' }, 1: { leftPct: 50, topPct: 52, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' },
-    3: { leftPct: 32, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 38, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 24, topPct: 48, label: '事務所' }, 7: { leftPct: 62, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' },
-    9: { leftPct: 88, topPct: 82, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 40, topPct: 20, label: '占卜師' },
-  },
-  city_quanzhou: {
-    0: { leftPct: 60, topPct: 60, label: '市集' }, 1: { leftPct: 76, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 32, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' },
-    6: { leftPct: 52, topPct: 42, label: '事務所' }, 7: { leftPct: 56, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 58, label: '銀行' },
-    9: { leftPct: 92, topPct: 82, label: '商店' }, 10: { leftPct: 24, topPct: 18, label: '教會' }, 11: { leftPct: 33, topPct: 24, label: '占卜師' },
-  },
-  city_santodomingo: {
-    0: { leftPct: 58, topPct: 58, label: '市集' }, 1: { leftPct: 20, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 23, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 54, topPct: 34, label: '旅店' }, 5: { leftPct: 78, topPct: 20, label: '皇宮' },
-    6: { leftPct: 42, topPct: 46, label: '事務所' }, 7: { leftPct: 34, topPct: 30, label: '民宅' }, 8: { leftPct: 80, topPct: 62, label: '銀行' },
-    9: { leftPct: 68, topPct: 84, label: '商店' }, 10: { leftPct: 14, topPct: 24, label: '教會' }, 11: { leftPct: 32, topPct: 18, label: '占卜師' },
-  },
-  city_seville: {
-    0: { leftPct: 62, topPct: 64, label: '市集' }, 1: { leftPct: 18, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 28, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 70, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' },
-    6: { leftPct: 40, topPct: 42, label: '事務所' }, 7: { leftPct: 56, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' },
-    9: { leftPct: 90, topPct: 84, label: '商店' }, 10: { leftPct: 14, topPct: 26, label: '教會' }, 11: { leftPct: 27, topPct: 19, label: '占卜師' },
-  },
-  region_0_med_a: {
-    0: { leftPct: 72, topPct: 60, label: '市集' }, 1: { leftPct: 36, topPct: 32, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' },
-    3: { leftPct: 26, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 78, topPct: 32, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 58, topPct: 42, label: '事務所' }, 7: { leftPct: 62, topPct: 22, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' },
-    9: { leftPct: 86, topPct: 84, label: '商店' }, 10: { leftPct: 20, topPct: 16, label: '教會' }, 11: { leftPct: 6, topPct: 20, label: '占卜師' },
-  },
-  region_0_north: {
-    0: { leftPct: 68, topPct: 68, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 23, topPct: 72, label: '造船廠' },
-    3: { leftPct: 26, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 46, label: '旅店' }, 5: { leftPct: 80, topPct: 20, label: '皇宮' },
-    6: { leftPct: 52, topPct: 52, label: '事務所' }, 7: { leftPct: 54, topPct: 34, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' },
-    9: { leftPct: 92, topPct: 86, label: '商店' }, 10: { leftPct: 22, topPct: 20, label: '教會' }, 11: { leftPct: 44, topPct: 22, label: '占卜師' },
-  },
-  region_1_mideast_a: {
-    0: { leftPct: 62, topPct: 62, label: '市集' }, 1: { leftPct: 42, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' },
-    3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 72, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' },
-    6: { leftPct: 24, topPct: 52, label: '事務所' }, 7: { leftPct: 56, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' },
-    9: { leftPct: 88, topPct: 84, label: '商店' }, 10: { leftPct: 18, topPct: 28, label: '教會' }, 11: { leftPct: 36, topPct: 22, label: '占卜師' },
-  },
-  region_1_mideast_b: {
-    0: { leftPct: 66, topPct: 56, label: '市集' }, 1: { leftPct: 34, topPct: 40, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' },
-    3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 66, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 46, topPct: 48, label: '事務所' }, 7: { leftPct: 50, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' },
-    9: { leftPct: 88, topPct: 72, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 6, topPct: 24, label: '占卜師' },
-  },
-  region_2_africa_a: {
-    0: { leftPct: 80, topPct: 56, label: '市集' }, 1: { leftPct: 36, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 30, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 70, topPct: 36, label: '旅店' }, 5: { leftPct: 62, topPct: 24, label: '皇宮' },
-    6: { leftPct: 64, topPct: 56, label: '事務所' }, 7: { leftPct: 50, topPct: 38, label: '民宅' }, 8: { leftPct: 92, topPct: 72, label: '銀行' },
-    9: { leftPct: 90, topPct: 88, label: '商店' }, 10: { leftPct: 34, topPct: 24, label: '教會' }, 11: { leftPct: 20, topPct: 33, label: '占卜師' },
-  },
-  region_2_africa_b: {
-    0: { leftPct: 70, topPct: 60, label: '市集' }, 1: { leftPct: 14, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 32, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 44, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' },
-    6: { leftPct: 48, topPct: 50, label: '事務所' }, 7: { leftPct: 62, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 54, label: '銀行' },
-    9: { leftPct: 86, topPct: 86, label: '商店' }, 10: { leftPct: 24, topPct: 24, label: '教會' }, 11: { leftPct: 38, topPct: 26, label: '占卜師' },
-  },
-  region_3_india_a: {
-    0: { leftPct: 46, topPct: 62, label: '市集' }, 1: { leftPct: 28, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 34, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' },
-    6: { leftPct: 66, topPct: 48, label: '事務所' }, 7: { leftPct: 64, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' },
-    9: { leftPct: 88, topPct: 78, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 36, topPct: 20, label: '占卜師' },
-  },
-  region_3_india_b: {
-    0: { leftPct: 78, topPct: 54, label: '市集' }, 1: { leftPct: 18, topPct: 52, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 32, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 80, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' },
-    6: { leftPct: 42, topPct: 52, label: '事務所' }, 7: { leftPct: 46, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' },
-    9: { leftPct: 84, topPct: 86, label: '商店' }, 10: { leftPct: 22, topPct: 24, label: '教會' }, 11: { leftPct: 62, topPct: 24, label: '占卜師' },
-  },
-  region_4_seasia_a: {
-    0: { leftPct: 62, topPct: 60, label: '市集' }, 1: { leftPct: 72, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' },
-    3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 48, label: '旅店' }, 5: { leftPct: 78, topPct: 24, label: '皇宮' },
-    6: { leftPct: 26, topPct: 48, label: '事務所' }, 7: { leftPct: 60, topPct: 34, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' },
-    9: { leftPct: 86, topPct: 80, label: '商店' }, 10: { leftPct: 24, topPct: 22, label: '教會' }, 11: { leftPct: 42, topPct: 24, label: '占卜師' },
-  },
-  region_5_eastasia_a: {
-    0: { leftPct: 68, topPct: 62, label: '市集' }, 1: { leftPct: 32, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' },
-    3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 44, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' },
-    6: { leftPct: 20, topPct: 56, label: '事務所' }, 7: { leftPct: 64, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 58, label: '銀行' },
-    9: { leftPct: 92, topPct: 80, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 38, topPct: 16, label: '占卜師' },
-  },
-  region_6_newworld_a: {
-    0: { leftPct: 62, topPct: 58, label: '市集' }, 1: { leftPct: 18, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' },
-    3: { leftPct: 30, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 32, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 42, topPct: 50, label: '事務所' }, 7: { leftPct: 42, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' },
-    9: { leftPct: 82, topPct: 86, label: '商店' }, 10: { leftPct: 18, topPct: 14, label: '教會' }, 11: { leftPct: 38, topPct: 22, label: '占卜師' },
-  },
-  region_6_newworld_b: {
-    0: { leftPct: 68, topPct: 60, label: '市集' }, 1: { leftPct: 16, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' },
-    3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' },
-    6: { leftPct: 44, topPct: 52, label: '事務所' }, 7: { leftPct: 56, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' },
-    9: { leftPct: 86, topPct: 84, label: '商店' }, 10: { leftPct: 28, topPct: 22, label: '教會' }, 11: { leftPct: 18, topPct: 24, label: '占卜師' },
-  },
-  supply_village_arid: {
-    0: { leftPct: 38, topPct: 68, label: '補給場' }, 1: { leftPct: 23, topPct: 66, label: '酒館' }, 2: { leftPct: 23, topPct: 78, label: '造船廠' },
-    3: { leftPct: 28, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 50, label: '旅店' }, 5: { leftPct: 56, topPct: 42, label: '瞭望台' },
-    6: { leftPct: 72, topPct: 56, label: '營地帳屋' }, 7: { leftPct: 62, topPct: 72, label: '民宅' }, 8: { leftPct: 44, topPct: 44, label: '儲物棚' },
-    9: { leftPct: 62, topPct: 62, label: '商店' }, 10: { leftPct: 62, topPct: 46, label: '小祠' }, 11: { leftPct: 28, topPct: 44, label: '占卜師' },
-  },
-  supply_village_east: {
-    0: { leftPct: 32, topPct: 68, label: '補給場' }, 1: { leftPct: 42, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 72, label: '造船廠' },
-    3: { leftPct: 24, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 50, label: '旅店' }, 5: { leftPct: 52, topPct: 34, label: '瞭望台' },
-    6: { leftPct: 64, topPct: 42, label: '營地帳屋' }, 7: { leftPct: 80, topPct: 50, label: '民宅' }, 8: { leftPct: 72, topPct: 66, label: '儲物棚' },
-    9: { leftPct: 86, topPct: 78, label: '商店' }, 10: { leftPct: 80, topPct: 56, label: '小祠' }, 11: { leftPct: 12, topPct: 50, label: '占卜師' },
-  },
-  supply_village_newworld: {
-    0: { leftPct: 42, topPct: 64, label: '補給場' }, 1: { leftPct: 48, topPct: 46, label: '酒館' }, 2: { leftPct: 24, topPct: 66, label: '造船廠' },
-    3: { leftPct: 36, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 56, label: '旅店' }, 5: { leftPct: 76, topPct: 24, label: '瞭望台' },
-    6: { leftPct: 68, topPct: 46, label: '營地帳屋' }, 7: { leftPct: 62, topPct: 80, label: '民宅' }, 8: { leftPct: 72, topPct: 64, label: '儲物棚' },
-    9: { leftPct: 50, topPct: 68, label: '商店' }, 10: { leftPct: 46, topPct: 38, label: '小祠' }, 11: { leftPct: 80, topPct: 48, label: '占卜師' },
-  },
-  supply_village_west: {
-    0: { leftPct: 52, topPct: 66, label: '補給場' }, 1: { leftPct: 32, topPct: 48, label: '酒館' }, 2: { leftPct: 24, topPct: 70, label: '造船廠' },
-    3: { leftPct: 40, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 56, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '瞭望台' },
-    6: { leftPct: 42, topPct: 52, label: '營地帳屋' }, 7: { leftPct: 66, topPct: 58, label: '民宅' }, 8: { leftPct: 44, topPct: 44, label: '儲物棚' },
-    9: { leftPct: 62, topPct: 68, label: '商店' }, 10: { leftPct: 70, topPct: 42, label: '小祠' }, 11: { leftPct: 22, topPct: 38, label: '占卜師' },
-  },
+  city_aden: { 0: { leftPct: 56, topPct: 54, label: '市集' }, 1: { leftPct: 28, topPct: 46, label: '酒館' }, 2: { leftPct: 23, topPct: 60, label: '造船廠' }, 3: { leftPct: 23, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 30, label: '旅店' }, 5: { leftPct: 80, topPct: 13, label: '皇宮' }, 6: { leftPct: 44, topPct: 43, label: '事務所' }, 7: { leftPct: 37, topPct: 32, label: '民宅' }, 8: { leftPct: 78, topPct: 50, label: '銀行' }, 9: { leftPct: 90, topPct: 63, label: '商店' }, 10: { leftPct: 18, topPct: 26, label: '教會' }, 11: { leftPct: 28, topPct: 24, label: '占卜師' } },
+  city_amsterdam: { 0: { leftPct: 56, topPct: 62, label: '市集' }, 1: { leftPct: 30, topPct: 36, label: '酒館' }, 2: { leftPct: 15, topPct: 50, label: '造船廠' }, 3: { leftPct: 28, topPct: 63, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 30, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 52, topPct: 45, label: '事務所' }, 7: { leftPct: 52, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 43, label: '銀行' }, 9: { leftPct: 86, topPct: 76, label: '商店' }, 10: { leftPct: 38, topPct: 16, label: '教會' }, 11: { leftPct: 25, topPct: 18, label: '占卜師' } },
+  city_antwerp: { 0: { leftPct: 55, topPct: 47, label: '市集' }, 1: { leftPct: 22, topPct: 36, label: '酒館' }, 2: { leftPct: 23, topPct: 60, label: '造船廠' }, 3: { leftPct: 28, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 42, topPct: 44, label: '旅店' }, 5: { leftPct: 44, topPct: 16, label: '皇宮' }, 6: { leftPct: 80, topPct: 20, label: '事務所' }, 7: { leftPct: 64, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 38, label: '銀行' }, 9: { leftPct: 80, topPct: 56, label: '商店' }, 10: { leftPct: 14, topPct: 16, label: '教會' }, 11: { leftPct: 70, topPct: 64, label: '占卜師' } },
+  city_athens: { 0: { leftPct: 44, topPct: 56, label: '市集' }, 1: { leftPct: 23, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 85, label: '造船廠' }, 3: { leftPct: 40, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 62, topPct: 44, label: '旅店' }, 5: { leftPct: 74, topPct: 20, label: '皇宮' }, 6: { leftPct: 74, topPct: 60, label: '事務所' }, 7: { leftPct: 52, topPct: 38, label: '民宅' }, 8: { leftPct: 32, topPct: 46, label: '銀行' }, 9: { leftPct: 54, topPct: 68, label: '商店' }, 10: { leftPct: 14, topPct: 26, label: '教會' }, 11: { leftPct: 34, topPct: 22, label: '占卜師' } },
+  city_barcelona: { 0: { leftPct: 65, topPct: 65, label: '市集' }, 1: { leftPct: 53, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 35, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 40, topPct: 47, label: '事務所' }, 7: { leftPct: 64, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' }, 9: { leftPct: 91, topPct: 83, label: '商店' }, 10: { leftPct: 12, topPct: 18, label: '教會' }, 11: { leftPct: 39, topPct: 25, label: '占卜師' } },
+  city_basra: { 0: { leftPct: 68, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 58, label: '造船廠' }, 3: { leftPct: 30, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 63, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' }, 6: { leftPct: 44, topPct: 47, label: '事務所' }, 7: { leftPct: 44, topPct: 30, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' }, 9: { leftPct: 88, topPct: 80, label: '商店' }, 10: { leftPct: 12, topPct: 14, label: '教會' }, 11: { leftPct: 30, topPct: 20, label: '占卜師' } },
+  city_genoa: { 0: { leftPct: 48, topPct: 58, label: '市集' }, 1: { leftPct: 72, topPct: 45, label: '酒館' }, 2: { leftPct: 26, topPct: 62, label: '造船廠' }, 3: { leftPct: 23, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 68, topPct: 33, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' }, 6: { leftPct: 22, topPct: 48, label: '事務所' }, 7: { leftPct: 56, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' }, 9: { leftPct: 85, topPct: 76, label: '商店' }, 10: { leftPct: 10, topPct: 26, label: '教會' }, 11: { leftPct: 40, topPct: 22, label: '占卜師' } },
+  city_goa: { 0: { leftPct: 60, topPct: 58, label: '市集' }, 1: { leftPct: 24, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 48, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 66, topPct: 36, label: '旅店' }, 5: { leftPct: 78, topPct: 14, label: '皇宮' }, 6: { leftPct: 42, topPct: 47, label: '事務所' }, 7: { leftPct: 50, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 42, label: '銀行' }, 9: { leftPct: 86, topPct: 76, label: '商店' }, 10: { leftPct: 20, topPct: 25, label: '教會' }, 11: { leftPct: 38, topPct: 20, label: '占卜師' } },
+  city_hamburg: { 0: { leftPct: 55, topPct: 52, label: '市集' }, 1: { leftPct: 20, topPct: 40, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 38, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 44, topPct: 42, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' }, 6: { leftPct: 48, topPct: 24, label: '事務所' }, 7: { leftPct: 65, topPct: 25, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' }, 9: { leftPct: 92, topPct: 78, label: '商店' }, 10: { leftPct: 25, topPct: 16, label: '教會' }, 11: { leftPct: 40, topPct: 22, label: '占卜師' } },
+  city_havana: { 0: { leftPct: 70, topPct: 64, label: '市集' }, 1: { leftPct: 56, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 50, topPct: 38, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 18, topPct: 44, label: '事務所' }, 7: { leftPct: 36, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 48, label: '銀行' }, 9: { leftPct: 90, topPct: 78, label: '商店' }, 10: { leftPct: 20, topPct: 24, label: '教會' }, 11: { leftPct: 72, topPct: 14, label: '占卜師' } },
+  city_macau: { 0: { leftPct: 56, topPct: 66, label: '市集' }, 1: { leftPct: 30, topPct: 48, label: '酒館' }, 2: { leftPct: 12, topPct: 54, label: '造船廠' }, 3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 65, topPct: 48, label: '旅店' }, 5: { leftPct: 80, topPct: 20, label: '皇宮' }, 6: { leftPct: 68, topPct: 24, label: '事務所' }, 7: { leftPct: 62, topPct: 20, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' }, 9: { leftPct: 88, topPct: 78, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 43, topPct: 25, label: '占卜師' } },
+  city_malacca: { 0: { leftPct: 44, topPct: 54, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 81, label: '造船廠' }, 3: { leftPct: 42, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 46, topPct: 40, label: '旅店' }, 5: { leftPct: 66, topPct: 26, label: '皇宮' }, 6: { leftPct: 66, topPct: 50, label: '事務所' }, 7: { leftPct: 58, topPct: 38, label: '民宅' }, 8: { leftPct: 22, topPct: 42, label: '銀行' }, 9: { leftPct: 58, topPct: 62, label: '商店' }, 10: { leftPct: 14, topPct: 26, label: '教會' }, 11: { leftPct: 30, topPct: 24, label: '占卜師' } },
+  city_marseille: { 0: { leftPct: 60, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' }, 3: { leftPct: 23, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 12, label: '皇宮' }, 6: { leftPct: 42, topPct: 47, label: '事務所' }, 7: { leftPct: 62, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' }, 9: { leftPct: 90, topPct: 78, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 28, topPct: 28, label: '占卜師' } },
+  city_naples: { 0: { leftPct: 64, topPct: 62, label: '市集' }, 1: { leftPct: 50, topPct: 52, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' }, 3: { leftPct: 32, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 38, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 24, topPct: 48, label: '事務所' }, 7: { leftPct: 62, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' }, 9: { leftPct: 88, topPct: 82, label: '商店' }, 10: { leftPct: 16, topPct: 24, label: '教會' }, 11: { leftPct: 40, topPct: 20, label: '占卜師' } },
+  city_quanzhou: { 0: { leftPct: 60, topPct: 60, label: '市集' }, 1: { leftPct: 76, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 32, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' }, 6: { leftPct: 52, topPct: 42, label: '事務所' }, 7: { leftPct: 56, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 58, label: '銀行' }, 9: { leftPct: 92, topPct: 82, label: '商店' }, 10: { leftPct: 24, topPct: 18, label: '教會' }, 11: { leftPct: 33, topPct: 24, label: '占卜師' } },
+  city_santodomingo: { 0: { leftPct: 58, topPct: 58, label: '市集' }, 1: { leftPct: 20, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 23, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 54, topPct: 34, label: '旅店' }, 5: { leftPct: 78, topPct: 20, label: '皇宮' }, 6: { leftPct: 42, topPct: 46, label: '事務所' }, 7: { leftPct: 34, topPct: 30, label: '民宅' }, 8: { leftPct: 80, topPct: 62, label: '銀行' }, 9: { leftPct: 68, topPct: 84, label: '商店' }, 10: { leftPct: 14, topPct: 24, label: '教會' }, 11: { leftPct: 32, topPct: 18, label: '占卜師' } },
+  city_seville: { 0: { leftPct: 62, topPct: 64, label: '市集' }, 1: { leftPct: 18, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 28, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 70, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' }, 6: { leftPct: 40, topPct: 42, label: '事務所' }, 7: { leftPct: 56, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' }, 9: { leftPct: 90, topPct: 84, label: '商店' }, 10: { leftPct: 14, topPct: 26, label: '教會' }, 11: { leftPct: 27, topPct: 19, label: '占卜師' } },
+  region_0_med_a: { 0: { leftPct: 72, topPct: 60, label: '市集' }, 1: { leftPct: 36, topPct: 32, label: '酒館' }, 2: { leftPct: 23, topPct: 62, label: '造船廠' }, 3: { leftPct: 26, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 78, topPct: 32, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 58, topPct: 42, label: '事務所' }, 7: { leftPct: 62, topPct: 22, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' }, 9: { leftPct: 86, topPct: 84, label: '商店' }, 10: { leftPct: 20, topPct: 16, label: '教會' }, 11: { leftPct: 6, topPct: 20, label: '占卜師' } },
+  region_0_north: { 0: { leftPct: 68, topPct: 68, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 23, topPct: 72, label: '造船廠' }, 3: { leftPct: 26, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 46, label: '旅店' }, 5: { leftPct: 80, topPct: 20, label: '皇宮' }, 6: { leftPct: 52, topPct: 52, label: '事務所' }, 7: { leftPct: 54, topPct: 34, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' }, 9: { leftPct: 92, topPct: 86, label: '商店' }, 10: { leftPct: 22, topPct: 20, label: '教會' }, 11: { leftPct: 44, topPct: 22, label: '占卜師' } },
+  region_1_mideast_a: { 0: { leftPct: 62, topPct: 62, label: '市集' }, 1: { leftPct: 42, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' }, 3: { leftPct: 30, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 72, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' }, 6: { leftPct: 24, topPct: 52, label: '事務所' }, 7: { leftPct: 56, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' }, 9: { leftPct: 88, topPct: 84, label: '商店' }, 10: { leftPct: 18, topPct: 28, label: '教會' }, 11: { leftPct: 36, topPct: 22, label: '占卜師' } },
+  region_1_mideast_b: { 0: { leftPct: 66, topPct: 56, label: '市集' }, 1: { leftPct: 34, topPct: 40, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' }, 3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 66, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 46, topPct: 48, label: '事務所' }, 7: { leftPct: 50, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 46, label: '銀行' }, 9: { leftPct: 88, topPct: 72, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 6, topPct: 24, label: '占卜師' } },
+  region_2_africa_a: { 0: { leftPct: 80, topPct: 56, label: '市集' }, 1: { leftPct: 36, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 30, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 70, topPct: 36, label: '旅店' }, 5: { leftPct: 62, topPct: 24, label: '皇宮' }, 6: { leftPct: 64, topPct: 56, label: '事務所' }, 7: { leftPct: 50, topPct: 38, label: '民宅' }, 8: { leftPct: 92, topPct: 72, label: '銀行' }, 9: { leftPct: 90, topPct: 88, label: '商店' }, 10: { leftPct: 34, topPct: 24, label: '教會' }, 11: { leftPct: 20, topPct: 33, label: '占卜師' } },
+  region_2_africa_b: { 0: { leftPct: 70, topPct: 60, label: '市集' }, 1: { leftPct: 14, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 32, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 44, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' }, 6: { leftPct: 48, topPct: 50, label: '事務所' }, 7: { leftPct: 62, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 54, label: '銀行' }, 9: { leftPct: 86, topPct: 86, label: '商店' }, 10: { leftPct: 24, topPct: 24, label: '教會' }, 11: { leftPct: 38, topPct: 26, label: '占卜師' } },
+  region_3_india_a: { 0: { leftPct: 46, topPct: 62, label: '市集' }, 1: { leftPct: 28, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 34, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 22, label: '皇宮' }, 6: { leftPct: 66, topPct: 48, label: '事務所' }, 7: { leftPct: 64, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' }, 9: { leftPct: 88, topPct: 78, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 36, topPct: 20, label: '占卜師' } },
+  region_3_india_b: { 0: { leftPct: 78, topPct: 54, label: '市集' }, 1: { leftPct: 18, topPct: 52, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 32, topPct: 84, label: '港灣碼頭' }, 4: { leftPct: 80, topPct: 34, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' }, 6: { leftPct: 42, topPct: 52, label: '事務所' }, 7: { leftPct: 46, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 44, label: '銀行' }, 9: { leftPct: 84, topPct: 86, label: '商店' }, 10: { leftPct: 22, topPct: 24, label: '教會' }, 11: { leftPct: 62, topPct: 24, label: '占卜師' } },
+  region_4_seasia_a: { 0: { leftPct: 62, topPct: 60, label: '市集' }, 1: { leftPct: 72, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 64, label: '造船廠' }, 3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 48, label: '旅店' }, 5: { leftPct: 78, topPct: 24, label: '皇宮' }, 6: { leftPct: 26, topPct: 48, label: '事務所' }, 7: { leftPct: 60, topPct: 34, label: '民宅' }, 8: { leftPct: 80, topPct: 56, label: '銀行' }, 9: { leftPct: 86, topPct: 80, label: '商店' }, 10: { leftPct: 24, topPct: 22, label: '教會' }, 11: { leftPct: 42, topPct: 24, label: '占卜師' } },
+  region_5_eastasia_a: { 0: { leftPct: 68, topPct: 62, label: '市集' }, 1: { leftPct: 32, topPct: 44, label: '酒館' }, 2: { leftPct: 23, topPct: 68, label: '造船廠' }, 3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 44, label: '旅店' }, 5: { leftPct: 80, topPct: 18, label: '皇宮' }, 6: { leftPct: 20, topPct: 56, label: '事務所' }, 7: { leftPct: 64, topPct: 24, label: '民宅' }, 8: { leftPct: 80, topPct: 58, label: '銀行' }, 9: { leftPct: 92, topPct: 80, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 38, topPct: 16, label: '占卜師' } },
+  region_6_newworld_a: { 0: { leftPct: 62, topPct: 58, label: '市集' }, 1: { leftPct: 18, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' }, 3: { leftPct: 30, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 32, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 42, topPct: 50, label: '事務所' }, 7: { leftPct: 42, topPct: 28, label: '民宅' }, 8: { leftPct: 80, topPct: 50, label: '銀行' }, 9: { leftPct: 82, topPct: 86, label: '商店' }, 10: { leftPct: 18, topPct: 14, label: '教會' }, 11: { leftPct: 38, topPct: 22, label: '占卜師' } },
+  region_6_newworld_b: { 0: { leftPct: 68, topPct: 60, label: '市集' }, 1: { leftPct: 16, topPct: 48, label: '酒館' }, 2: { leftPct: 23, topPct: 66, label: '造船廠' }, 3: { leftPct: 30, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 36, label: '旅店' }, 5: { leftPct: 80, topPct: 16, label: '皇宮' }, 6: { leftPct: 44, topPct: 52, label: '事務所' }, 7: { leftPct: 56, topPct: 26, label: '民宅' }, 8: { leftPct: 80, topPct: 52, label: '銀行' }, 9: { leftPct: 86, topPct: 84, label: '商店' }, 10: { leftPct: 28, topPct: 22, label: '教會' }, 11: { leftPct: 18, topPct: 24, label: '占卜師' } },
+  supply_village_arid: { 0: { leftPct: 38, topPct: 68, label: '市集' }, 1: { leftPct: 23, topPct: 66, label: '酒館' }, 2: { leftPct: 23, topPct: 78, label: '造船廠' }, 3: { leftPct: 28, topPct: 82, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 50, label: '旅店' }, 5: { leftPct: 56, topPct: 42, label: '皇宮' }, 6: { leftPct: 72, topPct: 56, label: '事務所' }, 7: { leftPct: 62, topPct: 72, label: '民宅' }, 8: { leftPct: 44, topPct: 44, label: '銀行' }, 9: { leftPct: 62, topPct: 62, label: '商店' }, 10: { leftPct: 62, topPct: 46, label: '教會' }, 11: { leftPct: 28, topPct: 44, label: '占卜師' } },
+  supply_village_east: { 0: { leftPct: 32, topPct: 68, label: '市集' }, 1: { leftPct: 42, topPct: 50, label: '酒館' }, 2: { leftPct: 23, topPct: 72, label: '造船廠' }, 3: { leftPct: 24, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 50, label: '旅店' }, 5: { leftPct: 52, topPct: 34, label: '皇宮' }, 6: { leftPct: 64, topPct: 42, label: '事務所' }, 7: { leftPct: 80, topPct: 50, label: '民宅' }, 8: { leftPct: 72, topPct: 66, label: '銀行' }, 9: { leftPct: 86, topPct: 78, label: '商店' }, 10: { leftPct: 80, topPct: 56, label: '教會' }, 11: { leftPct: 12, topPct: 50, label: '占卜師' } },
+  supply_village_newworld: { 0: { leftPct: 42, topPct: 64, label: '市集' }, 1: { leftPct: 48, topPct: 46, label: '酒館' }, 2: { leftPct: 24, topPct: 66, label: '造船廠' }, 3: { leftPct: 36, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 56, label: '旅店' }, 5: { leftPct: 76, topPct: 24, label: '皇宮' }, 6: { leftPct: 68, topPct: 46, label: '事務所' }, 7: { leftPct: 62, topPct: 80, label: '民宅' }, 8: { leftPct: 72, topPct: 64, label: '銀行' }, 9: { leftPct: 50, topPct: 68, label: '商店' }, 10: { leftPct: 46, topPct: 38, label: '教會' }, 11: { leftPct: 80, topPct: 48, label: '占卜師' } },
+  supply_village_west: { 0: { leftPct: 52, topPct: 66, label: '市集' }, 1: { leftPct: 32, topPct: 48, label: '酒館' }, 2: { leftPct: 24, topPct: 70, label: '造船廠' }, 3: { leftPct: 40, topPct: 80, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 56, label: '旅店' }, 5: { leftPct: 80, topPct: 14, label: '皇宮' }, 6: { leftPct: 42, topPct: 52, label: '事務所' }, 7: { leftPct: 66, topPct: 58, label: '民宅' }, 8: { leftPct: 44, topPct: 44, label: '銀行' }, 9: { leftPct: 62, topPct: 68, label: '商店' }, 10: { leftPct: 70, topPct: 42, label: '教會' }, 11: { leftPct: 22, topPct: 38, label: '占卜師' } },
+  city_algiers: { 0: { leftPct: 48, topPct: 42, label: '市集' }, 1: { leftPct: 35, topPct: 45, label: '酒館' }, 2: { leftPct: 26, topPct: 59, label: '造船廠' }, 3: { leftPct: 46, topPct: 53, label: '港灣碼頭' }, 4: { leftPct: 33, topPct: 33, label: '旅店' }, 5: { leftPct: 44, topPct: 17, label: '皇宮' }, 6: { leftPct: 64, topPct: 48, label: '事務所' }, 7: { leftPct: 27, topPct: 22, label: '民宅' }, 8: { leftPct: 64, topPct: 32, label: '銀行' }, 9: { leftPct: 58, topPct: 40, label: '商店' }, 10: { leftPct: 19, topPct: 32, label: '教會' }, 11: { leftPct: 11, topPct: 44, label: '占卜師' } },
+  city_tunis: { 0: { leftPct: 50, topPct: 48, label: '市集' }, 1: { leftPct: 24, topPct: 36, label: '酒館' }, 2: { leftPct: 40, topPct: 62, label: '造船廠' }, 3: { leftPct: 55, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 38, label: '旅店' }, 5: { leftPct: 30, topPct: 52, label: '皇宮' }, 6: { leftPct: 65, topPct: 48, label: '事務所' }, 7: { leftPct: 22, topPct: 22, label: '民宅' }, 8: { leftPct: 58, topPct: 40, label: '銀行' }, 9: { leftPct: 50, topPct: 58, label: '商店' }, 10: { leftPct: 34, topPct: 25, label: '教會' }, 11: { leftPct: 66, topPct: 26, label: '占卜師' } },
+  city_valencia: { 0: { leftPct: 38, topPct: 48, label: '市集' }, 1: { leftPct: 44, topPct: 62, label: '酒館' }, 2: { leftPct: 46, topPct: 71, label: '造船廠' }, 3: { leftPct: 60, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 26, topPct: 42, label: '旅店' }, 5: { leftPct: 62, topPct: 30, label: '皇宮' }, 6: { leftPct: 58, topPct: 44, label: '事務所' }, 7: { leftPct: 40, topPct: 28, label: '民宅' }, 8: { leftPct: 52, topPct: 52, label: '銀行' }, 9: { leftPct: 30, topPct: 56, label: '商店' }, 10: { leftPct: 16, topPct: 22, label: '教會' }, 11: { leftPct: 50, topPct: 24, label: '占卜師' } },
+  city_pisa: { 0: { leftPct: 44, topPct: 46, label: '市集' }, 1: { leftPct: 26, topPct: 48, label: '酒館' }, 2: { leftPct: 24, topPct: 24, label: '造船廠' }, 3: { leftPct: 30, topPct: 32, label: '港灣碼頭' }, 4: { leftPct: 46, topPct: 60, label: '旅店' }, 5: { leftPct: 60, topPct: 36, label: '皇宮' }, 6: { leftPct: 60, topPct: 54, label: '事務所' }, 7: { leftPct: 70, topPct: 48, label: '民宅' }, 8: { leftPct: 40, topPct: 34, label: '銀行' }, 9: { leftPct: 56, topPct: 68, label: '商店' }, 10: { leftPct: 76, topPct: 16, label: '教會' }, 11: { leftPct: 50, topPct: 22, label: '占卜師' } },
+  city_syracuse: { 0: { leftPct: 34, topPct: 44, label: '市集' }, 1: { leftPct: 23, topPct: 59, label: '酒館' }, 2: { leftPct: 42, topPct: 72, label: '造船廠' }, 3: { leftPct: 54, topPct: 56, label: '港灣碼頭' }, 4: { leftPct: 62, topPct: 28, label: '旅店' }, 5: { leftPct: 76, topPct: 18, label: '皇宮' }, 6: { leftPct: 56, topPct: 40, label: '事務所' }, 7: { leftPct: 36, topPct: 30, label: '民宅' }, 8: { leftPct: 26, topPct: 36, label: '銀行' }, 9: { leftPct: 48, topPct: 64, label: '商店' }, 10: { leftPct: 10, topPct: 18, label: '教會' }, 11: { leftPct: 46, topPct: 16, label: '占卜師' } },
+  city_palma: { 0: { leftPct: 48, topPct: 47, label: '市集' }, 1: { leftPct: 56, topPct: 58, label: '酒館' }, 2: { leftPct: 64, topPct: 66, label: '造船廠' }, 3: { leftPct: 42, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 24, topPct: 50, label: '旅店' }, 5: { leftPct: 76, topPct: 24, label: '皇宮' }, 6: { leftPct: 36, topPct: 54, label: '事務所' }, 7: { leftPct: 26, topPct: 36, label: '民宅' }, 8: { leftPct: 62, topPct: 48, label: '銀行' }, 9: { leftPct: 26, topPct: 59, label: '商店' }, 10: { leftPct: 46, topPct: 38, label: '教會' }, 11: { leftPct: 66, topPct: 32, label: '占卜師' } },
+  city_ragusa: { 0: { leftPct: 54, topPct: 36, label: '市集' }, 1: { leftPct: 28, topPct: 52, label: '酒館' }, 2: { leftPct: 18, topPct: 56, label: '造船廠' }, 3: { leftPct: 48, topPct: 56, label: '港灣碼頭' }, 4: { leftPct: 42, topPct: 34, label: '旅店' }, 5: { leftPct: 22, topPct: 36, label: '皇宮' }, 6: { leftPct: 38, topPct: 46, label: '事務所' }, 7: { leftPct: 32, topPct: 22, label: '民宅' }, 8: { leftPct: 64, topPct: 30, label: '銀行' }, 9: { leftPct: 60, topPct: 46, label: '商店' }, 10: { leftPct: 48, topPct: 24, label: '教會' }, 11: { leftPct: 70, topPct: 14, label: '占卜師' } },
+  city_candia: { 0: { leftPct: 62, topPct: 38, label: '市集' }, 1: { leftPct: 30, topPct: 52, label: '酒館' }, 2: { leftPct: 20, topPct: 56, label: '造船廠' }, 3: { leftPct: 52, topPct: 60, label: '港灣碼頭' }, 4: { leftPct: 42, topPct: 52, label: '旅店' }, 5: { leftPct: 76, topPct: 20, label: '皇宮' }, 6: { leftPct: 72, topPct: 44, label: '事務所' }, 7: { leftPct: 40, topPct: 34, label: '民宅' }, 8: { leftPct: 54, topPct: 50, label: '銀行' }, 9: { leftPct: 64, topPct: 56, label: '商店' }, 10: { leftPct: 66, topPct: 22, label: '教會' }, 11: { leftPct: 56, topPct: 14, label: '占卜師' } },
+  city_salonica: { 0: { leftPct: 50, topPct: 48, label: '市集' }, 1: { leftPct: 32, topPct: 58, label: '酒館' }, 2: { leftPct: 22, topPct: 56, label: '造船廠' }, 3: { leftPct: 50, topPct: 58, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 42, label: '旅店' }, 5: { leftPct: 44, topPct: 12, label: '皇宮' }, 6: { leftPct: 60, topPct: 34, label: '事務所' }, 7: { leftPct: 26, topPct: 44, label: '民宅' }, 8: { leftPct: 64, topPct: 43, label: '銀行' }, 9: { leftPct: 64, topPct: 52, label: '商店' }, 10: { leftPct: 44, topPct: 34, label: '教會' }, 11: { leftPct: 28, topPct: 34, label: '占卜師' } },
+  city_jaffa: { 0: { leftPct: 52, topPct: 44, label: '市集' }, 1: { leftPct: 34, topPct: 56, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 48, topPct: 62, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 34, label: '旅店' }, 5: { leftPct: 62, topPct: 14, label: '皇宮' }, 6: { leftPct: 66, topPct: 40, label: '事務所' }, 7: { leftPct: 28, topPct: 43, label: '民宅' }, 8: { leftPct: 44, topPct: 52, label: '銀行' }, 9: { leftPct: 58, topPct: 54, label: '商店' }, 10: { leftPct: 62, topPct: 30, label: '教會' }, 11: { leftPct: 40, topPct: 30, label: '占卜師' } },
+  city_beirut: { 0: { leftPct: 36, topPct: 52, label: '市集' }, 1: { leftPct: 22, topPct: 56, label: '酒館' }, 2: { leftPct: 40, topPct: 71, label: '造船廠' }, 3: { leftPct: 42, topPct: 62, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 36, label: '旅店' }, 5: { leftPct: 62, topPct: 20, label: '皇宮' }, 6: { leftPct: 62, topPct: 36, label: '事務所' }, 7: { leftPct: 46, topPct: 28, label: '民宅' }, 8: { leftPct: 48, topPct: 38, label: '銀行' }, 9: { leftPct: 52, topPct: 52, label: '商店' }, 10: { leftPct: 32, topPct: 18, label: '教會' }, 11: { leftPct: 52, topPct: 16, label: '占卜師' } },
+  city_nicosia: { 0: { leftPct: 44, topPct: 44, label: '市集' }, 1: { leftPct: 26, topPct: 52, label: '酒館' }, 2: { leftPct: 36, topPct: 59, label: '造船廠' }, 3: { leftPct: 48, topPct: 60, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 34, label: '旅店' }, 5: { leftPct: 24, topPct: 38, label: '皇宮' }, 6: { leftPct: 64, topPct: 48, label: '事務所' }, 7: { leftPct: 30, topPct: 26, label: '民宅' }, 8: { leftPct: 56, topPct: 38, label: '銀行' }, 9: { leftPct: 54, topPct: 52, label: '商店' }, 10: { leftPct: 40, topPct: 14, label: '教會' }, 11: { leftPct: 62, topPct: 20, label: '占卜師' } },
+  city_tripoli: { 0: { leftPct: 36, topPct: 38, label: '市集' }, 1: { leftPct: 22, topPct: 54, label: '酒館' }, 2: { leftPct: 56, topPct: 58, label: '造船廠' }, 3: { leftPct: 38, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 34, label: '旅店' }, 5: { leftPct: 44, topPct: 46, label: '皇宮' }, 6: { leftPct: 28, topPct: 46, label: '事務所' }, 7: { leftPct: 52, topPct: 24, label: '民宅' }, 8: { leftPct: 58, topPct: 34, label: '銀行' }, 9: { leftPct: 62, topPct: 48, label: '商店' }, 10: { leftPct: 24, topPct: 26, label: '教會' }, 11: { leftPct: 68, topPct: 22, label: '占卜師' } },
+  city_kaffa: { 0: { leftPct: 38, topPct: 44, label: '市集' }, 1: { leftPct: 44, topPct: 54, label: '酒館' }, 2: { leftPct: 18, topPct: 56, label: '造船廠' }, 3: { leftPct: 40, topPct: 63, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 52, label: '旅店' }, 5: { leftPct: 30, topPct: 22, label: '皇宮' }, 6: { leftPct: 64, topPct: 44, label: '事務所' }, 7: { leftPct: 22, topPct: 34, label: '民宅' }, 8: { leftPct: 54, topPct: 38, label: '銀行' }, 9: { leftPct: 58, topPct: 52, label: '商店' }, 10: { leftPct: 44, topPct: 28, label: '教會' }, 11: { leftPct: 74, topPct: 24, label: '占卜師' } },
+  city_tana: { 0: { leftPct: 44, topPct: 36, label: '市集' }, 1: { leftPct: 28, topPct: 56, label: '酒館' }, 2: { leftPct: 18, topPct: 56, label: '造船廠' }, 3: { leftPct: 44, topPct: 60, label: '港灣碼頭' }, 4: { leftPct: 24, topPct: 44, label: '旅店' }, 5: { leftPct: 34, topPct: 16, label: '皇宮' }, 6: { leftPct: 38, topPct: 48, label: '事務所' }, 7: { leftPct: 26, topPct: 32, label: '民宅' }, 8: { leftPct: 58, topPct: 34, label: '銀行' }, 9: { leftPct: 56, topPct: 50, label: '商店' }, 10: { leftPct: 50, topPct: 22, label: '教會' }, 11: { leftPct: 68, topPct: 20, label: '占卜師' } },
+  city_trebizond: { 0: { leftPct: 56, topPct: 52, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 56, topPct: 66, label: '造船廠' }, 3: { leftPct: 42, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 56, label: '旅店' }, 5: { leftPct: 18, topPct: 30, label: '皇宮' }, 6: { leftPct: 66, topPct: 56, label: '事務所' }, 7: { leftPct: 68, topPct: 44, label: '民宅' }, 8: { leftPct: 44, topPct: 50, label: '銀行' }, 9: { leftPct: 74, topPct: 64, label: '商店' }, 10: { leftPct: 52, topPct: 36, label: '教會' }, 11: { leftPct: 38, topPct: 42, label: '占卜師' } },
+  city_ceuta: { 0: { leftPct: 42, topPct: 48, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 56, topPct: 66, label: '造船廠' }, 3: { leftPct: 44, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 40, label: '旅店' }, 5: { leftPct: 36, topPct: 28, label: '皇宮' }, 6: { leftPct: 64, topPct: 52, label: '事務所' }, 7: { leftPct: 26, topPct: 48, label: '民宅' }, 8: { leftPct: 54, topPct: 42, label: '銀行' }, 9: { leftPct: 68, topPct: 62, label: '商店' }, 10: { leftPct: 24, topPct: 32, label: '教會' }, 11: { leftPct: 56, topPct: 24, label: '占卜師' } },
+  city_bordeaux: { 0: { leftPct: 42, topPct: 65, label: '市集' }, 1: { leftPct: 24, topPct: 59, label: '酒館' }, 2: { leftPct: 62, topPct: 72, label: '造船廠' }, 3: { leftPct: 48, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 50, topPct: 53, label: '旅店' }, 5: { leftPct: 28, topPct: 24, label: '皇宮' }, 6: { leftPct: 64, topPct: 44, label: '事務所' }, 7: { leftPct: 46, topPct: 44, label: '民宅' }, 8: { leftPct: 60, topPct: 54, label: '銀行' }, 9: { leftPct: 34, topPct: 57, label: '商店' }, 10: { leftPct: 36, topPct: 48, label: '教會' }, 11: { leftPct: 54, topPct: 34, label: '占卜師' } },
+  city_nantes: { 0: { leftPct: 38, topPct: 52, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 60, topPct: 60, label: '造船廠' }, 3: { leftPct: 44, topPct: 62, label: '港灣碼頭' }, 4: { leftPct: 26, topPct: 44, label: '旅店' }, 5: { leftPct: 12, topPct: 24, label: '皇宮' }, 6: { leftPct: 58, topPct: 42, label: '事務所' }, 7: { leftPct: 28, topPct: 24, label: '民宅' }, 8: { leftPct: 44, topPct: 30, label: '銀行' }, 9: { leftPct: 54, topPct: 52, label: '商店' }, 10: { leftPct: 50, topPct: 18, label: '教會' }, 11: { leftPct: 62, topPct: 24, label: '占卜師' } },
+  city_bristol: { 0: { leftPct: 46, topPct: 54, label: '市集' }, 1: { leftPct: 40, topPct: 64, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 56, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 52, label: '旅店' }, 5: { leftPct: 50, topPct: 38, label: '皇宮' }, 6: { leftPct: 62, topPct: 58, label: '事務所' }, 7: { leftPct: 74, topPct: 50, label: '民宅' }, 8: { leftPct: 56, topPct: 48, label: '銀行' }, 9: { leftPct: 66, topPct: 67, label: '商店' }, 10: { leftPct: 68, topPct: 24, label: '教會' }, 11: { leftPct: 76, topPct: 34, label: '占卜師' } },
+  city_dublin: { 0: { leftPct: 32, topPct: 52, label: '市集' }, 1: { leftPct: 40, topPct: 72, label: '酒館' }, 2: { leftPct: 45, topPct: 80, label: '造船廠' }, 3: { leftPct: 50, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 20, topPct: 44, label: '旅店' }, 5: { leftPct: 44, topPct: 47, label: '皇宮' }, 6: { leftPct: 49, topPct: 55, label: '事務所' }, 7: { leftPct: 16, topPct: 56, label: '民宅' }, 8: { leftPct: 42, topPct: 38, label: '銀行' }, 9: { leftPct: 40, topPct: 63, label: '商店' }, 10: { leftPct: 24, topPct: 32, label: '教會' }, 11: { leftPct: 8, topPct: 44, label: '占卜師' } },
+  city_copenhagen: { 0: { leftPct: 44, topPct: 54, label: '市集' }, 1: { leftPct: 40, topPct: 72, label: '酒館' }, 2: { leftPct: 64, topPct: 64, label: '造船廠' }, 3: { leftPct: 56, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 40, label: '旅店' }, 5: { leftPct: 18, topPct: 28, label: '皇宮' }, 6: { leftPct: 56, topPct: 56, label: '事務所' }, 7: { leftPct: 18, topPct: 54, label: '民宅' }, 8: { leftPct: 33, topPct: 48, label: '銀行' }, 9: { leftPct: 48, topPct: 64, label: '商店' }, 10: { leftPct: 38, topPct: 30, label: '教會' }, 11: { leftPct: 54, topPct: 40, label: '占卜師' } },
+  city_oslo: { 0: { leftPct: 48, topPct: 56, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 74, label: '造船廠' }, 3: { leftPct: 46, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 26, topPct: 44, label: '旅店' }, 5: { leftPct: 36, topPct: 26, label: '皇宮' }, 6: { leftPct: 60, topPct: 48, label: '事務所' }, 7: { leftPct: 44, topPct: 38, label: '民宅' }, 8: { leftPct: 36, topPct: 46, label: '銀行' }, 9: { leftPct: 56, topPct: 64, label: '商店' }, 10: { leftPct: 56, topPct: 32, label: '教會' }, 11: { leftPct: 68, topPct: 40, label: '占卜師' } },
+  city_stockholm: { 0: { leftPct: 46, topPct: 68, label: '市集' }, 1: { leftPct: 24, topPct: 56, label: '酒館' }, 2: { leftPct: 60, topPct: 84, label: '造船廠' }, 3: { leftPct: 50, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 76, label: '旅店' }, 5: { leftPct: 62, topPct: 32, label: '皇宮' }, 6: { leftPct: 72, topPct: 66, label: '事務所' }, 7: { leftPct: 64, topPct: 58, label: '民宅' }, 8: { leftPct: 58, topPct: 66, label: '銀行' }, 9: { leftPct: 66, topPct: 76, label: '商店' }, 10: { leftPct: 36, topPct: 58, label: '教會' }, 11: { leftPct: 48, topPct: 48, label: '占卜師' } },
+  city_lubeck: { 0: { leftPct: 44, topPct: 44, label: '市集' }, 1: { leftPct: 23, topPct: 59, label: '酒館' }, 2: { leftPct: 52, topPct: 66, label: '造船廠' }, 3: { leftPct: 40, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 54, label: '旅店' }, 5: { leftPct: 26, topPct: 44, label: '皇宮' }, 6: { leftPct: 66, topPct: 48, label: '事務所' }, 7: { leftPct: 38, topPct: 32, label: '民宅' }, 8: { leftPct: 58, topPct: 38, label: '銀行' }, 9: { leftPct: 56, topPct: 56, label: '商店' }, 10: { leftPct: 18, topPct: 18, label: '教會' }, 11: { leftPct: 54, topPct: 16, label: '占卜師' } },
+  city_gdansk: { 0: { leftPct: 46, topPct: 46, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 56, topPct: 65, label: '造船廠' }, 3: { leftPct: 40, topPct: 62, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 35, label: '旅店' }, 5: { leftPct: 56, topPct: 44, label: '皇宮' }, 6: { leftPct: 30, topPct: 52, label: '事務所' }, 7: { leftPct: 28, topPct: 38, label: '民宅' }, 8: { leftPct: 62, topPct: 36, label: '銀行' }, 9: { leftPct: 52, topPct: 56, label: '商店' }, 10: { leftPct: 68, topPct: 20, label: '教會' }, 11: { leftPct: 40, topPct: 26, label: '占卜師' } },
+  city_riga: { 0: { leftPct: 46, topPct: 50, label: '市集' }, 1: { leftPct: 23, topPct: 59, label: '酒館' }, 2: { leftPct: 56, topPct: 71, label: '造船廠' }, 3: { leftPct: 42, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 58, label: '旅店' }, 5: { leftPct: 18, topPct: 26, label: '皇宮' }, 6: { leftPct: 66, topPct: 54, label: '事務所' }, 7: { leftPct: 28, topPct: 44, label: '民宅' }, 8: { leftPct: 56, topPct: 38, label: '銀行' }, 9: { leftPct: 56, topPct: 62, label: '商店' }, 10: { leftPct: 38, topPct: 32, label: '教會' }, 11: { leftPct: 64, topPct: 30, label: '占卜師' } },
+  city_bergen: { 0: { leftPct: 64, topPct: 62, label: '市集' }, 1: { leftPct: 34, topPct: 58, label: '酒館' }, 2: { leftPct: 40, topPct: 66, label: '造船廠' }, 3: { leftPct: 54, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 44, topPct: 56, label: '旅店' }, 5: { leftPct: 64, topPct: 36, label: '皇宮' }, 6: { leftPct: 72, topPct: 54, label: '事務所' }, 7: { leftPct: 54, topPct: 59, label: '民宅' }, 8: { leftPct: 58, topPct: 50, label: '銀行' }, 9: { leftPct: 69, topPct: 70, label: '商店' }, 10: { leftPct: 76, topPct: 40, label: '教會' }, 11: { leftPct: 46, topPct: 34, label: '占卜師' } },
+  city_caracas: { 0: { leftPct: 48, topPct: 62, label: '市集' }, 1: { leftPct: 40, topPct: 70, label: '酒館' }, 2: { leftPct: 50, topPct: 76, label: '造船廠' }, 3: { leftPct: 40, topPct: 79, label: '港灣碼頭' }, 4: { leftPct: 26, topPct: 52, label: '旅店' }, 5: { leftPct: 28, topPct: 32, label: '皇宮' }, 6: { leftPct: 58, topPct: 68, label: '事務所' }, 7: { leftPct: 38, topPct: 56, label: '民宅' }, 8: { leftPct: 62, topPct: 52, label: '銀行' }, 9: { leftPct: 68, topPct: 62, label: '商店' }, 10: { leftPct: 52, topPct: 42, label: '教會' }, 11: { leftPct: 66, topPct: 26, label: '占卜師' } },
+  city_cartagena: { 0: { leftPct: 46, topPct: 52, label: '市集' }, 1: { leftPct: 22, topPct: 56, label: '酒館' }, 2: { leftPct: 56, topPct: 72, label: '造船廠' }, 3: { leftPct: 40, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 46, label: '旅店' }, 5: { leftPct: 20, topPct: 42, label: '皇宮' }, 6: { leftPct: 58, topPct: 44, label: '事務所' }, 7: { leftPct: 38, topPct: 36, label: '民宅' }, 8: { leftPct: 32, topPct: 58, label: '銀行' }, 9: { leftPct: 66, topPct: 56, label: '商店' }, 10: { leftPct: 64, topPct: 26, label: '教會' }, 11: { leftPct: 48, topPct: 28, label: '占卜師' } },
+  city_margarita: { 0: { leftPct: 48, topPct: 56, label: '市集' }, 1: { leftPct: 30, topPct: 44, label: '酒館' }, 2: { leftPct: 26, topPct: 59, label: '造船廠' }, 3: { leftPct: 60, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 39, label: '旅店' }, 5: { leftPct: 68, topPct: 38, label: '皇宮' }, 6: { leftPct: 20, topPct: 46, label: '事務所' }, 7: { leftPct: 44, topPct: 42, label: '民宅' }, 8: { leftPct: 56, topPct: 30, label: '銀行' }, 9: { leftPct: 38, topPct: 56, label: '商店' }, 10: { leftPct: 44, topPct: 30, label: '教會' }, 11: { leftPct: 22, topPct: 18, label: '占卜師' } },
+  city_panama: { 0: { leftPct: 56, topPct: 48, label: '市集' }, 1: { leftPct: 14, topPct: 38, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 54, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 32, label: '旅店' }, 5: { leftPct: 74, topPct: 30, label: '皇宮' }, 6: { leftPct: 48, topPct: 40, label: '事務所' }, 7: { leftPct: 60, topPct: 20, label: '民宅' }, 8: { leftPct: 68, topPct: 44, label: '銀行' }, 9: { leftPct: 44, topPct: 54, label: '商店' }, 10: { leftPct: 38, topPct: 26, label: '教會' }, 11: { leftPct: 24, topPct: 24, label: '占卜師' } },
+  city_portobelo: { 0: { leftPct: 48, topPct: 50, label: '市集' }, 1: { leftPct: 40, topPct: 68, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 54, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 46, label: '旅店' }, 5: { leftPct: 20, topPct: 34, label: '皇宮' }, 6: { leftPct: 62, topPct: 46, label: '事務所' }, 7: { leftPct: 68, topPct: 32, label: '民宅' }, 8: { leftPct: 56, topPct: 30, label: '銀行' }, 9: { leftPct: 66, topPct: 56, label: '商店' }, 10: { leftPct: 34, topPct: 24, label: '教會' }, 11: { leftPct: 74, topPct: 42, label: '占卜師' } },
+  city_veracruz: { 0: { leftPct: 62, topPct: 50, label: '市集' }, 1: { leftPct: 14, topPct: 42, label: '酒館' }, 2: { leftPct: 28, topPct: 59, label: '造船廠' }, 3: { leftPct: 62, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 24, topPct: 50, label: '旅店' }, 5: { leftPct: 74, topPct: 22, label: '皇宮' }, 6: { leftPct: 52, topPct: 56, label: '事務所' }, 7: { leftPct: 58, topPct: 32, label: '民宅' }, 8: { leftPct: 72, topPct: 42, label: '銀行' }, 9: { leftPct: 42, topPct: 62, label: '商店' }, 10: { leftPct: 40, topPct: 34, label: '教會' }, 11: { leftPct: 18, topPct: 26, label: '占卜師' } },
+  city_jamaica: { 0: { leftPct: 32, topPct: 58, label: '市集' }, 1: { leftPct: 14, topPct: 54, label: '酒館' }, 2: { leftPct: 40, topPct: 68, label: '造船廠' }, 3: { leftPct: 52, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 40, label: '旅店' }, 5: { leftPct: 32, topPct: 28, label: '皇宮' }, 6: { leftPct: 58, topPct: 56, label: '事務所' }, 7: { leftPct: 56, topPct: 32, label: '民宅' }, 8: { leftPct: 68, topPct: 48, label: '銀行' }, 9: { leftPct: 40, topPct: 48, label: '商店' }, 10: { leftPct: 26, topPct: 42, label: '教會' }, 11: { leftPct: 74, topPct: 36, label: '占卜師' } },
+  city_guatemala: { 0: { leftPct: 56, topPct: 48, label: '市集' }, 1: { leftPct: 36, topPct: 56, label: '酒館' }, 2: { leftPct: 26, topPct: 59, label: '造船廠' }, 3: { leftPct: 44, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 20, topPct: 48, label: '旅店' }, 5: { leftPct: 66, topPct: 44, label: '皇宮' }, 6: { leftPct: 64, topPct: 58, label: '事務所' }, 7: { leftPct: 52, topPct: 32, label: '民宅' }, 8: { leftPct: 42, topPct: 38, label: '銀行' }, 9: { leftPct: 74, topPct: 52, label: '商店' }, 10: { leftPct: 28, topPct: 24, label: '教會' }, 11: { leftPct: 76, topPct: 32, label: '占卜師' } },
+  city_pernambuco: { 0: { leftPct: 54, topPct: 34, label: '市集' }, 1: { leftPct: 14, topPct: 40, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 52, topPct: 58, label: '港灣碼頭' }, 4: { leftPct: 28, topPct: 44, label: '旅店' }, 5: { leftPct: 76, topPct: 32, label: '皇宮' }, 6: { leftPct: 66, topPct: 38, label: '事務所' }, 7: { leftPct: 64, topPct: 24, label: '民宅' }, 8: { leftPct: 48, topPct: 44, label: '銀行' }, 9: { leftPct: 36, topPct: 52, label: '商店' }, 10: { leftPct: 48, topPct: 14, label: '教會' }, 11: { leftPct: 20, topPct: 28, label: '占卜師' } },
+  city_rio: { 0: { leftPct: 58, topPct: 42, label: '市集' }, 1: { leftPct: 24, topPct: 38, label: '酒館' }, 2: { leftPct: 32, topPct: 56, label: '造船廠' }, 3: { leftPct: 54, topPct: 60, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 44, label: '旅店' }, 5: { leftPct: 44, topPct: 14, label: '皇宮' }, 6: { leftPct: 74, topPct: 38, label: '事務所' }, 7: { leftPct: 66, topPct: 28, label: '民宅' }, 8: { leftPct: 72, topPct: 48, label: '銀行' }, 9: { leftPct: 46, topPct: 52, label: '商店' }, 10: { leftPct: 56, topPct: 28, label: '教會' }, 11: { leftPct: 76, topPct: 22, label: '占卜師' } },
+  city_maracaibo: { 0: { leftPct: 48, topPct: 60, label: '市集' }, 1: { leftPct: 36, topPct: 54, label: '酒館' }, 2: { leftPct: 23, topPct: 59, label: '造船廠' }, 3: { leftPct: 40, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 44, label: '旅店' }, 5: { leftPct: 26, topPct: 50, label: '皇宮' }, 6: { leftPct: 68, topPct: 56, label: '事務所' }, 7: { leftPct: 64, topPct: 36, label: '民宅' }, 8: { leftPct: 58, topPct: 64, label: '銀行' }, 9: { leftPct: 44, topPct: 42, label: '商店' }, 10: { leftPct: 18, topPct: 28, label: '教會' }, 11: { leftPct: 44, topPct: 28, label: '占卜師' } },
+  city_santiago: { 0: { leftPct: 46, topPct: 54, label: '市集' }, 1: { leftPct: 24, topPct: 50, label: '酒館' }, 2: { leftPct: 24, topPct: 59, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 44, label: '旅店' }, 5: { leftPct: 50, topPct: 24, label: '皇宮' }, 6: { leftPct: 68, topPct: 44, label: '事務所' }, 7: { leftPct: 42, topPct: 34, label: '民宅' }, 8: { leftPct: 60, topPct: 36, label: '銀行' }, 9: { leftPct: 58, topPct: 62, label: '商店' }, 10: { leftPct: 24, topPct: 24, label: '教會' }, 11: { leftPct: 74, topPct: 30, label: '占卜師' } },
+  city_cayenne: { 0: { leftPct: 46, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 76, label: '造船廠' }, 3: { leftPct: 46, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 22, topPct: 50, label: '旅店' }, 5: { leftPct: 64, topPct: 46, label: '皇宮' }, 6: { leftPct: 56, topPct: 58, label: '事務所' }, 7: { leftPct: 26, topPct: 30, label: '民宅' }, 8: { leftPct: 48, topPct: 44, label: '銀行' }, 9: { leftPct: 34, topPct: 54, label: '商店' }, 10: { leftPct: 36, topPct: 42, label: '教會' }, 11: { leftPct: 14, topPct: 36, label: '占卜師' } },
+  city_madera: { 0: { leftPct: 40, topPct: 60, label: '市集' }, 1: { leftPct: 24, topPct: 59, label: '酒館' }, 2: { leftPct: 14, topPct: 56, label: '造船廠' }, 3: { leftPct: 40, topPct: 78, label: '港灣碼頭' }, 4: { leftPct: 64, topPct: 60, label: '旅店' }, 5: { leftPct: 58, topPct: 46, label: '皇宮' }, 6: { leftPct: 68, topPct: 44, label: '事務所' }, 7: { leftPct: 34, topPct: 52, label: '民宅' }, 8: { leftPct: 46, topPct: 68, label: '銀行' }, 9: { leftPct: 60, topPct: 72, label: '商店' }, 10: { leftPct: 48, topPct: 40, label: '教會' }, 11: { leftPct: 76, topPct: 56, label: '占卜師' } },
+  city_santacruz: { 0: { leftPct: 44, topPct: 46, label: '市集' }, 1: { leftPct: 28, topPct: 52, label: '酒館' }, 2: { leftPct: 40, topPct: 70, label: '造船廠' }, 3: { leftPct: 48, topPct: 62, label: '港灣碼頭' }, 4: { leftPct: 64, topPct: 44, label: '旅店' }, 5: { leftPct: 22, topPct: 40, label: '皇宮' }, 6: { leftPct: 66, topPct: 56, label: '事務所' }, 7: { leftPct: 58, topPct: 34, label: '民宅' }, 8: { leftPct: 54, topPct: 50, label: '銀行' }, 9: { leftPct: 38, topPct: 56, label: '商店' }, 10: { leftPct: 46, topPct: 28, label: '教會' }, 11: { leftPct: 76, topPct: 44, label: '占卜師' } },
+  city_sanjorge: { 0: { leftPct: 38, topPct: 42, label: '市集' }, 1: { leftPct: 24, topPct: 52, label: '酒館' }, 2: { leftPct: 34, topPct: 59, label: '造船廠' }, 3: { leftPct: 48, topPct: 64, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 32, label: '旅店' }, 5: { leftPct: 62, topPct: 20, label: '皇宮' }, 6: { leftPct: 68, topPct: 42, label: '事務所' }, 7: { leftPct: 74, topPct: 28, label: '民宅' }, 8: { leftPct: 54, topPct: 46, label: '銀行' }, 9: { leftPct: 64, topPct: 56, label: '商店' }, 10: { leftPct: 44, topPct: 30, label: '教會' }, 11: { leftPct: 14, topPct: 28, label: '占卜師' } },
+  city_bissau: { 0: { leftPct: 44, topPct: 48, label: '市集' }, 1: { leftPct: 28, topPct: 58, label: '酒館' }, 2: { leftPct: 18, topPct: 56, label: '造船廠' }, 3: { leftPct: 40, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 46, topPct: 34, label: '旅店' }, 5: { leftPct: 24, topPct: 46, label: '皇宮' }, 6: { leftPct: 58, topPct: 42, label: '事務所' }, 7: { leftPct: 58, topPct: 32, label: '民宅' }, 8: { leftPct: 34, topPct: 38, label: '銀行' }, 9: { leftPct: 56, topPct: 54, label: '商店' }, 10: { leftPct: 74, topPct: 44, label: '教會' }, 11: { leftPct: 14, topPct: 36, label: '占卜師' } },
+  city_luanda: { 0: { leftPct: 46, topPct: 56, label: '市集' }, 1: { leftPct: 24, topPct: 52, label: '酒館' }, 2: { leftPct: 40, topPct: 77, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 40, label: '旅店' }, 5: { leftPct: 26, topPct: 28, label: '皇宮' }, 6: { leftPct: 62, topPct: 36, label: '事務所' }, 7: { leftPct: 52, topPct: 44, label: '民宅' }, 8: { leftPct: 66, topPct: 56, label: '銀行' }, 9: { leftPct: 58, topPct: 66, label: '商店' }, 10: { leftPct: 74, topPct: 46, label: '教會' }, 11: { leftPct: 44, topPct: 24, label: '占卜師' } },
+  city_arguim: { 0: { leftPct: 36, topPct: 42, label: '市集' }, 1: { leftPct: 20, topPct: 56, label: '酒館' }, 2: { leftPct: 40, topPct: 77, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 30, topPct: 52, label: '旅店' }, 5: { leftPct: 46, topPct: 38, label: '皇宮' }, 6: { leftPct: 48, topPct: 54, label: '事務所' }, 7: { leftPct: 64, topPct: 36, label: '民宅' }, 8: { leftPct: 64, topPct: 52, label: '銀行' }, 9: { leftPct: 70, topPct: 66, label: '商店' }, 10: { leftPct: 58, topPct: 44, label: '教會' }, 11: { leftPct: 24, topPct: 34, label: '占卜師' } },
+  city_bathurst: { 0: { leftPct: 46, topPct: 48, label: '市集' }, 1: { leftPct: 24, topPct: 58, label: '酒館' }, 2: { leftPct: 40, topPct: 71, label: '造船廠' }, 3: { leftPct: 45, topPct: 79, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 38, label: '旅店' }, 5: { leftPct: 24, topPct: 46, label: '皇宮' }, 6: { leftPct: 60, topPct: 42, label: '事務所' }, 7: { leftPct: 48, topPct: 32, label: '民宅' }, 8: { leftPct: 60, topPct: 60, label: '銀行' }, 9: { leftPct: 40, topPct: 62, label: '商店' }, 10: { leftPct: 74, topPct: 38, label: '教會' }, 11: { leftPct: 14, topPct: 34, label: '占卜師' } },
+  city_timbuktu: { 0: { leftPct: 50, topPct: 54, label: '市集' }, 1: { leftPct: 28, topPct: 50, label: '酒館' }, 2: { leftPct: 42, topPct: 70, label: '造船廠' }, 3: { leftPct: 26, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 68, topPct: 36, label: '旅店' }, 5: { leftPct: 22, topPct: 28, label: '皇宮' }, 6: { leftPct: 76, topPct: 48, label: '事務所' }, 7: { leftPct: 32, topPct: 36, label: '民宅' }, 8: { leftPct: 62, topPct: 44, label: '銀行' }, 9: { leftPct: 64, topPct: 62, label: '商店' }, 10: { leftPct: 50, topPct: 22, label: '教會' }, 11: { leftPct: 12, topPct: 44, label: '占卜師' } },
+  city_abidjan: { 0: { leftPct: 46, topPct: 48, label: '市集' }, 1: { leftPct: 24, topPct: 54, label: '酒館' }, 2: { leftPct: 34, topPct: 59, label: '造船廠' }, 3: { leftPct: 46, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 26, label: '旅店' }, 5: { leftPct: 66, topPct: 32, label: '皇宮' }, 6: { leftPct: 56, topPct: 38, label: '事務所' }, 7: { leftPct: 20, topPct: 42, label: '民宅' }, 8: { leftPct: 34, topPct: 38, label: '銀行' }, 9: { leftPct: 60, topPct: 56, label: '商店' }, 10: { leftPct: 62, topPct: 20, label: '教會' }, 11: { leftPct: 22, topPct: 26, label: '占卜師' } },
+  city_sofala: { 0: { leftPct: 43, topPct: 40, label: '市集' }, 1: { leftPct: 28, topPct: 50, label: '酒館' }, 2: { leftPct: 44, topPct: 68, label: '造船廠' }, 3: { leftPct: 28, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 32, label: '旅店' }, 5: { leftPct: 62, topPct: 30, label: '皇宮' }, 6: { leftPct: 56, topPct: 46, label: '事務所' }, 7: { leftPct: 40, topPct: 52, label: '民宅' }, 8: { leftPct: 68, topPct: 42, label: '銀行' }, 9: { leftPct: 58, topPct: 56, label: '商店' }, 10: { leftPct: 20, topPct: 30, label: '教會' }, 11: { leftPct: 32, topPct: 18, label: '占卜師' } },
+  city_malindi: { 0: { leftPct: 54, topPct: 44, label: '市集' }, 1: { leftPct: 26, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 74, label: '造船廠' }, 3: { leftPct: 48, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 44, topPct: 28, label: '旅店' }, 5: { leftPct: 32, topPct: 36, label: '皇宮' }, 6: { leftPct: 68, topPct: 44, label: '事務所' }, 7: { leftPct: 36, topPct: 54, label: '民宅' }, 8: { leftPct: 20, topPct: 46, label: '銀行' }, 9: { leftPct: 62, topPct: 56, label: '商店' }, 10: { leftPct: 62, topPct: 22, label: '教會' }, 11: { leftPct: 12, topPct: 36, label: '占卜師' } },
+  city_mogadishu: { 0: { leftPct: 46, topPct: 56, label: '市集' }, 1: { leftPct: 28, topPct: 52, label: '酒館' }, 2: { leftPct: 52, topPct: 76, label: '造船廠' }, 3: { leftPct: 40, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 34, label: '旅店' }, 5: { leftPct: 76, topPct: 46, label: '皇宮' }, 6: { leftPct: 64, topPct: 40, label: '事務所' }, 7: { leftPct: 40, topPct: 64, label: '民宅' }, 8: { leftPct: 56, topPct: 32, label: '銀行' }, 9: { leftPct: 58, topPct: 62, label: '商店' }, 10: { leftPct: 16, topPct: 44, label: '教會' }, 11: { leftPct: 24, topPct: 30, label: '占卜師' } },
+  city_mombasa: { 0: { leftPct: 46, topPct: 44, label: '市集' }, 1: { leftPct: 34, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 74, label: '造船廠' }, 3: { leftPct: 50, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 20, topPct: 24, label: '旅店' }, 5: { leftPct: 74, topPct: 38, label: '皇宮' }, 6: { leftPct: 62, topPct: 50, label: '事務所' }, 7: { leftPct: 24, topPct: 52, label: '民宅' }, 8: { leftPct: 38, topPct: 36, label: '銀行' }, 9: { leftPct: 56, topPct: 58, label: '商店' }, 10: { leftPct: 32, topPct: 28, label: '教會' }, 11: { leftPct: 22, topPct: 38, label: '占卜師' } },
+  city_mozambique: { 0: { leftPct: 48, topPct: 52, label: '市集' }, 1: { leftPct: 34, topPct: 56, label: '酒館' }, 2: { leftPct: 44, topPct: 68, label: '造船廠' }, 3: { leftPct: 24, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 34, label: '旅店' }, 5: { leftPct: 40, topPct: 14, label: '皇宮' }, 6: { leftPct: 72, topPct: 54, label: '事務所' }, 7: { leftPct: 26, topPct: 46, label: '民宅' }, 8: { leftPct: 62, topPct: 44, label: '銀行' }, 9: { leftPct: 60, topPct: 62, label: '商店' }, 10: { leftPct: 46, topPct: 38, label: '教會' }, 11: { leftPct: 66, topPct: 32, label: '占卜師' } },
+  city_quelimane: { 0: { leftPct: 52, topPct: 40, label: '市集' }, 1: { leftPct: 16, topPct: 40, label: '酒館' }, 2: { leftPct: 28, topPct: 59, label: '造船廠' }, 3: { leftPct: 30, topPct: 48, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 30, label: '旅店' }, 5: { leftPct: 76, topPct: 20, label: '皇宮' }, 6: { leftPct: 64, topPct: 34, label: '事務所' }, 7: { leftPct: 44, topPct: 56, label: '民宅' }, 8: { leftPct: 68, topPct: 50, label: '銀行' }, 9: { leftPct: 58, topPct: 62, label: '商店' }, 10: { leftPct: 64, topPct: 22, label: '教會' }, 11: { leftPct: 76, topPct: 32, label: '占卜師' } },
+  city_bandar_abbas: { 0: { leftPct: 56, topPct: 50, label: '市集' }, 1: { leftPct: 34, topPct: 56, label: '酒館' }, 2: { leftPct: 42, topPct: 72, label: '造船廠' }, 3: { leftPct: 24, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 62, topPct: 36, label: '旅店' }, 5: { leftPct: 30, topPct: 20, label: '皇宮' }, 6: { leftPct: 72, topPct: 54, label: '事務所' }, 7: { leftPct: 76, topPct: 36, label: '民宅' }, 8: { leftPct: 64, topPct: 64, label: '銀行' }, 9: { leftPct: 48, topPct: 60, label: '商店' }, 10: { leftPct: 48, topPct: 42, label: '教會' }, 11: { leftPct: 30, topPct: 44, label: '占卜師' } },
+  city_massawa: { 0: { leftPct: 44, topPct: 48, label: '市集' }, 1: { leftPct: 30, topPct: 59, label: '酒館' }, 2: { leftPct: 58, topPct: 72, label: '造船廠' }, 3: { leftPct: 44, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 32, topPct: 34, label: '旅店' }, 5: { leftPct: 76, topPct: 42, label: '皇宮' }, 6: { leftPct: 66, topPct: 56, label: '事務所' }, 7: { leftPct: 66, topPct: 32, label: '民宅' }, 8: { leftPct: 24, topPct: 48, label: '銀行' }, 9: { leftPct: 52, topPct: 56, label: '商店' }, 10: { leftPct: 58, topPct: 24, label: '教會' }, 11: { leftPct: 76, topPct: 26, label: '占卜師' } },
+  city_cairo: { 0: { leftPct: 52, topPct: 44, label: '市集' }, 1: { leftPct: 24, topPct: 59, label: '酒館' }, 2: { leftPct: 45, topPct: 82, label: '造船廠' }, 3: { leftPct: 40, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 40, topPct: 36, label: '旅店' }, 5: { leftPct: 24, topPct: 18, label: '皇宮' }, 6: { leftPct: 76, topPct: 50, label: '事務所' }, 7: { leftPct: 44, topPct: 22, label: '民宅' }, 8: { leftPct: 68, topPct: 36, label: '銀行' }, 9: { leftPct: 58, topPct: 60, label: '商店' }, 10: { leftPct: 18, topPct: 34, label: '教會' }, 11: { leftPct: 34, topPct: 28, label: '占卜師' } },
+  city_mecca: { 0: { leftPct: 52, topPct: 50, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 58, topPct: 78, label: '造船廠' }, 3: { leftPct: 40, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 44, label: '旅店' }, 5: { leftPct: 24, topPct: 16, label: '皇宮' }, 6: { leftPct: 76, topPct: 62, label: '事務所' }, 7: { leftPct: 22, topPct: 38, label: '民宅' }, 8: { leftPct: 68, topPct: 52, label: '銀行' }, 9: { leftPct: 54, topPct: 66, label: '商店' }, 10: { leftPct: 68, topPct: 34, label: '教會' }, 11: { leftPct: 54, topPct: 22, label: '占卜師' } },
+  city_qatar: { 0: { leftPct: 46, topPct: 42, label: '市集' }, 1: { leftPct: 22, topPct: 54, label: '酒館' }, 2: { leftPct: 46, topPct: 74, label: '造船廠' }, 3: { leftPct: 40, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 28, label: '旅店' }, 5: { leftPct: 16, topPct: 32, label: '皇宮' }, 6: { leftPct: 64, topPct: 42, label: '事務所' }, 7: { leftPct: 42, topPct: 26, label: '民宅' }, 8: { leftPct: 54, topPct: 52, label: '銀行' }, 9: { leftPct: 66, topPct: 56, label: '商店' }, 10: { leftPct: 30, topPct: 32, label: '教會' }, 11: { leftPct: 10, topPct: 44, label: '占卜師' } },
+  city_siraf: { 0: { leftPct: 30, topPct: 38, label: '市集' }, 1: { leftPct: 36, topPct: 56, label: '酒館' }, 2: { leftPct: 26, topPct: 59, label: '造船廠' }, 3: { leftPct: 52, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 44, label: '旅店' }, 5: { leftPct: 12, topPct: 20, label: '皇宮' }, 6: { leftPct: 74, topPct: 50, label: '事務所' }, 7: { leftPct: 68, topPct: 36, label: '民宅' }, 8: { leftPct: 24, topPct: 46, label: '銀行' }, 9: { leftPct: 66, topPct: 62, label: '商店' }, 10: { leftPct: 44, topPct: 32, label: '教會' }, 11: { leftPct: 58, topPct: 26, label: '占卜師' } },
+  city_muscat: { 0: { leftPct: 56, topPct: 56, label: '市集' }, 1: { leftPct: 32, topPct: 56, label: '酒館' }, 2: { leftPct: 50, topPct: 68, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 44, label: '旅店' }, 5: { leftPct: 56, topPct: 28, label: '皇宮' }, 6: { leftPct: 64, topPct: 48, label: '事務所' }, 7: { leftPct: 24, topPct: 44, label: '民宅' }, 8: { leftPct: 48, topPct: 48, label: '銀行' }, 9: { leftPct: 68, topPct: 62, label: '商店' }, 10: { leftPct: 68, topPct: 36, label: '教會' }, 11: { leftPct: 22, topPct: 26, label: '占卜師' } },
+  city_diu: { 0: { leftPct: 48, topPct: 44, label: '市集' }, 1: { leftPct: 34, topPct: 52, label: '酒館' }, 2: { leftPct: 40, topPct: 74, label: '造船廠' }, 3: { leftPct: 48, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 22, label: '旅店' }, 5: { leftPct: 16, topPct: 40, label: '皇宮' }, 6: { leftPct: 76, topPct: 50, label: '事務所' }, 7: { leftPct: 66, topPct: 40, label: '民宅' }, 8: { leftPct: 46, topPct: 24, label: '銀行' }, 9: { leftPct: 62, topPct: 58, label: '商店' }, 10: { leftPct: 32, topPct: 20, label: '教會' }, 11: { leftPct: 74, topPct: 30, label: '占卜師' } },
+  city_ceylon: { 0: { leftPct: 50, topPct: 38, label: '市集' }, 1: { leftPct: 52, topPct: 62, label: '酒館' }, 2: { leftPct: 38, topPct: 59, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 64, topPct: 44, label: '旅店' }, 5: { leftPct: 14, topPct: 40, label: '皇宮' }, 6: { leftPct: 76, topPct: 54, label: '事務所' }, 7: { leftPct: 42, topPct: 50, label: '民宅' }, 8: { leftPct: 28, topPct: 52, label: '銀行' }, 9: { leftPct: 66, topPct: 66, label: '商店' }, 10: { leftPct: 32, topPct: 32, label: '教會' }, 11: { leftPct: 56, topPct: 26, label: '占卜師' } },
+  city_ambon: { 0: { leftPct: 52, topPct: 44, label: '市集' }, 1: { leftPct: 48, topPct: 64, label: '酒館' }, 2: { leftPct: 30, topPct: 59, label: '造船廠' }, 3: { leftPct: 40, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 36, label: '旅店' }, 5: { leftPct: 20, topPct: 52, label: '皇宮' }, 6: { leftPct: 76, topPct: 60, label: '事務所' }, 7: { leftPct: 66, topPct: 50, label: '民宅' }, 8: { leftPct: 32, topPct: 42, label: '銀行' }, 9: { leftPct: 62, topPct: 62, label: '商店' }, 10: { leftPct: 44, topPct: 28, label: '教會' }, 11: { leftPct: 76, topPct: 32, label: '占卜師' } },
+  city_ternate: { 0: { leftPct: 50, topPct: 42, label: '市集' }, 1: { leftPct: 20, topPct: 50, label: '酒館' }, 2: { leftPct: 40, topPct: 72, label: '造船廠' }, 3: { leftPct: 28, topPct: 59, label: '港灣碼頭' }, 4: { leftPct: 62, topPct: 36, label: '旅店' }, 5: { leftPct: 44, topPct: 58, label: '皇宮' }, 6: { leftPct: 68, topPct: 46, label: '事務所' }, 7: { leftPct: 34, topPct: 44, label: '民宅' }, 8: { leftPct: 58, topPct: 52, label: '銀行' }, 9: { leftPct: 64, topPct: 64, label: '商店' }, 10: { leftPct: 28, topPct: 36, label: '教會' }, 11: { leftPct: 36, topPct: 26, label: '占卜師' } },
+  city_banda: { 0: { leftPct: 50, topPct: 48, label: '市集' }, 1: { leftPct: 40, topPct: 58, label: '酒館' }, 2: { leftPct: 30, topPct: 59, label: '造船廠' }, 3: { leftPct: 48, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 44, topPct: 34, label: '旅店' }, 5: { leftPct: 64, topPct: 22, label: '皇宮' }, 6: { leftPct: 66, topPct: 50, label: '事務所' }, 7: { leftPct: 58, topPct: 36, label: '民宅' }, 8: { leftPct: 30, topPct: 40, label: '銀行' }, 9: { leftPct: 58, topPct: 60, label: '商店' }, 10: { leftPct: 76, topPct: 38, label: '教會' }, 11: { leftPct: 16, topPct: 40, label: '占卜師' } },
+  city_deli: { 0: { leftPct: 46, topPct: 52, label: '市集' }, 1: { leftPct: 40, topPct: 66, label: '酒館' }, 2: { leftPct: 40, topPct: 75, label: '造船廠' }, 3: { leftPct: 52, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 24, topPct: 58, label: '旅店' }, 5: { leftPct: 44, topPct: 26, label: '皇宮' }, 6: { leftPct: 64, topPct: 50, label: '事務所' }, 7: { leftPct: 30, topPct: 46, label: '民宅' }, 8: { leftPct: 74, topPct: 44, label: '銀行' }, 9: { leftPct: 58, topPct: 62, label: '商店' }, 10: { leftPct: 62, topPct: 34, label: '教會' }, 11: { leftPct: 16, topPct: 36, label: '占卜師' } },
+  city_pasai: { 0: { leftPct: 44, topPct: 48, label: '市集' }, 1: { leftPct: 32, topPct: 58, label: '酒館' }, 2: { leftPct: 40, topPct: 68, label: '造船廠' }, 3: { leftPct: 66, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 64, topPct: 32, label: '旅店' }, 5: { leftPct: 24, topPct: 28, label: '皇宮' }, 6: { leftPct: 64, topPct: 48, label: '事務所' }, 7: { leftPct: 26, topPct: 46, label: '民宅' }, 8: { leftPct: 76, topPct: 40, label: '銀行' }, 9: { leftPct: 50, topPct: 60, label: '商店' }, 10: { leftPct: 40, topPct: 34, label: '教會' }, 11: { leftPct: 48, topPct: 22, label: '占卜師' } },
+  city_sunda: { 0: { leftPct: 44, topPct: 50, label: '市集' }, 1: { leftPct: 26, topPct: 59, label: '酒館' }, 2: { leftPct: 52, topPct: 74, label: '造船廠' }, 3: { leftPct: 40, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 40, label: '旅店' }, 5: { leftPct: 56, topPct: 24, label: '皇宮' }, 6: { leftPct: 56, topPct: 58, label: '事務所' }, 7: { leftPct: 28, topPct: 44, label: '民宅' }, 8: { leftPct: 70, topPct: 50, label: '銀行' }, 9: { leftPct: 68, topPct: 62, label: '商店' }, 10: { leftPct: 40, topPct: 34, label: '教會' }, 11: { leftPct: 22, topPct: 26, label: '占卜師' } },
+  city_calicut: { 0: { leftPct: 46, topPct: 48, label: '市集' }, 1: { leftPct: 26, topPct: 59, label: '酒館' }, 2: { leftPct: 52, topPct: 74, label: '造船廠' }, 3: { leftPct: 40, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 28, label: '旅店' }, 5: { leftPct: 76, topPct: 26, label: '皇宮' }, 6: { leftPct: 58, topPct: 40, label: '事務所' }, 7: { leftPct: 28, topPct: 38, label: '民宅' }, 8: { leftPct: 14, topPct: 46, label: '銀行' }, 9: { leftPct: 60, topPct: 58, label: '商店' }, 10: { leftPct: 72, topPct: 44, label: '教會' }, 11: { leftPct: 18, topPct: 32, label: '占卜師' } },
+  city_bangka: { 0: { leftPct: 44, topPct: 46, label: '市集' }, 1: { leftPct: 28, topPct: 52, label: '酒館' }, 2: { leftPct: 40, topPct: 66, label: '造船廠' }, 3: { leftPct: 54, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 36, topPct: 32, label: '旅店' }, 5: { leftPct: 28, topPct: 22, label: '皇宮' }, 6: { leftPct: 66, topPct: 42, label: '事務所' }, 7: { leftPct: 24, topPct: 36, label: '民宅' }, 8: { leftPct: 46, topPct: 56, label: '銀行' }, 9: { leftPct: 62, topPct: 56, label: '商店' }, 10: { leftPct: 62, topPct: 24, label: '教會' }, 11: { leftPct: 48, topPct: 26, label: '占卜師' } },
+  city_hanoi: { 0: { leftPct: 38, topPct: 44, label: '市集' }, 1: { leftPct: 24, topPct: 54, label: '酒館' }, 2: { leftPct: 34, topPct: 59, label: '造船廠' }, 3: { leftPct: 42, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 52, topPct: 38, label: '旅店' }, 5: { leftPct: 20, topPct: 22, label: '皇宮' }, 6: { leftPct: 76, topPct: 52, label: '事務所' }, 7: { leftPct: 24, topPct: 38, label: '民宅' }, 8: { leftPct: 64, topPct: 44, label: '銀行' }, 9: { leftPct: 56, topPct: 58, label: '商店' }, 10: { leftPct: 44, topPct: 24, label: '教會' }, 11: { leftPct: 68, topPct: 26, label: '占卜師' } },
+  city_changan: { 0: { leftPct: 60, topPct: 44, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 64, topPct: 74, label: '造船廠' }, 3: { leftPct: 44, topPct: 76, label: '港灣碼頭' }, 4: { leftPct: 68, topPct: 34, label: '旅店' }, 5: { leftPct: 44, topPct: 56, label: '皇宮' }, 6: { leftPct: 62, topPct: 56, label: '事務所' }, 7: { leftPct: 26, topPct: 34, label: '民宅' }, 8: { leftPct: 30, topPct: 48, label: '銀行' }, 9: { leftPct: 56, topPct: 66, label: '商店' }, 10: { leftPct: 46, topPct: 34, label: '教會' }, 11: { leftPct: 18, topPct: 56, label: '占卜師' } },
+  city_sakai: { 0: { leftPct: 56, topPct: 44, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 78, label: '造船廠' }, 3: { leftPct: 46, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 34, label: '旅店' }, 5: { leftPct: 76, topPct: 32, label: '皇宮' }, 6: { leftPct: 76, topPct: 56, label: '事務所' }, 7: { leftPct: 24, topPct: 50, label: '民宅' }, 8: { leftPct: 66, topPct: 50, label: '銀行' }, 9: { leftPct: 60, topPct: 62, label: '商店' }, 10: { leftPct: 34, topPct: 38, label: '教會' }, 11: { leftPct: 68, topPct: 24, label: '占卜師' } },
+  city_istanbul: { 0: { leftPct: 52, topPct: 40, label: '市集' }, 1: { leftPct: 32, topPct: 48, label: '酒館' }, 2: { leftPct: 26, topPct: 59, label: '造船廠' }, 3: { leftPct: 44, topPct: 58, label: '港灣碼頭' }, 4: { leftPct: 38, topPct: 30, label: '旅店' }, 5: { leftPct: 66, topPct: 20, label: '皇宮' }, 6: { leftPct: 66, topPct: 44, label: '事務所' }, 7: { leftPct: 28, topPct: 24, label: '民宅' }, 8: { leftPct: 20, topPct: 32, label: '銀行' }, 9: { leftPct: 56, topPct: 54, label: '商店' }, 10: { leftPct: 50, topPct: 16, label: '教會' }, 11: { leftPct: 36, topPct: 16, label: '占卜師' } },
+  city_london: { 0: { leftPct: 42, topPct: 52, label: '市集' }, 1: { leftPct: 28, topPct: 54, label: '酒館' }, 2: { leftPct: 40, topPct: 74, label: '造船廠' }, 3: { leftPct: 48, topPct: 66, label: '港灣碼頭' }, 4: { leftPct: 34, topPct: 34, label: '旅店' }, 5: { leftPct: 22, topPct: 22, label: '皇宮' }, 6: { leftPct: 60, topPct: 48, label: '事務所' }, 7: { leftPct: 46, topPct: 38, label: '民宅' }, 8: { leftPct: 76, topPct: 40, label: '銀行' }, 9: { leftPct: 58, topPct: 60, label: '商店' }, 10: { leftPct: 68, topPct: 30, label: '教會' }, 11: { leftPct: 50, topPct: 18, label: '占卜師' } },
+  city_alexandria: { 0: { leftPct: 44, topPct: 52, label: '市集' }, 1: { leftPct: 32, topPct: 58, label: '酒館' }, 2: { leftPct: 40, topPct: 76, label: '造船廠' }, 3: { leftPct: 48, topPct: 68, label: '港灣碼頭' }, 4: { leftPct: 60, topPct: 44, label: '旅店' }, 5: { leftPct: 64, topPct: 24, label: '皇宮' }, 6: { leftPct: 68, topPct: 52, label: '事務所' }, 7: { leftPct: 26, topPct: 38, label: '民宅' }, 8: { leftPct: 44, topPct: 34, label: '銀行' }, 9: { leftPct: 58, topPct: 60, label: '商店' }, 10: { leftPct: 20, topPct: 26, label: '教會' }, 11: { leftPct: 76, topPct: 36, label: '占卜師' } },
+  city_venice: { 0: { leftPct: 50, topPct: 56, label: '市集' }, 1: { leftPct: 34, topPct: 59, label: '酒館' }, 2: { leftPct: 60, topPct: 74, label: '造船廠' }, 3: { leftPct: 44, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 24, topPct: 52, label: '旅店' }, 5: { leftPct: 66, topPct: 40, label: '皇宮' }, 6: { leftPct: 74, topPct: 52, label: '事務所' }, 7: { leftPct: 22, topPct: 32, label: '民宅' }, 8: { leftPct: 36, topPct: 44, label: '銀行' }, 9: { leftPct: 58, topPct: 64, label: '商店' }, 10: { leftPct: 44, topPct: 22, label: '教會' }, 11: { leftPct: 60, topPct: 26, label: '占卜師' } },
+  city_kochi: { 0: { leftPct: 44, topPct: 56, label: '市集' }, 1: { leftPct: 23, topPct: 59, label: '酒館' }, 2: { leftPct: 56, topPct: 74, label: '造船廠' }, 3: { leftPct: 42, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 54, topPct: 46, label: '旅店' }, 5: { leftPct: 36, topPct: 42, label: '皇宮' }, 6: { leftPct: 72, topPct: 54, label: '事務所' }, 7: { leftPct: 48, topPct: 32, label: '民宅' }, 8: { leftPct: 24, topPct: 50, label: '銀行' }, 9: { leftPct: 64, topPct: 64, label: '商店' }, 10: { leftPct: 18, topPct: 24, label: '教會' }, 11: { leftPct: 62, topPct: 38, label: '占卜師' } },
+  city_nagasaki: { 0: { leftPct: 42, topPct: 50, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 78, label: '造船廠' }, 3: { leftPct: 46, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 50, topPct: 42, label: '旅店' }, 5: { leftPct: 16, topPct: 22, label: '皇宮' }, 6: { leftPct: 72, topPct: 50, label: '事務所' }, 7: { leftPct: 30, topPct: 32, label: '民宅' }, 8: { leftPct: 14, topPct: 40, label: '銀行' }, 9: { leftPct: 60, topPct: 60, label: '商店' }, 10: { leftPct: 62, topPct: 36, label: '教會' }, 11: { leftPct: 76, topPct: 34, label: '占卜師' } },
+  region_1_mideast: { 0: { leftPct: 50, topPct: 52, label: '市集' }, 1: { leftPct: 32, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 78, label: '造船廠' }, 3: { leftPct: 48, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 40, label: '旅店' }, 5: { leftPct: 38, topPct: 32, label: '皇宮' }, 6: { leftPct: 68, topPct: 46, label: '事務所' }, 7: { leftPct: 64, topPct: 30, label: '民宅' }, 8: { leftPct: 24, topPct: 42, label: '銀行' }, 9: { leftPct: 62, topPct: 62, label: '商店' }, 10: { leftPct: 30, topPct: 18, label: '教會' }, 11: { leftPct: 44, topPct: 24, label: '占卜師' } },
+  region_2_africa: { 0: { leftPct: 48, topPct: 52, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 79, label: '造船廠' }, 3: { leftPct: 44, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 36, label: '旅店' }, 5: { leftPct: 32, topPct: 38, label: '皇宮' }, 6: { leftPct: 62, topPct: 46, label: '事務所' }, 7: { leftPct: 50, topPct: 28, label: '民宅' }, 8: { leftPct: 16, topPct: 42, label: '銀行' }, 9: { leftPct: 74, topPct: 56, label: '商店' }, 10: { leftPct: 14, topPct: 22, label: '教會' }, 11: { leftPct: 34, topPct: 20, label: '占卜師' } },
+  region_3_india: { 0: { leftPct: 44, topPct: 52, label: '市集' }, 1: { leftPct: 24, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 79, label: '造船廠' }, 3: { leftPct: 40, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 58, topPct: 38, label: '旅店' }, 5: { leftPct: 40, topPct: 24, label: '皇宮' }, 6: { leftPct: 68, topPct: 48, label: '事務所' }, 7: { leftPct: 46, topPct: 36, label: '民宅' }, 8: { leftPct: 26, topPct: 40, label: '銀行' }, 9: { leftPct: 58, topPct: 60, label: '商店' }, 10: { leftPct: 20, topPct: 20, label: '教會' }, 11: { leftPct: 62, topPct: 24, label: '占卜師' } },
+  region_4_seasia: { 0: { leftPct: 46, topPct: 52, label: '市集' }, 1: { leftPct: 26, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 79, label: '造船廠' }, 3: { leftPct: 42, topPct: 70, label: '港灣碼頭' }, 4: { leftPct: 56, topPct: 38, label: '旅店' }, 5: { leftPct: 34, topPct: 30, label: '皇宮' }, 6: { leftPct: 64, topPct: 46, label: '事務所' }, 7: { leftPct: 42, topPct: 38, label: '民宅' }, 8: { leftPct: 22, topPct: 42, label: '銀行' }, 9: { leftPct: 76, topPct: 54, label: '商店' }, 10: { leftPct: 18, topPct: 22, label: '教會' }, 11: { leftPct: 50, topPct: 24, label: '占卜師' } },
+  region_5_eastasia: { 0: { leftPct: 44, topPct: 56, label: '市集' }, 1: { leftPct: 30, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 78, label: '造船廠' }, 3: { leftPct: 52, topPct: 74, label: '港灣碼頭' }, 4: { leftPct: 62, topPct: 46, label: '旅店' }, 5: { leftPct: 28, topPct: 38, label: '皇宮' }, 6: { leftPct: 68, topPct: 56, label: '事務所' }, 7: { leftPct: 48, topPct: 40, label: '民宅' }, 8: { leftPct: 20, topPct: 56, label: '銀行' }, 9: { leftPct: 62, topPct: 66, label: '商店' }, 10: { leftPct: 44, topPct: 26, label: '教會' }, 11: { leftPct: 14, topPct: 20, label: '占卜師' } },
+  region_6_newworld: { 0: { leftPct: 54, topPct: 56, label: '市集' }, 1: { leftPct: 28, topPct: 59, label: '酒館' }, 2: { leftPct: 40, topPct: 81, label: '造船廠' }, 3: { leftPct: 44, topPct: 72, label: '港灣碼頭' }, 4: { leftPct: 48, topPct: 40, label: '旅店' }, 5: { leftPct: 32, topPct: 44, label: '皇宮' }, 6: { leftPct: 68, topPct: 48, label: '事務所' }, 7: { leftPct: 64, topPct: 32, label: '民宅' }, 8: { leftPct: 16, topPct: 50, label: '銀行' }, 9: { leftPct: 66, topPct: 66, label: '商店' }, 10: { leftPct: 24, topPct: 30, label: '教會' }, 11: { leftPct: 58, topPct: 18, label: '占卜師' } },
+  lisbon: DEFAULT_TOWN_HOTSPOTS,
 };
+
 function hotspotsForBackdrop(backdropKey: string): Record<number, HotspotPoint> {
   return TOWN_HOTSPOTS_BY_BACKDROP[backdropKey] ?? DEFAULT_TOWN_HOTSPOTS;
+}
+
+/** Public read-only accessor for measured 12-door panorama hotspots (verification & debugging). */
+export function townHotspotsForBackdrop(backdropKey: string): Record<number, { leftPct: number; topPct: number; label?: string }> {
+  return hotspotsForBackdrop(backdropKey);
 }
 
 function portraitUrl(id: number, dialogueText?: string, isActiveSpeaker = false): { src: string; isDos: boolean; isOil: boolean } {
@@ -349,6 +282,12 @@ export class UIOverlay {
   private readonly portraitMode = 'hd' as const;
 
   private drawerOpen = false;
+  private endingAutoPlay = false;
+  private endingAutoNextAt = 0;
+  private endingHeadlineEl: HTMLElement | null = null;
+  private endingSubEl: HTMLElement | null = null;
+  private endingCountEl: HTMLElement | null = null;
+  private endingAutoBtn: HTMLButtonElement | null = null;
   private seaRoutePanelOpen = false;
   private seaRouteRegionFilter = -1;
   private ngDetailIdx = 0;
@@ -376,6 +315,12 @@ export class UIOverlay {
   private minimapCanvas: HTMLCanvasElement | null = null;
   private minimapCtx: CanvasRenderingContext2D | null = null;
   private portMaps: Uint8Array | null = null;
+  private seaChartSelPort: number | null = null;
+  private seaChartBase: HTMLCanvasElement | null = null;
+  private seaChartLastDrawAt = -1e9;
+  private seaChartForceDraw = true;
+  private portMapSelDoor: number | null = null;
+  private portMapLastDrawAt = -1e9;
   private lastMinimapDrawAt = 0;
   private lastSnap: ModelSnapshot | null = null;
   private lastTownPortraitDots: Array<{ x: number; y: number; color: string }> = [];
@@ -414,6 +359,7 @@ export class UIOverlay {
       .then((r) => (r.ok ? r.arrayBuffer() : null))
       .then((b) => { if (b) this.portMaps = new Uint8Array(b); })
       .catch(() => undefined);
+    void this.loadSeaChartWorld();
 
     this.controlStrip = controlHost;
     this.controlStrip.innerHTML = '';
@@ -485,7 +431,7 @@ export class UIOverlay {
   }
 
   isDrawerAllowed(snap: ModelSnapshot): boolean {
-    return this.bootCompleted && snap.armed && !snap.newGame && !snap.saveLoad
+    return this.bootCompleted && snap.armed && !snap.newGame && !snap.saveLoad && !snap.sessionEnd
       && snap.scene !== 'title' && snap.scene !== 'story' && snap.scene !== 'duel'
       && snap.scene !== 'new_game' && snap.hud.initialized;
   }
@@ -523,18 +469,30 @@ export class UIOverlay {
 
   private mountChildren(nodes: HTMLElement[]): void {
     const kids = nodes.filter(Boolean);
-    // Compare actual element identity: cached sections rebuild fresh elements on key change,
-    // so string labels alone would miss a swap between two stages of the same panel.
+    // Fast path: already identical in both length and element identity at every position.
     let same = this.contentEl.childElementCount === kids.length;
     if (same) {
       for (let i = 0; i < kids.length; i++) {
         if (this.contentEl.children[i] !== kids[i]) { same = false; break; }
       }
     }
-    if (!same) {
-      this.contentEl.replaceChildren(...kids);
-      this.lastContentSignature = kids.length ? 'mounted' : '';
+    if (same) return;
+    // Minimal-diff in-place reconciliation: NEVER blanket replaceChildren (which detaches already-mounted
+    // buttons mid-click even when their own node identity didn't change). Remove only unwanted nodes, then
+    // insert/move only out-of-place nodes via insertBefore so settled siblings are never touched by the DOM.
+    const wantSet = new Set(kids);
+    for (const c of Array.from(this.contentEl.children) as HTMLElement[]) {
+      if (!wantSet.has(c)) this.contentEl.removeChild(c);
     }
+    let domPos = 0;
+    for (let i = 0; i < kids.length; i++) {
+      const want = kids[i];
+      const atPos = this.contentEl.children[domPos] || null;
+      if (atPos === want) { domPos++; continue; }
+      this.contentEl.insertBefore(want, atPos);
+      domPos++;
+    }
+    this.lastContentSignature = kids.length ? 'mounted' : '';
   }
 
   render(snap: ModelSnapshot, timeSec: number, route: ActiveRoute | null, dosVisible = false, seaCruise: SeaCruiseState | null = null): void {
@@ -557,6 +515,15 @@ export class UIOverlay {
       if (this.drawerEl) { this.drawerEl.remove(); this.drawerEl = null; }
     }
     this.renderInfoDrawer(snap);
+
+    if (snap.sessionEnd) {
+      this.mountChildren([this.buildEndingTheater(snap)]);
+      this.renderEndingLive(snap);
+      this.minimapCanvas = null;
+      this.minimapCtx = null;
+      this.playerMarkerEl = null;
+      return;
+    }
 
     if (dosVisible || !snap.covered) {
       const qsNodes = this.quickSupplyState?.contextOpen ? [this.buildQuickSupplyBar(this.quickSupplyState)] : [];
@@ -599,11 +566,53 @@ export class UIOverlay {
 
     if (snap.hud.initialized) nodes.push(this.buildTopHud(snap));
 
+    // Dedicated F1 oil sub-screen panels (each owns its full panel layout; no overlapping rails/compass/dialogue).
+    if (snap.infoViewer) {
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildInfoViewer(snap));
+      this.mountChildren(nodes);
+      return;
+    }
+    if (snap.voyageLog) {
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildVoyageLog(snap));
+      this.mountChildren(nodes);
+      return;
+    }
+    if (snap.seaChart) {
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildSeaChart(snap));
+      this.mountChildren(nodes);
+      return;
+    }
+    if (snap.portMap) {
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildPortMap(snap));
+      this.mountChildren(nodes);
+      return;
+    }
+
+    // Oil sub-screen widgets (list_menu selector, numeric keypad, character_select grid) take precedence
+    // over menus/rails/compass/dialogue so nothing overlaps or double-handles clicks.
+    if (snap.listPicker || snap.numPad || snap.gridPicker) {
+      const w = snap.numPad
+        ? this.buildNumPadDialog(snap)
+        : snap.listPicker
+          ? this.buildListPicker(snap)
+          : this.buildGridPicker(snap);
+      if (w) nodes.push(w);
+      this.mountChildren(nodes);
+      return;
+    }
+
     if (isTown) {
       // When a command/system/info/fleet menu or verified facility menu is open on the right side,
       // never mount the town door rail / hint / pins on top of it (they would cover menu labels).
       const menuOverlayActive = isTownMenu(snap) || snap.menu.open || snap.yesNoPrompt;
-      if (!menuOverlayActive) {
+      // While a covered text dialogue box (boxWaiting, incl. discovery reports) is showing, hide side rail,
+      // minimap, eco card and pins so they never cover dialogue text or peek around illustration cards.
+      const sidePanelsActive = !menuOverlayActive && !snap.waitState.boxWaiting;
+      if (sidePanelsActive) {
         nodes.push(this.buildTownPinsAndMarker(snap, route));
         if (snap.economy) nodes.push(this.buildTownEcoCard(snap));
         nodes.push(this.buildTownMinimapWrap(snap));
@@ -612,17 +621,17 @@ export class UIOverlay {
         this.minimapCtx = null;
         this.playerMarkerEl = null;
       }
-      if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+      if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
       } else if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno') {
         nodes.push(this.buildFacilityMenu(snap));
       }
-      if (!menuOverlayActive) {
+      if (sidePanelsActive) {
         nodes.push(this.buildTownRail(snap));
         nodes.push(this.buildTownHint(snap, route));
       }
       if (snap.waitState.boxWaiting || (!snap.menu.open && !snap.waitState.townFree && snap.dialogue.lines.length > 0)) {
-        nodes.push(this.buildDialoguePanel(snap));
+        this.pushDialogueWithCg(nodes, snap);
       }
       this.mountChildren(nodes);
       this.updateTownLiveElements(snap, route);
@@ -632,15 +641,15 @@ export class UIOverlay {
     if (isSea && snap.sea) {
       nodes.push(this.buildSeaHud(snap));
       if (snap.waitState.boxWaiting && !snap.menu.open) {
-        nodes.push(this.buildDialoguePanel(snap));
+        this.pushDialogueWithCg(nodes, snap);
       }
       if (snap.menu.open && this.isRenderableMenu(snap)) {
         if (snap.yesNoPrompt) nodes.push(this.buildYesNoBar(snap));
         else nodes.push(this.buildFacilityMenu(snap));
-      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+      } else if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
       }
-      nodes.push(this.buildSeaCompass(snap));
+      if (!snap.waitState.boxWaiting) nodes.push(this.buildSeaCompass(snap));
       if (seaCruise && (seaCruise.active || (seaCruise.phase === 'arrived' && Date.now() - seaCruise.arrivedAt < 8000))) {
         nodes.push(this.buildSeaCruisePill(seaCruise));
       }
@@ -656,7 +665,7 @@ export class UIOverlay {
       nodes.push(this.buildBattleHud(snap));
       if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.count <= 20 && snap.menu.kind !== 'yesno') {
         nodes.push(this.buildFacilityMenu(snap));
-      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+      } else if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
       }
       nodes.push(this.buildBattlePrompt(snap));
@@ -687,21 +696,21 @@ export class UIOverlay {
       if (snap.menu.open && this.isRenderableMenu(snap) && !snap.yesNoPrompt && snap.menu.kind !== 'yesno') {
         nodes.push(this.buildStoryPromptBar(snap));
         nodes.push(this.buildFacilityMenu(snap));
-      } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+      } else if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
       } else {
-        nodes.push(this.buildDialoguePanel(snap));
+        this.pushDialogueWithCg(nodes, snap);
       }
       this.mountChildren(nodes);
       return;
     }
     if (snap.menu.open && this.isRenderableMenu(snap) && !snap.yesNoPrompt && snap.menu.kind !== 'yesno') {
       nodes.push(this.buildFacilityMenu(snap));
-    } else if (snap.yesNoPrompt && this.isRenderableMenu(snap)) {
+    } else if (snap.yesNoPrompt) {
       nodes.push(this.buildYesNoBar(snap));
     }
     if (snap.waitState.boxWaiting || (!snap.menu.open && (snap.dialogue.lines.length > 0 || snap.portraits.left || snap.portraits.right))) {
-      nodes.push(this.buildDialoguePanel(snap));
+      this.pushDialogueWithCg(nodes, snap);
     }
     if (this.quickSupplyState?.contextOpen) {
       nodes.push(this.buildQuickSupplyBar(this.quickSupplyState));
@@ -830,10 +839,29 @@ export class UIOverlay {
     return true;
   }
 
+  private pinnedMenuCursor(snap: ModelSnapshot): number {
+    const p = this.input.activeMacroTarget;
+    if (p && p.kind === 'menu' && performance.now() - p.at < 8000) return p.index;
+    return snap.menu.cursor;
+  }
+
+  private pinnedListAbs(absIdx: number, fallback: number): boolean {
+    const p = this.input.activeMacroTarget;
+    if (p && p.kind === 'list' && performance.now() - p.at < 8000) return absIdx === p.index;
+    return absIdx === fallback;
+  }
+
+  private pinnedGridIdx(idx: number, fallback: number): boolean {
+    const p = this.input.activeMacroTarget;
+    if (p && p.kind === 'grid' && performance.now() - p.at < 8000) return idx === p.index;
+    return idx === fallback;
+  }
+
   private updateMenuButtonStates(box: HTMLElement, snap: ModelSnapshot): void {
+    const cur = this.pinnedMenuCursor(snap);
     const btns = Array.from(box.querySelectorAll<HTMLButtonElement>('.menu-item'));
     btns.forEach((btn, idx) => {
-      const selected = idx === snap.menu.cursor;
+      const selected = idx === cur;
       btn.classList.toggle('selected', selected);
       const dis = (snap.menu.disabledMask & (1 << idx)) !== 0;
       if (btn.disabled !== dis) btn.disabled = dis;
@@ -910,6 +938,7 @@ export class UIOverlay {
               <span class="info-card-title">#${s.slot + 1} ${escHtml(s.name)}</span>
               <span class="info-card-meta">船長：${escHtml(s.captainName)}</span>
             </div>
+            <img class="fleet-ship-thumb" src="${shipCardImageUrl(s.shipType)}" alt="" />
             <div class="stat-row"><span>耐久度</span><div class="stat-bar-bg"><div class="stat-bar-fill ${durCls}" style="width:${s.durability}%"></div></div><span>${s.durability}%</span></div>
             <div class="supply-pills">
               <div class="supply-pill"><span>水手</span><span>${s.crew}</span></div>
@@ -1391,9 +1420,975 @@ export class UIOverlay {
     return list;
   }
 
+  /** Update embedded keeper oil badge inside a panel header only when block id changes (never churns DOM). */
+  private renderSubKeeperThumb(holder: HTMLElement | null, keeperBlock: number | null): void {
+    if (!holder) return;
+    const want = keeperBlock && keeperImageUrlForBlock(keeperBlock) ? keeperBlock : 0;
+    const prev = Number(holder.dataset.keeperBlock || '0');
+    if (prev === want) return;
+    holder.dataset.keeperBlock = String(want);
+    holder.replaceChildren();
+    if (want) {
+      const img = document.createElement('img');
+      img.className = 'sub-keeper-thumb';
+      img.alt = '掌柜';
+      img.src = keeperImageUrlForBlock(want)!;
+      holder.appendChild(img);
+    }
+  }
+
+  private buildSubHeader(titleClass: string, titleText: string, onClose: (() => void) | null, closeLabel = 'ESC'): { head: HTMLElement; titleEl: HTMLElement; keeperSlot: HTMLElement } {
+    const head = document.createElement('div');
+    head.className = 'lp-head';
+    const left = document.createElement('div');
+    left.className = 'lp-head-left';
+    const titleEl = document.createElement('span');
+    titleEl.className = titleClass;
+    titleEl.textContent = titleText;
+    left.appendChild(titleEl);
+    const keeperSlot = document.createElement('span');
+    keeperSlot.className = 'lp-keeper-slot';
+    head.append(left, keeperSlot);
+    if (onClose) {
+      const b = document.createElement('button');
+      b.className = 'menu-esc-btn sub-esc-btn';
+      b.textContent = closeLabel;
+      b.onclick = onClose;
+      head.appendChild(b);
+    }
+    return { head, titleEl, keeperSlot };
+  }
+
+  // ---------------------------------------------------------------------------
+  // F1 sub-screen oil panels: InfoViewer (person/ship detail + side list), VoyageLog, SeaChart, PortMap.
+  // All sections use fixed keys and update text/highlight/disabled in place so buttons
+  // are NEVER destroyed while a player click is being delivered.
+  // ---------------------------------------------------------------------------
+
+  private personCardHtml(p: ModelSnapshot['infoViewer'] extends infer T ? (T extends { person: infer P } ? NonNullable<P> : never) : never): string {
+    const stats = p.stats7.map((st) => {
+      const w = Math.max(0, Math.min(100, st.value));
+      const ico = st.iconUrl ? `<img class="iv-mini-ico" src="${escHtml(st.iconUrl)}" alt="" />` : '';
+      return `<div class="iv-stat"><span class="iv-stat-name">${ico}${escHtml(st.name)}</span><div class="iv-bar"><div class="iv-bar-fill" style="width:${w}%"></div></div><span class="iv-stat-val">${st.value}</span></div>`;
+    }).join('');
+    const skillBadges = p.skills.length > 0
+      ? p.skills.map((sk) => `<span class="iv-skill-badge">${sk.iconUrl ? `<img class="iv-mini-ico" src="${escHtml(sk.iconUrl)}" alt="" />` : ''}${escHtml(sk.name)}</span>`).join('')
+      : '<span class="iv-muted">尚未習得技能</span>';
+    const rankLine = p.rankText ? `<span class="iv-chip">爵位：${escHtml(p.rankText)}</span>` : '';
+    const wageLine = p.wage !== null ? `<div class="iv-info-line">工資：<b>金幣 ${p.wage} 枚</b></div>` : '';
+    return `
+      <div class="iv-hero-head">
+        <div class="iv-portrait-frame"><img class="iv-portrait" src="${escHtml(p.portraitUrl)}" alt="${escHtml(p.name)}" /></div>
+        <div class="iv-head-meta">
+          <div class="iv-name">${escHtml(p.name)}</div>
+          <div class="iv-chips">
+            <span class="iv-chip">${escHtml(p.nation)}</span>
+            <span class="iv-chip">${escHtml(p.job)}</span>
+            <span class="iv-chip">${p.age} 歲</span>
+            ${rankLine}
+          </div>
+          <div class="iv-info-line">座船：${p.shipName ? escHtml(p.shipName) : '—'}</div>
+          ${wageLine}
+          <div class="iv-lv-grid">
+            <div class="iv-lv-box">航海水平 <b>${p.navLv}</b><span>經驗 ${p.navExp}</span></div>
+            <div class="iv-lv-box">戰鬥水平 <b>${p.batLv}</b><span>經驗 ${p.batExp}</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="iv-sec-title">七項能力</div>
+      <div class="iv-stats">${stats}</div>
+      <div class="iv-sec-title">技能</div>
+      <div class="iv-skills">${skillBadges}</div>
+    `;
+  }
+
+  private shipCardHtml(s: NonNullable<NonNullable<ModelSnapshot['infoViewer']>['ship']>): string {
+    const rows = s.stats7.map((r) => {
+      const pct = r.max > 0 ? Math.max(0, Math.min(100, Math.round((r.cur / r.max) * 100))) : 0;
+      return `<div class="iv-stat iv-ship-stat"><span class="iv-stat-name">${escHtml(r.label)}</span><div class="iv-bar"><div class="iv-bar-fill" style="width:${pct}%"></div></div><span class="iv-stat-val iv-ship-val">${r.cur} / ${r.max}</span></div>`;
+    }).join('');
+    return `
+      <div class="iv-hero-head">
+        <div class="iv-ship-frame"><img class="iv-ship-card" src="${escHtml(s.shipCardUrl)}" alt="${escHtml(s.name)}" /></div>
+        <div class="iv-head-meta">
+          <div class="iv-name">${escHtml(s.name)}</div>
+          <div class="iv-chips"><span class="iv-chip">${escHtml(s.classLine)}</span></div>
+          <div class="iv-info-line">船長：<b>${escHtml(s.captainLine || '—')}</b></div>
+          <div class="iv-info-line">武裝：<b>${escHtml(s.armLine)}</b></div>
+          <div class="iv-info-line">${escHtml(s.crewText)}</div>
+        </div>
+      </div>
+      <div class="iv-sec-title">艦船性能（當前 / 上限）</div>
+      <div class="iv-stats">${rows}</div>
+    `;
+  }
+
+  private buildInfoViewer(snap: ModelSnapshot): HTMLElement {
+    const iv = snap.infoViewer!;
+    const el = this.section('infoViewerPanel', 'infoViewerFixed', () => {
+      const box = document.createElement('div');
+      box.id = 'info-viewer';
+      box.dataset.secId = 'infoViewerPanel';
+      box.className = 'brass-panel sub-oil-panel iv-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('iv-title', iv.title, () => { void this.input.cancel(); }, 'ESC');
+      box.appendChild(head);
+
+      const sub = document.createElement('div');
+      sub.className = 'iv-subtitle';
+      box.appendChild(sub);
+
+      const body = document.createElement('div');
+      body.className = 'iv-body';
+      const detail = document.createElement('div');
+      detail.className = 'iv-detail';
+      const side = document.createElement('div');
+      side.className = 'iv-side';
+      const sideHead = document.createElement('div');
+      sideHead.className = 'iv-side-head';
+      sideHead.innerHTML = `<span class="iv-list-title">選擇列表</span><span class="iv-page-info"></span>`;
+      const rowsWrap = document.createElement('div');
+      rowsWrap.className = 'lp-rows iv-rows';
+      side.append(sideHead, rowsWrap);
+
+      const foot = document.createElement('div');
+      foot.className = 'lp-foot';
+      const hint = document.createElement('span');
+      hint.className = 'lp-hint';
+      hint.textContent = '點項目切換左側詳情・ESC 離開';
+      const btns = document.createElement('div');
+      btns.className = 'lp-page-btns iv-page-btns';
+      const prev = document.createElement('button');
+      prev.type = 'button';
+      prev.id = 'iv-prev-btn';
+      prev.className = 'lp-page-btn';
+      prev.textContent = '上一頁';
+      prev.onclick = () => { void this.input.listPageStep(-1); };
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.id = 'iv-next-btn';
+      next.className = 'lp-page-btn';
+      next.textContent = '下一頁';
+      next.onclick = () => { void this.input.listPageStep(1); };
+      btns.append(prev, next);
+      foot.append(hint, btns);
+      side.appendChild(foot);
+
+      body.append(detail, side);
+      box.appendChild(body);
+      return box;
+    });
+
+    const titleEl = el.querySelector('.iv-title');
+    if (titleEl && titleEl.textContent !== iv.title) titleEl.textContent = iv.title;
+    const subEl = el.querySelector('.iv-subtitle');
+    if (subEl && subEl.textContent !== iv.subtitle) subEl.textContent = iv.subtitle;
+
+    // Left detail card: no buttons inside -> safe to replace innerHTML only when card content signature changes.
+    const detailEl = el.querySelector('.iv-detail') as HTMLElement;
+    const sig = iv.kind === 'person' && iv.person ? JSON.stringify(iv.person) : (iv.ship ? JSON.stringify(iv.ship) : '');
+    if (detailEl.dataset.detailKey !== sig) {
+      detailEl.dataset.detailKey = sig;
+      detailEl.innerHTML = iv.kind === 'person' && iv.person
+        ? this.personCardHtml(iv.person)
+        : (iv.ship ? this.shipCardHtml(iv.ship) : '');
+    }
+
+    // Right selector rows: update in place whenever visCount unchanged; rebuild only on row-count change.
+    const lp = iv.list;
+    const rowsWrap = el.querySelector('.iv-rows') as HTMLElement;
+    if (rowsWrap.dataset.visCount !== String(lp.visCount)) {
+      rowsWrap.dataset.visCount = String(lp.visCount);
+      rowsWrap.replaceChildren();
+      for (let i = 0; i < lp.visCount; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lp-row iv-row';
+        const img = document.createElement('img');
+        img.className = 'lp-ico';
+        img.alt = '';
+        img.style.display = 'none';
+        const txt = document.createElement('span');
+        txt.className = 'lp-text';
+        b.append(img, txt);
+        b.onclick = () => {
+          const idx = Number(b.dataset.absIndex ?? '-1');
+          if (Number.isFinite(idx) && idx >= 0) {
+            this.cb.onInfoViewerRowSelect?.(idx);
+            void this.input.selectListItem(idx);
+          }
+        };
+        rowsWrap.appendChild(b);
+      }
+    }
+    const btns = rowsWrap.querySelectorAll('.iv-row');
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i] as HTMLButtonElement;
+      const row = lp.rows[i];
+      if (!row) { b.style.display = 'none'; continue; }
+      b.style.display = '';
+      b.dataset.absIndex = String(row.absIndex);
+      b.classList.toggle('selected', this.pinnedListAbs(row.absIndex, lp.selectedAbs));
+      const txt = b.querySelector('.lp-text') as HTMLElement | null;
+      const want = row.text || '…';
+      if (txt && txt.textContent !== want) txt.textContent = want;
+      const img = b.querySelector('.lp-ico') as HTMLImageElement | null;
+      if (img) {
+        img.style.display = row.iconUrl ? '' : 'none';
+        if (row.iconUrl && img.getAttribute('src') !== row.iconUrl) img.src = row.iconUrl;
+      }
+    }
+    const pinfo = el.querySelector('.iv-page-info');
+    const pTxt = `第 ${lp.rows.length ? lp.pageStart + 1 : 0}–${Math.min(lp.total, lp.pageStart + lp.rows.length)} / 共 ${lp.total} 項`;
+    if (pinfo && pinfo.textContent !== pTxt) pinfo.textContent = pTxt;
+    const prev = el.querySelector('#iv-prev-btn') as HTMLButtonElement | null;
+    const next = el.querySelector('#iv-next-btn') as HTMLButtonElement | null;
+    const multiPage = lp.total > lp.visCount;
+    const pgWrap = el.querySelector('.iv-page-btns') as HTMLElement | null;
+    if (pgWrap) pgWrap.style.display = multiPage ? '' : 'none';
+    if (prev) prev.disabled = !multiPage || lp.pageStart <= 0;
+    if (next) next.disabled = !multiPage || lp.pageStart + lp.visCount >= lp.total;
+    return el;
+  }
+
+  private buildVoyageLog(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('voyageLogPanel', 'voyageLogFixed', () => {
+      const box = document.createElement('div');
+      box.id = 'voyage-log-panel';
+      box.dataset.secId = 'voyageLogPanel';
+      box.className = 'brass-panel sub-oil-panel vl-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('vl-title', '航海日誌', () => { void this.input.cancel(); }, 'ESC');
+      box.appendChild(head);
+
+      const entriesEl = document.createElement('div');
+      entriesEl.className = 'vl-entries';
+      box.appendChild(entriesEl);
+
+      const foot = document.createElement('div');
+      foot.className = 'vl-foot';
+      const hint = document.createElement('span');
+      hint.className = 'vl-hint';
+      hint.textContent = '點擊下方按鈕翻頁（原版內核判定頁數），ESC 返回情報選單';
+      const btns = document.createElement('div');
+      btns.className = 'vl-btns';
+      const prev = document.createElement('button');
+      prev.type = 'button';
+      prev.id = 'vl-prev-btn';
+      prev.className = 'vl-btn';
+      prev.textContent = '◀ 前頁';
+      prev.onclick = () => {
+        const cur = this.lastSnap?.voyageLog;
+        if (cur && cur.prevIndex !== null) void this.input.voyageLogSelectIndex(cur.prevIndex);
+      };
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.id = 'vl-next-btn';
+      next.className = 'vl-btn';
+      next.textContent = '後頁 ▶';
+      next.onclick = () => {
+        const cur = this.lastSnap?.voyageLog;
+        if (cur && cur.nextIndex !== null) void this.input.voyageLogSelectIndex(cur.nextIndex);
+      };
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.id = 'vl-close-btn';
+      close.className = 'vl-btn vl-close';
+      close.textContent = '返回 [ESC]';
+      close.onclick = () => { void this.input.cancel(); };
+      btns.append(prev, next, close);
+      foot.append(hint, btns);
+      box.appendChild(foot);
+      return box;
+    });
+
+    const entriesEl = el.querySelector('.vl-entries') as HTMLElement;
+    const key = snap.voyageLog!.entries.join('\n');
+    if (entriesEl.dataset.entriesKey !== key) {
+      entriesEl.dataset.entriesKey = key;
+      if (snap.voyageLog!.entries.length === 0) {
+        entriesEl.innerHTML = '<div class="vl-empty">（目前尚無航海日誌記錄）</div>';
+      } else {
+        entriesEl.innerHTML = snap.voyageLog!.entries.map((line) => {
+          const m = line.match(/^(\d{3,4}\s*\/\s*\d{1,2}\s*\/\s*\d{1,2})\s+([\s\S]*)$/);
+          if (m) {
+            return `<div class="vl-entry"><span class="vl-date">${escHtml(m[1])}</span><span class="vl-text">${escHtml(m[2])}</span></div>`;
+          }
+          return `<div class="vl-entry vl-no-date"><span class="vl-text">${escHtml(line)}</span></div>`;
+        }).join('');
+      }
+    }
+    const vlNow = snap.voyageLog!;
+    const prev = el.querySelector('#vl-prev-btn') as HTMLButtonElement | null;
+    const next = el.querySelector('#vl-next-btn') as HTMLButtonElement | null;
+    if (prev) { prev.disabled = !vlNow.hasPrev || vlNow.prevIndex === null; prev.classList.toggle('selected', vlNow.prevIndex !== null && vlNow.cursorIndex === vlNow.prevIndex && vlNow.hasPrev); }
+    if (next) { next.disabled = !vlNow.hasNext || vlNow.nextIndex === null; next.classList.toggle('selected', vlNow.nextIndex !== null && vlNow.cursorIndex === vlNow.nextIndex && vlNow.hasNext); }
+    return el;
+  }
+
+  private async loadSeaChartWorld(): Promise<void> {
+    try {
+      const res = await fetch('../data/worldmap_2160x1080.bin');
+      if (!res.ok) return;
+      const wm = new Uint8Array(await res.arrayBuffer());
+      if (wm.length < 2160 * 1080) return;
+      // Pre-render parchment coastline base once (world byte < 2 = water, >= 2 = land, matching seaPilot).
+      const cv = document.createElement('canvas');
+      cv.width = 1080; cv.height = 540;
+      const ctx = cv.getContext('2d');
+      if (!ctx) return;
+      const img = ctx.createImageData(1080, 540);
+      const d = img.data;
+      for (let py = 0; py < 540; py++) {
+        const wy = py * 2;
+        for (let px = 0; px < 1080; px++) {
+          const wx = px * 2;
+          const water = wm[wy * 2160 + wx] < 2;
+          const nearCoast = water && (wm[wy * 2160 + Math.min(2159, wx + 3)] >= 2 || wm[Math.min(1079, wy + 3) * 2160 + wx] >= 2);
+          const o = (py * 1080 + px) * 4;
+          if (water) {
+            const shade = ((px * 7 + py * 13) % 17 === 0) ? 6 : 0;
+            d[o] = nearCoast ? 92 : (48 + shade);
+            d[o + 1] = nearCoast ? 104 : (78 + shade);
+            d[o + 2] = nearCoast ? 104 : (84 + shade);
+          } else {
+            const shade = ((px * 11 + py * 5) % 13 === 0) ? -7 : 0;
+            d[o] = 212 + shade;
+            d[o + 1] = 190 + shade;
+            d[o + 2] = 145 + shade;
+          }
+          d[o + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      ctx.strokeStyle = 'rgba(70, 48, 24, 0.16)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < 1080; x += 45) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 540); ctx.stroke(); }
+      for (let y = 0; y < 540; y += 45) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1080, y); ctx.stroke(); }
+      this.seaChartBase = cv;
+      this.seaChartForceDraw = true;
+    } catch {
+      /* base map optional: live redraw fills fallback parchment */
+    }
+  }
+
+  private buildSeaChart(snap: ModelSnapshot): HTMLElement {
+    const scInit = snap.seaChart!;
+    const el = this.section('seaChartPanel', 'seaChartFixed', () => {
+      const box = document.createElement('div');
+      box.id = 'sea-chart-panel';
+      box.dataset.secId = 'seaChartPanel';
+      box.className = 'brass-panel sub-oil-panel sc-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('sc-title', '航海圖', () => { void this.input.closeSeaChart(); }, '關閉');
+      box.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'sc-body';
+      const mapWrap = document.createElement('div');
+      mapWrap.className = 'sc-map-wrap';
+      const cv = document.createElement('canvas');
+      cv.id = 'sea-chart-canvas';
+      cv.width = 1080;
+      cv.height = 540;
+      cv.onclick = (ev) => {
+        const sc = this.lastSnap?.seaChart;
+        if (!sc) return;
+        const r = cv.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) return;
+        const relX = Math.max(0, Math.min(0.9999, (ev.clientX - r.left) / r.width));
+        const relY = Math.max(0, Math.min(0.9999, (ev.clientY - r.top) / r.height));
+        const col = Math.floor(relX * sc.cols);
+        const row = Math.floor(relY * sc.rows);
+        void this.input.seaChartMoveToCell(col, row);
+      };
+      cv.ondblclick = (ev) => {
+        ev.preventDefault();
+        void this.input.seaChartZoomCursor();
+      };
+      mapWrap.appendChild(cv);
+      const hint = document.createElement('div');
+      hint.className = 'sc-map-hint';
+      hint.textContent = '單擊海圖移動游標・雙擊或點「視點移至游標」放大該海域・ESC 關閉海圖';
+      mapWrap.appendChild(hint);
+
+      const side = document.createElement('div');
+      side.className = 'sc-side';
+      const badge = document.createElement('div');
+      badge.className = 'sc-mode-badge';
+      const status = document.createElement('div');
+      status.className = 'sc-status';
+      const btns = document.createElement('div');
+      btns.className = 'sc-btns';
+      const zoom = document.createElement('button');
+      zoom.type = 'button'; zoom.id = 'sc-zoom-btn'; zoom.className = 'sc-btn sc-gold';
+      zoom.textContent = '視點移至游標 [Enter]';
+      zoom.onclick = () => { void this.input.seaChartZoomCursor(); };
+      const back = document.createElement('button');
+      back.type = 'button'; back.id = 'sc-back-view-btn'; back.className = 'sc-btn';
+      back.textContent = '返回全圖游標';
+      back.onclick = () => { void this.input.seaChartBackToCursor(); };
+      const close = document.createElement('button');
+      close.type = 'button'; close.id = 'sc-close-btn'; close.className = 'sc-btn sc-close';
+      close.textContent = '關閉海圖 [ESC]';
+      close.onclick = () => { void this.input.closeSeaChart(); };
+      btns.append(zoom, back, close);
+
+      const portHead = document.createElement('div');
+      portHead.className = 'sc-port-head';
+      const portList = document.createElement('div');
+      portList.className = 'sc-port-list';
+      side.append(badge, status, btns, portHead, portList);
+
+      body.append(mapWrap, side);
+      box.appendChild(body);
+      this.seaChartForceDraw = true;
+      return box;
+    });
+
+    // Port list buttons rebuilt only when port id set changes (never per-frame DOM churn)
+    const pl = el.querySelector('.sc-port-list') as HTMLElement;
+    const pk = scInit.ports.map((p) => `${p.id}:${p.name}`).join('|');
+    if (pl.dataset.portKey !== pk) {
+      pl.dataset.portKey = pk;
+      pl.replaceChildren();
+      for (const p of scInit.ports) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sc-port-btn';
+        b.dataset.portId = String(p.id);
+        b.textContent = p.name;
+        b.title = `移動海圖游標至 ${p.name}（再點「視點移至游標」放大）`;
+        b.onclick = () => {
+          const cur = this.lastSnap?.seaChart;
+          const port = cur?.ports.find((x) => x.id === p.id);
+          if (!port || !cur) return;
+          this.seaChartSelPort = port.id;
+          this.seaChartForceDraw = true;
+          const col = Math.max(0, Math.min(cur.cols - 1, Math.floor(port.x / 24)));
+          const row = Math.max(0, Math.min(cur.rows - 1, Math.floor(port.y / 24)));
+          void this.input.seaChartMoveToCell(col, row);
+        };
+        pl.appendChild(b);
+      }
+    }
+    this.updateSeaChartLive(el, snap.seaChart);
+    return el;
+  }
+
+  private updateSeaChartLive(el: HTMLElement, sc: ModelSnapshot['seaChart']): void {
+    if (!sc) return;
+    const badge = el.querySelector('.sc-mode-badge');
+    if (badge) {
+      badge.textContent = sc.mode === 'cursor' ? '全圖游標模式' : '局部海圖視圖檢視中';
+      badge.classList.toggle('is-view', sc.mode === 'view');
+    }
+    const st = el.querySelector('.sc-status');
+    const stTxt = sc.mode === 'cursor'
+      ? `游標格 (${sc.cursorCol}, ${sc.cursorRow}) · 方向鍵亦可移動`
+      : '正在檢視局部海域 — 點「返回全圖游標」或按任意鍵返回';
+    if (st && st.textContent !== stTxt) st.textContent = stTxt;
+    const zoom = el.querySelector('#sc-zoom-btn') as HTMLButtonElement | null;
+    if (zoom) zoom.disabled = sc.mode !== 'cursor';
+    const back = el.querySelector('#sc-back-view-btn') as HTMLButtonElement | null;
+    if (back) back.style.display = sc.mode === 'view' ? '' : 'none';
+    const ph = el.querySelector('.sc-port-head');
+    const pht = `已發現港（${sc.ports.length}）· 點名移游標`;
+    if (ph && ph.textContent !== pht) ph.textContent = pht;
+    const portBtns = el.querySelectorAll('.sc-port-btn');
+    for (let i = 0; i < portBtns.length; i++) {
+      const b = portBtns[i] as HTMLButtonElement;
+      b.classList.toggle('selected', Number(b.dataset.portId) === this.seaChartSelPort);
+    }
+
+    const now = performance.now();
+    if (!this.seaChartForceDraw && now - this.seaChartLastDrawAt < 80) return;
+    this.seaChartLastDrawAt = now;
+    this.seaChartForceDraw = false;
+    const cv = el.querySelector('#sea-chart-canvas') as HTMLCanvasElement | null;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const W = cv.width, H = cv.height;
+    if (this.seaChartBase) {
+      ctx.drawImage(this.seaChartBase, 0, 0, W, H);
+    } else {
+      ctx.fillStyle = '#335259';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#e8d7ab';
+      ctx.font = '16px serif';
+      ctx.fillText('正在載入海圖底圖…', W / 2 - 80, H / 2);
+    }
+    const toX = (wx: number) => (wx / 2160) * W;
+    const toY = (wy: number) => (wy / 1080) * H;
+
+    // Discovered ports dots + greedy non-overlapping labels
+    ctx.font = 'bold 11px "Noto Serif TC", "Songti TC", serif';
+    ctx.textBaseline = 'middle';
+    const placed: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+    const ordered = sc.ports.slice().sort((a, b) => {
+      if (a.id === this.seaChartSelPort) return -1;
+      if (b.id === this.seaChartSelPort) return 1;
+      const da = Math.hypot(a.x - sc.playerX, a.y - sc.playerY);
+      const db = Math.hypot(b.x - sc.playerX, b.y - sc.playerY);
+      return da - db;
+    });
+    for (const p of ordered) {
+      const px = toX(p.x), py = toY(p.y);
+      ctx.fillStyle = p.id === this.seaChartSelPort ? '#ffdf78' : '#b83528';
+      ctx.beginPath(); ctx.arc(px, py, p.id === this.seaChartSelPort ? 4.5 : 3, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,248,225,0.85)'; ctx.lineWidth = 1; ctx.stroke();
+      const tw = ctx.measureText(p.name).width + 6;
+      const cand = [
+        { x0: px + 5, y0: py - 7, x1: px + 5 + tw, y1: py + 7 },
+        { x0: px - tw - 5, y0: py - 7, x1: px - 5, y1: py + 7 },
+      ];
+      const box = cand.find((c) => c.x0 >= 0 && c.x1 <= W && !placed.some((q) => !(c.x1 < q.x0 || c.x0 > q.x1 || c.y1 < q.y0 || c.y0 > q.y1)));
+      if (box) {
+        placed.push(box);
+        ctx.fillStyle = 'rgba(244, 230, 196, 0.82)';
+        ctx.fillRect(box.x0 - 2, box.y0, box.x1 - box.x0 + 4, box.y1 - box.y0);
+        ctx.fillStyle = '#2a1d12';
+        ctx.fillText(p.name, box.x0 + 1, (box.y0 + box.y1) / 2);
+      }
+    }
+
+    // Player fleet marker (gold diamond)
+    const fx = toX(sc.playerX), fy = toY(sc.playerY);
+    ctx.save();
+    ctx.translate(fx, fy);
+    ctx.fillStyle = '#ffd34d';
+    ctx.strokeStyle = '#3a2408';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -8); ctx.lineTo(6, 0); ctx.lineTo(0, 8); ctx.lineTo(-6, 0);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    // Kernel 5F74 cursor cell highlight (cell = 24 world px -> W/cols x H/rows)
+    const cw = W / sc.cols, ch = H / sc.rows;
+    const cx = sc.cursorCol * cw, cy = sc.cursorRow * ch;
+    ctx.strokeStyle = 'rgba(255, 230, 140, 0.45)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(cx - 2, cy - 2, cw + 4, ch + 4);
+    ctx.strokeStyle = '#fff0b8';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(cx - 1, cy - 1, cw + 2, ch + 2);
+    ctx.strokeStyle = 'rgba(40, 26, 10, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, cy - 1); ctx.lineTo(cx + cw + 7, cy - 1);
+    ctx.moveTo(cx - 7, cy + ch + 1); ctx.lineTo(cx + cw + 7, cy + ch + 1);
+    ctx.stroke();
+
+    // Legend box
+    ctx.fillStyle = 'rgba(28, 20, 14, 0.72)';
+    ctx.fillRect(8, H - 26, 286, 20);
+    ctx.fillStyle = '#f5e6bd';
+    ctx.font = '11px serif';
+    ctx.fillText('紅點：已發現港   金菱：本艦隊   金框：海圖游標', 15, H - 16);
+  }
+
+  private buildPortMap(snap: ModelSnapshot): HTMLElement {
+    const pm = snap.portMap!;
+    const el = this.section('portMapPanel', 'portMapFixed', () => {
+      const box = document.createElement('div');
+      box.id = 'port-map-panel';
+      box.dataset.secId = 'portMapPanel';
+      box.className = 'brass-panel sub-oil-panel pm-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('pm-title', pm.title, () => { void this.input.closePortMap(); }, '返回');
+      box.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'pm-body';
+      const mapWrap = document.createElement('div');
+      mapWrap.className = 'pm-map-wrap';
+      const cv = document.createElement('canvas');
+      cv.id = 'port-map-canvas';
+      cv.width = 432; cv.height = 432;
+      cv.style.cursor = 'pointer';
+      cv.title = '點擊地圖返回城鎮（原版地圖按任意鍵關閉）';
+      cv.onclick = () => { void this.input.closePortMap(); };
+      mapWrap.appendChild(cv);
+      const hint = document.createElement('div');
+      hint.className = 'pm-hint';
+      hint.textContent = '點擊地圖任意處或按任意鍵關閉（與原版一致）';
+      mapWrap.appendChild(hint);
+
+      const side = document.createElement('div');
+      side.className = 'pm-side';
+      const dh = document.createElement('div');
+      dh.className = 'pm-side-title';
+      dh.textContent = '城內設施位置（點名標亮）';
+      const dl = document.createElement('div');
+      dl.className = 'pm-door-list';
+      side.append(dh, dl);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.id = 'pm-close-btn';
+      close.className = 'sc-btn sc-gold pm-close-btn';
+      close.textContent = '返回城鎮';
+      close.onclick = () => { void this.input.closePortMap(); };
+      side.appendChild(close);
+
+      body.append(mapWrap, side);
+      box.appendChild(body);
+      return box;
+    });
+
+    const tEl = el.querySelector('.pm-title');
+    if (tEl && tEl.textContent !== pm.title) tEl.textContent = pm.title;
+    const dl = el.querySelector('.pm-door-list') as HTMLElement;
+    const dk = pm.doors.map((d) => `${d.doorId}:${d.name}`).join('|');
+    if (dl.dataset.doorKey !== dk) {
+      dl.dataset.doorKey = dk;
+      dl.replaceChildren();
+      for (const d of pm.doors) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'pm-door-btn';
+        b.dataset.doorId = String(d.doorId);
+        b.textContent = d.name;
+        b.onclick = () => { this.portMapSelDoor = d.doorId; };
+        dl.appendChild(b);
+      }
+    }
+    this.updatePortMapLive(el, pm);
+    return el;
+  }
+
+  private updatePortMapLive(el: HTMLElement, pm: ModelSnapshot['portMap']): void {
+    if (!pm) return;
+    const dBtns = el.querySelectorAll('.pm-door-btn');
+    for (let i = 0; i < dBtns.length; i++) {
+      const b = dBtns[i] as HTMLButtonElement;
+      const id = Number(b.dataset.doorId);
+      b.classList.toggle('selected', id === this.portMapSelDoor);
+      const d = pm.doors.find((x) => x.doorId === id);
+      if (d) b.classList.toggle('closed', !d.isOpen);
+    }
+    const now = performance.now();
+    if (now - this.portMapLastDrawAt < 90) return;
+    this.portMapLastDrawAt = now;
+    const cv = el.querySelector('#port-map-canvas') as HTMLCanvasElement | null;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const W = cv.width, scale = W / 96;
+    ctx.fillStyle = '#1b1712';
+    ctx.fillRect(0, 0, W, W);
+    const data = this.portMaps;
+    const off = pm.portIndex * 96 * 96;
+    for (let y = 0; y < 96; y++) {
+      for (let x = 0; x < 96; x++) {
+        const t = data && off + y * 96 + x < data.length ? data[off + y * 96 + x] : 0;
+        const walk = t < 22 || t >= 120;
+        ctx.fillStyle = walk ? ((t % 3 === 0) ? '#d9c49a' : '#cfb88d') : '#463a2e';
+        ctx.fillRect(x * scale, y * scale, scale + 0.3, scale + 0.3);
+      }
+    }
+    ctx.strokeStyle = '#5b4628';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, W - 3, W - 3);
+
+    // Doors: brass pins + greedy labels
+    ctx.font = 'bold 11px "Noto Serif TC", serif';
+    ctx.textBaseline = 'middle';
+    const placed: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+    const ordered = pm.doors.slice().sort((a, b) => (a.doorId === this.portMapSelDoor ? -1 : b.doorId === this.portMapSelDoor ? 1 : 0));
+    for (const d of ordered) {
+      const px = d.x * scale, py = d.y * scale;
+      ctx.fillStyle = d.doorId === this.portMapSelDoor ? '#ffdf78' : (d.isOpen ? '#c9962b' : '#7d6c52');
+      ctx.beginPath(); ctx.arc(px, py, d.doorId === this.portMapSelDoor ? 6 : 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#2b1c0d'; ctx.lineWidth = 1.5; ctx.stroke();
+      const tw = ctx.measureText(d.name).width + 6;
+      const cand = [
+        { x0: px + 7, y0: py - 7, x1: px + 7 + tw, y1: py + 7 },
+        { x0: px - tw - 7, y0: py - 7, x1: px - 7, y1: py + 7 },
+      ];
+      const box = cand.find((c) => c.x0 >= 2 && c.x1 <= W - 2 && !placed.some((q) => !(c.x1 < q.x0 || c.x0 > q.x1 || c.y1 < q.y0 || c.y0 > q.y1)));
+      if (box) {
+        placed.push(box);
+        ctx.fillStyle = 'rgba(250, 238, 208, 0.88)';
+        ctx.fillRect(box.x0 - 1, box.y0, box.x1 - box.x0 + 2, box.y1 - box.y0);
+        ctx.fillStyle = '#24180c';
+        ctx.fillText(d.name, box.x0 + 2, (box.y0 + box.y1) / 2);
+      }
+    }
+    // Player marker
+    const px = pm.playerX * scale, py = pm.playerY * scale;
+    ctx.fillStyle = '#38d8ff';
+    ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#082630'; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  private buildListPicker(snap: ModelSnapshot): HTMLElement {
+    const lp = snap.listPicker!;
+    const key = JSON.stringify(['listPickerPanel', lp.total, lp.visCount]);
+    const el = this.section('listPickerPanel', key, () => {
+      const box = document.createElement('div');
+      box.id = 'list-picker';
+      box.dataset.secId = 'listPickerPanel';
+      box.className = 'brass-panel sub-oil-panel lp-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head, keeperSlot } = this.buildSubHeader('lp-title', lp.title, () => { void this.input.cancel(); }, 'ESC');
+      const subInfo = document.createElement('div');
+      subInfo.className = 'lp-page-info';
+      head.querySelector('.lp-head-left')?.appendChild(subInfo);
+      head.dataset.keeperSlot = '1';
+      void keeperSlot;
+      box.appendChild(head);
+
+      const rowsWrap = document.createElement('div');
+      rowsWrap.className = 'lp-rows';
+      for (let i = 0; i < lp.visCount; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lp-row';
+        b.dataset.rowSlot = String(i);
+        const img = document.createElement('img');
+        img.className = 'lp-ico';
+        img.alt = '';
+        img.style.display = 'none';
+        const txt = document.createElement('span');
+        txt.className = 'lp-text';
+        b.append(img, txt);
+        b.onclick = () => {
+          const idx = Number(b.dataset.absIndex ?? '-1');
+          if (Number.isFinite(idx) && idx >= 0) void this.input.selectListItem(idx);
+        };
+        rowsWrap.appendChild(b);
+      }
+      box.appendChild(rowsWrap);
+
+      const foot = document.createElement('div');
+      foot.className = 'lp-foot';
+      const hint = document.createElement('span');
+      hint.className = 'lp-hint';
+      hint.textContent = '點行選取・方向鍵/左右翻頁同效';
+      const btns = document.createElement('div');
+      btns.className = 'lp-page-btns';
+      const prev = document.createElement('button');
+      prev.type = 'button';
+      prev.id = 'list-prev-btn';
+      prev.className = 'lp-page-btn';
+      prev.textContent = '上一頁';
+      prev.onclick = () => { void this.input.listPageStep(-1); };
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.id = 'list-next-btn';
+      next.className = 'lp-page-btn';
+      next.textContent = '下一頁';
+      next.onclick = () => { void this.input.listPageStep(1); };
+      btns.append(prev, next);
+      foot.append(hint, btns);
+      box.appendChild(foot);
+      return box;
+    });
+    this.updateListPickerLive(el, snap);
+    return el;
+  }
+
+  private updateListPickerLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const lp = snap.listPicker;
+    if (!lp) return;
+    const titleEl = el.querySelector('.lp-title');
+    if (titleEl && titleEl.textContent !== (lp.title || '選擇項目')) titleEl.textContent = lp.title || '選擇項目';
+    const infoEl = el.querySelector('.lp-page-info');
+    const from = lp.rows.length > 0 ? lp.pageStart + 1 : 0;
+    const to = Math.min(lp.total, lp.pageStart + lp.rows.length);
+    const infoTxt = `第 ${from}–${to} 項 / 共 ${lp.total} 項`;
+    if (infoEl && infoEl.textContent !== infoTxt) infoEl.textContent = infoTxt;
+
+    const rowBtns = el.querySelectorAll('.lp-row');
+    for (let i = 0; i < rowBtns.length; i++) {
+      const btn = rowBtns[i] as HTMLButtonElement;
+      const row = lp.rows[i];
+      if (!row) { btn.style.display = 'none'; continue; }
+      btn.style.display = '';
+      btn.dataset.absIndex = String(row.absIndex);
+      btn.classList.toggle('selected', this.pinnedListAbs(row.absIndex, lp.selectedAbs));
+      const txtEl = btn.querySelector('.lp-text') as HTMLElement | null;
+      const want = row.text || '…';
+      if (txtEl && txtEl.textContent !== want) txtEl.textContent = want;
+      const img = btn.querySelector('.lp-ico') as HTMLImageElement | null;
+      if (img) {
+        img.style.display = row.iconUrl ? '' : 'none';
+        if (row.iconUrl && img.getAttribute('src') !== row.iconUrl) img.src = row.iconUrl;
+      }
+    }
+    const prev = el.querySelector('#list-prev-btn') as HTMLButtonElement | null;
+    const next = el.querySelector('#list-next-btn') as HTMLButtonElement | null;
+    if (prev) prev.disabled = lp.pageStart <= 0;
+    if (next) next.disabled = lp.pageStart + lp.visCount >= lp.total;
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), lp.keeperBlock);
+  }
+
+  private buildNumPadDialog(snap: ModelSnapshot): HTMLElement {
+    const np = snap.numPad!;
+    const el = this.section('numPadPanel', `numPadPanel|${np.max}`, () => {
+      const box = document.createElement('div');
+      box.id = 'numpad-dialog';
+      box.dataset.secId = 'numPadPanel';
+      box.className = 'brass-panel sub-oil-panel np-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('np-title', '數值輸入', null);
+      const maxBadge = document.createElement('span');
+      maxBadge.className = 'np-max-badge';
+      maxBadge.textContent = `上限 ${np.max.toLocaleString('en-US')}`;
+      head.insertBefore(maxBadge, head.children[1] ?? null);
+      box.appendChild(head);
+
+      const prompt = document.createElement('div');
+      prompt.className = 'np-prompt';
+      box.appendChild(prompt);
+
+      const echoWrap = document.createElement('div');
+      echoWrap.className = 'np-echo-wrap';
+      const goldImg = document.createElement('img');
+      goldImg.className = 'np-gold-ico';
+      goldImg.alt = '';
+      goldImg.src = supplyIconImageUrl('gold');
+      const echo = document.createElement('div');
+      echo.className = 'np-echo';
+      echo.id = 'numpad-echo';
+      echoWrap.append(goldImg, echo);
+      box.appendChild(echoWrap);
+
+      const grid = document.createElement('div');
+      grid.className = 'np-grid';
+      for (const d of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'np-key np-digit';
+        b.dataset.digit = String(d);
+        b.textContent = String(d);
+        b.onclick = () => { void this.input.numpadDigit(d); };
+        grid.appendChild(b);
+      }
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.id = 'np-clear-btn';
+      clearBtn.className = 'np-key np-clear';
+      clearBtn.textContent = '清零';
+      clearBtn.onclick = () => { void this.input.numpadClear(); };
+      const zeroBtn = document.createElement('button');
+      zeroBtn.type = 'button';
+      zeroBtn.className = 'np-key np-digit';
+      zeroBtn.dataset.digit = '0';
+      zeroBtn.textContent = '0';
+      zeroBtn.onclick = () => { void this.input.numpadDigit(0); };
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.id = 'np-confirm-btn';
+      okBtn.className = 'np-key np-ok';
+      okBtn.textContent = '確定';
+      okBtn.onclick = () => { void this.input.numpadConfirm(); };
+      grid.append(clearBtn, zeroBtn, okBtn);
+      box.appendChild(grid);
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.id = 'np-cancel-btn';
+      cancelBtn.className = 'np-cancel';
+      cancelBtn.textContent = '取消本次輸入（輸入 0 退出，不改變數值）';
+      cancelBtn.onclick = () => { void this.input.numpadZeroExit(); };
+      box.appendChild(cancelBtn);
+      return box;
+    });
+    this.updateNumPadLive(el, snap);
+    return el;
+  }
+
+  private updateNumPadLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const np = snap.numPad;
+    if (!np) return;
+    const prompt = el.querySelector('.np-prompt');
+    const pTxt = np.promptLines.length > 0 ? np.promptLines.join(' ') : '請輸入數值（由原版內核判定範圍）';
+    if (prompt && prompt.textContent !== pTxt) prompt.textContent = pTxt;
+    const echo = el.querySelector('#numpad-echo');
+    const eTxt = np.echo !== '' ? np.echo : '0';
+    if (echo && echo.textContent !== eTxt) echo.textContent = eTxt;
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), np.keeperBlock);
+  }
+
+  private buildGridPicker(snap: ModelSnapshot): HTMLElement {
+    const gp = snap.gridPicker!;
+    const el = this.section('gridPickerPanel', JSON.stringify(['gridPickerPanel', gp.count, gp.cols]), () => {
+      const box = document.createElement('div');
+      box.id = 'grid-picker';
+      box.dataset.secId = 'gridPickerPanel';
+      box.className = 'brass-panel sub-oil-panel gp-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('lp-title', gp.title, () => { void this.input.cancel(); }, 'ESC');
+      box.appendChild(head);
+
+      const grid = document.createElement('div');
+      grid.className = 'gp-grid';
+      grid.style.gridTemplateColumns = `repeat(${gp.cols}, minmax(0, 1fr))`;
+      for (let i = 0; i < gp.count; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'gp-cell';
+        b.dataset.cellIndex = String(i);
+        const num = document.createElement('span');
+        num.className = 'gp-idx';
+        num.textContent = String(i + 1);
+        const img = document.createElement('img');
+        img.className = 'gp-ico';
+        img.alt = '';
+        img.style.display = 'none';
+        const lbl = document.createElement('span');
+        lbl.className = 'gp-label';
+        b.append(img, lbl, num);
+        b.onclick = () => {
+          const idx = Number(b.dataset.cellIndex ?? '-1');
+          if (Number.isFinite(idx) && idx >= 0) void this.input.selectGridCell(idx);
+        };
+        grid.appendChild(b);
+      }
+      box.appendChild(grid);
+      return box;
+    });
+    this.updateGridPickerLive(el, snap);
+    return el;
+  }
+
+  private updateGridPickerLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const gp = snap.gridPicker;
+    if (!gp) return;
+    const cells = el.querySelectorAll('.gp-cell');
+    for (let i = 0; i < cells.length; i++) {
+      const btn = cells[i] as HTMLButtonElement;
+      const cell = gp.cells[i];
+      if (!cell) { btn.style.display = 'none'; continue; }
+      btn.style.display = '';
+      btn.dataset.cellIndex = String(cell.index);
+      btn.classList.toggle('selected', this.pinnedGridIdx(cell.index, gp.cursor));
+      const lbl = btn.querySelector('.gp-label') as HTMLElement | null;
+      if (lbl && lbl.textContent !== cell.text) lbl.textContent = cell.text;
+      const img = btn.querySelector('.gp-ico') as HTMLImageElement | null;
+      if (img) {
+        img.style.display = cell.iconUrl ? '' : 'none';
+        if (cell.iconUrl && img.getAttribute('src') !== cell.iconUrl) img.src = cell.iconUrl;
+      }
+    }
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), gp.keeperBlock);
+  }
+
   private buildFacilityMenu(snap: ModelSnapshot): HTMLElement {
     if (snap.menu.kind === 'yesno' || snap.yesNoPrompt) return this.buildYesNoBar(snap);
-    const key = JSON.stringify(['facMenu', snap.scene, snap.menu.recordId, snap.menu.items, snap.menu.count]);
+    // Section key MUST contain only menu structure (recordId/items/count), never transient snap.scene:
+    // scene names can flicker ('harbor' <-> 'command_menu') during redraw and would otherwise destroy
+    // and recreate menu buttons mid-click (violating DOM click-stability rule).
+    const key = JSON.stringify(['facMenu', snap.menu.recordId, snap.menu.items, snap.menu.count]);
     const el = this.section('facilityMenu', key, () => {
       const box = document.createElement('div');
       box.id = 'facility-menu';
@@ -1403,6 +2398,7 @@ export class UIOverlay {
       const title = document.createElement('div');
       title.className = 'menu-box-title';
       const label = document.createElement('span');
+      label.className = 'menu-title-label';
       label.textContent = snap.scene === 'title' ? '主選單' : facilityLabel(snap.scene);
       const esc = document.createElement('button');
       esc.className = 'menu-esc-btn';
@@ -1413,15 +2409,18 @@ export class UIOverlay {
       box.appendChild(this.buildMenuListElement(snap));
       return box;
     });
+    const labelEl = el.querySelector<HTMLElement>('.menu-title-label');
+    const wantTitle = snap.scene === 'title' ? '主選單' : facilityLabel(snap.scene);
+    if (labelEl && labelEl.textContent !== wantTitle) labelEl.textContent = wantTitle;
     this.updateMenuButtonStates(el, snap);
     return el;
   }
 
   /** Standalone Yes/No bar for covered yes_no_prompt screens (items fixed ['是', '否']). */
   private buildYesNoBar(snap: ModelSnapshot): HTMLElement {
+    // Fixed section key: typewriter prompt text updates in place; Yes/No buttons are NEVER rebuilt while typing.
     const text = snap.dialogue.lines.slice(-2).join(' ') || '請確認選擇';
-    const key = `yesNo|${text}`;
-    return this.section('yesNoBar', key, () => {
+    const el = this.section('yesNoBar', 'yesNoBarFixed', () => {
       const bar = document.createElement('div');
       bar.id = 'yesno-bar';
       bar.dataset.secId = 'yesNoBar';
@@ -1446,6 +2445,9 @@ export class UIOverlay {
       bar.append(prompt, row);
       return bar;
     });
+    const promptEl = el.querySelector('.yesno-prompt');
+    if (promptEl && promptEl.textContent !== text) promptEl.textContent = text;
+    return el;
   }
 
   private buildPortraitSlot(p: PortraitState, active: boolean, dialogueText: string): HTMLElement {
@@ -1505,6 +2507,162 @@ export class UIOverlay {
     });
   }
 
+  private buildInlineCgCard(cgKey: string): HTMLElement | null {
+    const url = sceneColorUrl(cgKey);
+    if (!url || !(cgKey in OIL_CATALOG)) return null;
+    return this.section('inlineCgCard', cgKey, () => {
+      const el = document.createElement('div');
+      el.id = 'inline-cg-card';
+      el.dataset.secId = 'inlineCgCard';
+      el.className = 'brass-panel';
+      el.style.pointerEvents = 'auto';
+      el.title = '點擊繼續（Enter）';
+      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(); };
+      const img = document.createElement('img');
+      img.className = 'inline-cg-img';
+      img.alt = '';
+      img.src = url;
+      el.appendChild(img);
+      return el;
+    });
+  }
+
+  private pushDialogueWithCg(nodes: HTMLElement[], snap: ModelSnapshot): void {
+    if (snap.discoveryIndex !== null && snap.discoveryIndex !== undefined) {
+      const dc = this.buildDiscoveryCard(snap.discoveryIndex);
+      if (dc) nodes.push(dc);
+    } else if (snap.inlineCgKey) {
+      const card = this.buildInlineCgCard(snap.inlineCgKey);
+      if (card) nodes.push(card);
+    }
+    nodes.push(this.buildDialoguePanel(snap));
+  }
+
+  /** D1 discovery square oil card (keyed ONLY by discovery index so text typing never rebuilds DOM). */
+  private buildDiscoveryCard(discIndex: number): HTMLElement | null {
+    const info = discoveryInfo(discIndex);
+    if (!info) return null;
+    return this.section('discoveryCard', `disc|${discIndex}`, () => {
+      const el = document.createElement('div');
+      el.id = 'discovery-card';
+      el.dataset.secId = 'discoveryCard';
+      el.dataset.discoveryIndex = String(discIndex);
+      el.className = 'brass-panel';
+      el.style.pointerEvents = 'auto';
+      el.title = info.desc || '點擊繼續（Enter）';
+      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(); };
+      const img = document.createElement('img');
+      img.className = 'discovery-card-img';
+      img.alt = info.name;
+      img.src = info.imageUrl;
+      const cap = document.createElement('div');
+      cap.className = 'discovery-card-cap';
+      cap.textContent = info.name;
+      el.append(img, cap);
+      return el;
+    });
+  }
+
+  /**
+   * E1 ending / quit full-screen oil theater. Section key is ONLY sessionEnd.kind so slide index,
+   * auto-play toggle and captions update in place (DOM node identity preserved -> clicks never lost).
+   */
+  private buildEndingTheater(snap: ModelSnapshot): HTMLElement {
+    const kind = snap.sessionEnd!.kind;
+    this.endingAutoPlay = kind !== 'quit';
+    this.endingAutoNextAt = Date.now() + 7000;
+    return this.section('endingTheater', `ending|${kind}`, () => {
+      const wrap = document.createElement('div');
+      wrap.id = 'ending-theater';
+      wrap.dataset.secId = 'endingTheater';
+      wrap.dataset.kind = kind;
+      wrap.style.pointerEvents = 'auto';
+
+      const badge = document.createElement('div');
+      badge.className = 'ending-top-badge brass-panel';
+      badge.innerHTML = `
+        <div class="ending-badge-title">大航海時代 II · 終章油畫劇場</div>
+        <div class="ending-badge-credit">Original ©1993 KOEI CO.,LTD. · Renaissance Edition</div>
+      `;
+
+      const bar = document.createElement('div');
+      bar.className = 'ending-bar brass-panel';
+      const info = document.createElement('div');
+      info.className = 'ending-info';
+      const headline = document.createElement('div');
+      headline.className = 'ending-headline';
+      headline.id = 'ending-headline';
+      const sub = document.createElement('div');
+      sub.className = 'ending-sub';
+      sub.id = 'ending-sub';
+      const count = document.createElement('div');
+      count.className = 'ending-slide-count';
+      count.id = 'ending-slide-count';
+      info.append(headline, sub, count);
+
+      const controls = document.createElement('div');
+      controls.className = 'ending-controls';
+      const mkBtn = (id: string, label: string, cls: string, fn: () => void) => {
+        const b = document.createElement('button');
+        b.id = id;
+        b.type = 'button';
+        b.className = 'ctrl-btn ending-btn ' + cls;
+        b.textContent = label;
+        b.onclick = (ev) => { ev.stopPropagation(); fn(); };
+        return b;
+      };
+      const prevB = mkBtn('btn-ending-prev', '上一幅', '', () => {
+        this.endingAutoNextAt = Date.now() + 7000;
+        this.cb.onEndingSlideStep?.(-1);
+      });
+      const nextB = mkBtn('btn-ending-next', '下一幅', '', () => {
+        this.endingAutoNextAt = Date.now() + 7000;
+        this.cb.onEndingSlideStep?.(1);
+      });
+      const autoB = mkBtn('btn-ending-auto', '自動播放', '', () => {
+        this.endingAutoPlay = !this.endingAutoPlay;
+        this.endingAutoNextAt = Date.now() + 7000;
+        this.syncEndingAutoBtn();
+      });
+      const backB = mkBtn('btn-ending-reload', '返回標題畫面', 'primary', () => {
+        this.cb.onReturnToTitle?.();
+      });
+      controls.append(prevB, nextB, autoB, backB);
+      bar.append(info, controls);
+      wrap.append(badge, bar);
+
+      this.endingHeadlineEl = headline;
+      this.endingSubEl = sub;
+      this.endingCountEl = count;
+      this.endingAutoBtn = autoB;
+      return wrap;
+    });
+  }
+
+  private syncEndingAutoBtn(): void {
+    if (!this.endingAutoBtn) return;
+    const label = this.endingAutoPlay ? '自動播放：開' : '自動播放：關';
+    if (this.endingAutoBtn.textContent !== label) this.endingAutoBtn.textContent = label;
+    this.endingAutoBtn.classList.toggle('active', this.endingAutoPlay);
+  }
+
+  private renderEndingLive(snap: ModelSnapshot): void {
+    const e = snap.sessionEnd!;
+    const headline = e.kind === 'victory' ? '偉大航海的終章' : e.kind === 'gameover' ? '航海的終章' : '航程圓滿落幕';
+    const sub = e.kind === 'quit'
+      ? '謝謝你與我們一同揚帆七海。願下一段航程，依舊風帆滿溢。'
+      : `${e.heroName ? e.heroName + ' 提督 · ' : ''}這段橫跨大洋的傳奇，將被後人永遠傳頌。`;
+    if (this.endingHeadlineEl && this.endingHeadlineEl.textContent !== headline) this.endingHeadlineEl.textContent = headline;
+    if (this.endingSubEl && this.endingSubEl.textContent !== sub) this.endingSubEl.textContent = sub;
+    const cText = `第 ${e.slideIndex + 1} / ${END_THEATER_SLIDES.length} 幅 · ${e.kind === 'quit' ? '結局畫廊' : '完結篇插畫'}`;
+    if (this.endingCountEl && this.endingCountEl.textContent !== cText) this.endingCountEl.textContent = cText;
+    this.syncEndingAutoBtn();
+    if (this.endingAutoPlay && Date.now() >= this.endingAutoNextAt) {
+      this.endingAutoNextAt = Date.now() + 7000;
+      this.cb.onEndingSlideStep?.(1);
+    }
+  }
+
   private buildTownRail(snap: ModelSnapshot): HTMLElement {
     const key = `townRail|${snap.hud.portIndex}`;
     const el = this.section('townRail', key, () => {
@@ -1525,7 +2683,9 @@ export class UIOverlay {
         const btn = document.createElement('button');
         btn.className = 'town-nav-btn';
         btn.dataset.doorId = String(d.doorId);
-        btn.innerHTML = `<span>${escHtml(d.name.slice(0, 3))}</span><span class="door-dot"></span>`;
+        const dIco = doorIconImageUrl(d.doorId);
+        const dIcoHtml = dIco ? `<img class="door-nav-ico" src="${dIco}" alt="">` : '';
+        btn.innerHTML = `${dIcoHtml}<span>${escHtml(d.name.slice(0, 3))}</span><span class="door-dot"></span>`;
         btn.onclick = () => {
           const cur = (this.lastTownDoors ?? []).find((x) => x.doorId === d.doorId) ?? d;
           this.cb.onQuickNavDoor(cur);
@@ -2122,9 +3282,7 @@ export class UIOverlay {
   }
 
   private buildBattlePrompt(snap: ModelSnapshot): HTMLElement {
-    const b = snap.battle!;
-    const key = `battlePrompt|${b.selectingGrid}`;
-    return this.section('battlePrompt', key, () => {
+    const el = this.section('battlePrompt', 'battlePromptFixedStable', () => {
       const box = document.createElement('div');
       box.id = 'battle-prompt';
       box.dataset.secId = 'battlePrompt';
@@ -2135,33 +3293,35 @@ export class UIOverlay {
       txtEl.onclick = () => { void this.input.advanceDialogue(); };
       box.appendChild(txtEl);
 
-      const actions = document.createElement('span');
-      actions.className = 'btl-prompt-actions';
-      if (b.selectingGrid) {
-        const coord = document.createElement('span');
-        coord.className = 'btl-prompt-hint btl-prompt-coord';
-        const ok = document.createElement('button');
-        ok.className = 'btl-action-btn ok';
-        ok.id = 'battle-confirm-enter';
-        ok.textContent = '確認 Enter';
-        ok.onclick = () => { void this.input.tapKey(Key.ENTER, 85); };
-        const cancel = document.createElement('button');
-        cancel.className = 'btl-action-btn';
-        cancel.id = 'battle-cancel-esc';
-        cancel.textContent = '取消 ESC';
-        cancel.onclick = () => { void this.input.cancel(); };
-        actions.append(coord, ok, cancel);
-      } else {
-        const hint = document.createElement('span');
-        hint.className = 'btl-prompt-hint';
-        hint.textContent = 'Enter 推進 / Tab 總覽';
-        hint.onclick = () => { void this.input.advanceDialogue(); };
-        actions.appendChild(hint);
-      }
-      box.appendChild(actions);
-      this.updateBattlePromptLive(snap, box);
+      const gridActions = document.createElement('span');
+      gridActions.className = 'btl-prompt-actions btl-grid-actions';
+      const coord = document.createElement('span');
+      coord.className = 'btl-prompt-hint btl-prompt-coord';
+      const ok = document.createElement('button');
+      ok.className = 'btl-action-btn ok';
+      ok.id = 'battle-confirm-enter';
+      ok.textContent = '確認 Enter';
+      ok.onclick = () => { void this.input.tapKey(Key.ENTER, 85); };
+      const cancel = document.createElement('button');
+      cancel.className = 'btl-action-btn';
+      cancel.id = 'battle-cancel-esc';
+      cancel.textContent = '取消 ESC';
+      cancel.onclick = () => { void this.input.cancel(); };
+      gridActions.append(coord, ok, cancel);
+
+      const waitActions = document.createElement('span');
+      waitActions.className = 'btl-prompt-actions btl-wait-actions';
+      const hint = document.createElement('span');
+      hint.className = 'btl-prompt-hint';
+      hint.textContent = 'Enter 推進 / Tab 總覽';
+      hint.onclick = () => { void this.input.advanceDialogue(); };
+      waitActions.appendChild(hint);
+
+      box.append(gridActions, waitActions);
       return box;
     });
+    this.updateBattlePromptLive(snap, el);
+    return el;
   }
 
   private updateBattlePromptLive(snap: ModelSnapshot, root?: HTMLElement): void {
@@ -2177,12 +3337,20 @@ export class UIOverlay {
       const ct = `(${b.cursorCol},${b.cursorRow})`;
       if (coord.textContent !== ct) coord.textContent = ct;
     }
+    // Toggle visibility in place only -- button DOM nodes themselves are NEVER destroyed or re-created.
+    const gridActions = box.querySelector<HTMLElement>('.btl-grid-actions');
+    const waitActions = box.querySelector<HTMLElement>('.btl-wait-actions');
+    const wantGridDisp = b.selectingGrid ? '' : 'none';
+    const wantWaitDisp = b.selectingGrid ? 'none' : '';
+    if (gridActions && gridActions.style.display !== wantGridDisp) gridActions.style.display = wantGridDisp;
+    if (waitActions && waitActions.style.display !== wantWaitDisp) waitActions.style.display = wantWaitDisp;
   }
 
   private buildDuelHud(snap: ModelSnapshot): HTMLElement {
     const d = snap.duel!;
     const key = JSON.stringify([
       'duelHud', d.playerName, d.enemyName, d.playerWeapon, d.playerArmor, d.enemyWeapon, d.enemyArmor,
+      d.playerWeaponIcon, d.playerArmorIcon, d.enemyWeaponIcon, d.enemyArmorIcon,
       d.playerHp, d.enemyHp, d.lastDmgPlayer, d.lastDmgEnemy, d.isPlayerAttacking, d.finished,
     ]);
     return this.section('duelHud', key, () => {
@@ -2200,8 +3368,13 @@ export class UIOverlay {
       const phaseTxt = d.finished ? '勝負已分' : d.isPlayerAttacking ? '進攻回合' : '防禦回合';
       const phaseCls = d.finished ? 'done' : d.isPlayerAttacking ? 'atk' : 'def';
 
-      const pGear = [d.playerWeapon, d.playerArmor].filter(Boolean).join(' / ');
-      const eGear = [d.enemyWeapon, d.enemyArmor].filter(Boolean).join(' / ');
+      const gearItem = (name: string, icon: string | null) => {
+        if (!name) return '';
+        const im = icon ? `<img class="duel-gear-icon" src="${icon}" alt="" />` : '';
+        return `<span class="duel-gear-item">${im}${escHtml(name)}</span>`;
+      };
+      const pGear = gearItem(d.playerWeapon, d.playerWeaponIcon) + gearItem(d.playerArmor, d.playerArmorIcon);
+      const eGear = gearItem(d.enemyWeapon, d.enemyWeaponIcon) + gearItem(d.enemyArmor, d.enemyArmorIcon);
       const pDmgHtml = d.lastDmgPlayer > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgPlayer}</span>` : '';
       const eDmgHtml = d.lastDmgEnemy > 0 ? `<span class="duel-dmg-pill">-${d.lastDmgEnemy}</span>` : '';
 
@@ -2211,7 +3384,7 @@ export class UIOverlay {
           <div class="duel-meta">
             <div class="duel-name-row"><span class="duel-name">${escHtml(d.playerName)}</span><span class="duel-hp-num" data-hp="p">${pDmgHtml}${d.playerHp} / 200</span></div>
             <div class="duel-hp-track"><div class="duel-hp-fill player" style="width:${pPct}%"></div></div>
-            ${pGear ? `<div class="duel-gear-row">${escHtml(pGear)}</div>` : ''}
+            ${pGear ? `<div class="duel-gear-row">${pGear}</div>` : ''}
           </div>
         </div>
         <div class="duel-phase-pill ${phaseCls}">${phaseTxt}</div>
@@ -2219,7 +3392,7 @@ export class UIOverlay {
           <div class="duel-meta right">
             <div class="duel-name-row"><span class="duel-hp-num" data-hp="e">${d.enemyHp} / 200${eDmgHtml}</span><span class="duel-name">${escHtml(d.enemyName)}</span></div>
             <div class="duel-hp-track"><div class="duel-hp-fill enemy" style="width:${ePct}%"></div></div>
-            ${eGear ? `<div class="duel-gear-row right">${escHtml(eGear)}</div>` : ''}
+            ${eGear ? `<div class="duel-gear-row right">${eGear}</div>` : ''}
           </div>
           <img class="duel-avatar${ePort.isOil ? ' oil' : ''}" src="${ePort.src}" alt="${escHtml(d.enemyName)}" />
         </div>
@@ -2270,7 +3443,7 @@ export class UIOverlay {
         return deckEl;
       });
       dEl.querySelectorAll<HTMLButtonElement>('.duel-move-card').forEach((card, idx) => {
-        card.classList.toggle('selected', idx === snap.menu.cursor);
+        card.classList.toggle('selected', idx === this.pinnedMenuCursor(snap));
         card.classList.toggle('atk', !!snap.duel?.isPlayerAttacking);
         card.classList.toggle('def', !snap.duel?.isPlayerAttacking);
         card.disabled = (snap.menu.disabledMask & (1 << idx)) !== 0;

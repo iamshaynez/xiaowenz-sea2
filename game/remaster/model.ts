@@ -14,7 +14,11 @@
  *    original DOS framebuffer so the player can always operate them.
  */
 import type { KernelEvent, Observer } from '../kernel/observe';
-import { resolveTownBackdropKey } from './assets';
+import {
+  resolveTownBackdropKey, EVENT_CG_MAP, GRAPH_EVENT_CG_KEYS, itemIconImageUrl, END_THEATER_SLIDES,
+  shipCardImageUrl, goodsIconImageUrl, figureheadImageUrl, skillIconImageUrl, discoveryInfo,
+  GOODS_ICON_NAMES, FIGUREHEAD_NAMES, SKILL_ATTR_NAMES, DISCOVERY_ITEMS, resolvePortraitAsset,
+} from './assets';
 
 export type MenuKind = 'none' | 'standard' | 'yesno' | 'charselect' | 'grid';
 
@@ -232,6 +236,10 @@ export interface DuelSnapshot {
   playerArmor: string;
   enemyWeapon: string;
   enemyArmor: string;
+  playerWeaponIcon: string | null;
+  playerArmorIcon: string | null;
+  enemyWeaponIcon: string | null;
+  enemyArmorIcon: string | null;
   playerHp: number;       // 0..200 (original HUD tug-of-war value for player's side)
   enemyHp: number;        // 0..200 (200 - playerHp)
   lastDmgPlayer: number;
@@ -286,6 +294,123 @@ export interface NewGameSnapshot {
   allowDosNameGrid: boolean;
 }
 
+export interface SessionEndSnapshot {
+  kind: 'victory' | 'gameover' | 'quit';
+  heroIndex: number;
+  heroName: string;
+  localE: number;
+  rank: number;
+  seq: number;
+  slideIndex: number;
+  backdropKey: string;
+}
+
+export interface ListPickerRow {
+  absIndex: number;
+  text: string;
+  iconUrl: string | null;
+}
+export interface ListPickerSnapshot {
+  total: number;
+  pageStart: number;
+  visCount: number;
+  cursor: number;      // page-local cursor (DG[0xA160] within current page)
+  selectedAbs: number; // pageStart + cursor
+  title: string;
+  rows: ListPickerRow[];
+  keeperBlock: number | null;
+}
+export interface NumPadSnapshot {
+  max: number;
+  echo: string;
+  promptLines: string[];
+  keeperBlock: number | null;
+}
+export interface GridPickerCell {
+  index: number;
+  text: string;
+  iconUrl: string | null;
+}
+export interface GridPickerSnapshot {
+  count: number;
+  cols: number;
+  cursor: number;
+  title: string;
+  cells: GridPickerCell[];
+  keeperBlock: number | null;
+}
+
+export interface PersonStatItem { name: string; value: number; iconUrl: string | null; }
+export interface PersonSkillItem { name: string; iconUrl: string | null; }
+export interface PersonDetailCard {
+  charId: number;
+  name: string;
+  portraitUrl: string;
+  job: string;
+  nation: string;
+  age: number;
+  rankText: string | null;
+  wage: number | null;
+  shipName: string | null;
+  navLv: number;
+  navExp: number;
+  batLv: number;
+  batExp: number;
+  stats7: PersonStatItem[];
+  skills: PersonSkillItem[];
+}
+export interface ShipStatPair { label: string; cur: number; max: number; }
+export interface ShipDetailCard {
+  slot: number;
+  name: string;
+  shipType: number;
+  shipCardUrl: string;
+  classLine: string;
+  captainLine: string;
+  armLine: string;
+  stats7: ShipStatPair[];
+  cargoLine: string;
+  crewText: string;
+}
+export interface InfoViewerSnapshot {
+  kind: 'person' | 'ship';
+  title: string;
+  subtitle: string;
+  list: ListPickerSnapshot;
+  person: PersonDetailCard | null;
+  ship: ShipDetailCard | null;
+}
+export interface VoyageLogSnapshot {
+  title: string;
+  entries: string[];
+  hasPrev: boolean;
+  hasNext: boolean;
+  prevIndex: number | null;
+  nextIndex: number | null;
+  cursorIndex: number;
+}
+export interface SeaChartPortItem { id: number; name: string; x: number; y: number; }
+export interface SeaChartSnapshot {
+  title: string;
+  cols: number;
+  rows: number;
+  cursorCol: number;
+  cursorRow: number;
+  mode: 'cursor' | 'view';
+  playerX: number;
+  playerY: number;
+  playerHeading: number;
+  ports: SeaChartPortItem[];
+}
+export interface PortMapDoorItem { doorId: number; name: string; x: number; y: number; isOpen: boolean; }
+export interface PortMapSnapshot {
+  title: string;
+  portIndex: number;
+  playerX: number;
+  playerY: number;
+  doors: PortMapDoorItem[];
+}
+
 export interface ModelSnapshot {
   scene: string;
   scope: string;
@@ -309,6 +434,17 @@ export interface ModelSnapshot {
   portraits: { left: PortraitState | null; right: PortraitState | null };
   activeSpeakerSlot: 'left' | 'right' | null;
   graphicId: number | null;
+  inlineCgKey: string | null;   // C2 illustration key (use sceneColorUrl(key) for <img>), only while boxWaiting covered
+  discoveryIndex: number | null; // D1 discovery index 0..99 while discovery text box (stack 2E09:680C) is waiting
+  sessionEnd: SessionEndSnapshot | null; // E1 ending/quit oil theater latch (ENDIPC mailbox or clean MAIN.EXE exit)
+  listPicker: ListPickerSnapshot | null; // oil list_menu selector (cursor DG[0xA160] page-local, pageStart u16(0x10B0+10*slot))
+  numPad: NumPadSnapshot | null;         // oil numeric keypad 592A/5597 overlay (inactive while quickSupply macro runs)
+  gridPicker: GridPickerSnapshot | null; // oil character_select grid (non-supply, non-battle, non-name-grid)
+  reportLines: string[];                 // full column-preserving lines for land info/report text pages (e.g. 主公情報)
+  infoViewer: InfoViewerSnapshot | null;   // F1 人物情報 / 艦船情報: side-by-side detail card + persistent selector list (D81F / D7E8 loops)
+  voyageLog: VoyageLogSnapshot | null;     // F1 航海日誌 (0FEA:E47E) oil journal page with real-key prev/next buttons
+  seaChart: SeaChartSnapshot | null;       // F1 航海圖 (0FEA:DC2E) oil world chart driving the real 5F74 / 3359 loops
+  portMap: PortMapSnapshot | null;         // F1 海港地圖 (0FEA:E10F) oil town map driving 3359 close
   musicId: number | null;
   waitState: {
     atMenu: boolean;
@@ -343,6 +479,12 @@ export const COVERED_FACILITIES = new Set([
   'harbor', 'market', 'tavern', 'shipyard', 'guild', 'inn',
   'palace', 'bank', 'shop', 'church', 'fortune_teller', 'npc_house',
 ]);
+
+const GOODS_MATCH_ORDER = GOODS_ICON_NAMES.map((name, id) => ({ name, id })).sort((a, b) => b.name.length - a.name.length);
+const SKILL_MATCH_ORDER = SKILL_ATTR_NAMES.map((name, idx) => ({ name, idx })).sort((a, b) => b.name.length - a.name.length);
+const DISC_MATCH_ORDER = DISCOVERY_ITEMS.map((d, idx) => ({ name: d[0], idx }))
+  .filter((x) => x.name.length >= 2)
+  .sort((a, b) => b.name.length - a.name.length);
 
 const FACILITY_TITLES: Record<string, string> = {
   harbor: '港灣碼頭',
@@ -517,6 +659,10 @@ export class GameModel {
   private portraitSideTime = { left: -1e9, right: -1e9 };
   private activeSpeakerSlot: 'left' | 'right' | null = null;
   private graphicId: number | null = null;
+  private storyCgKey: string | null = null;   // C1 story backdrop key active only inside scene === 'story'
+  private storyCgAt = 0;
+  private inlineCgKey: string | null = null;  // C2 dialogue illustration card key
+  private inlineCgAt = 0;
   private musicId: number | null = null;
   private inSubWindow = false;
   private popupDepth = 0;
@@ -538,6 +684,11 @@ export class GameModel {
   private lastSaveListCursor = 0;
 
   private reachedTitleOnce = false;
+  private sessionEndLatched: SessionEndSnapshot | null = null;
+  private endingSlideIdx = 0;
+  private endSeqBaseline = -1;
+  private endPollCache: { at: number; mb: ReturnType<Observer['endIpcMailbox']>; segs: ReturnType<Observer['cpuSegments']> } | null = null;
+  private offDosIdleSince = 0;
   private inNewGamePrev = false;
   private seenNameGridInNewGame = false;
   private useDosNameGrid = false;
@@ -547,8 +698,135 @@ export class GameModel {
   private facilitySubscreen = false;
   private encounterDosFlow = false;
 
+  // Sub-screen oil UI helpers (all read-only: screen glyph cache + DGROUP cursor/count reads)
+  private numpadOverlayProbe: (() => boolean) | null = null;
+  private screenGrid = new Map<string, { x: number; y: number; ch: string; at: number; src: 'text' | 'glyph' }>();
+  private charSelectTexts: Array<{ x: number; y: number; text: string; at: number; caller: string }> = [];
+  private lastLeftPortrait: { pid: number; at: number } | null = null;
+  private viewerSessionKind: 'person' | 'ship' | '' = '';
+  private viewerSessionStartAt = -1e9;
+  private viewerConfirmedCharId: number | null = null;
+  private viewerConfirmedShipRow: number | null = null;
+  private viewerOptimistic: { kind: 'person' | 'ship'; row: number; at: number } | null = null;
+  private lastInfoViewerSnap: InfoViewerSnapshot | null = null;
+  private lastInfoViewerAt = -1e9;
+  private listPageCutoffAt = 0;
+  private lastGoodListSnap: ListPickerSnapshot | null = null;
+  private lastListPageStartVal = -1;
+  private voyageLogPrevIn = false;
+  private voyageLogEnteredAt = -1e9;
+  private voyageLogRedrawAt = -1e9;
+  private portMapNamesCache: Array<{ id: number; name: string; x: number; y: number }> | null = null;
+  private portMapNamesCacheAt = -1e9;
+  private listWaitingPrev = false;
+  private listEnteredAt = 0;
+  private gridSelStable = false;
+  private gridSelOffSince = -1;
+  private boxWaitingPrev = false;
+  private boxEnteredAt = -10000;
+  private numpadPrev = false;
+  private numpadEnteredAt = 0;
+  private lastKeeperBlock = 0;
+  private lastKeeperAt = 0;
+  private lastShipPreviewType = -1;
+  private lastShipPreviewAt = 0;
+  private lastGambleBgAt = -1;
+  private iconLookupCacheAt = 0;
+  private itemNameIconPairs: Array<{ name: string; url: string }> = [];
+  private shipNameTypePairs: Array<{ name: string; type: number }> = [];
+
   attach(obs: Observer): void {
     this.obs = obs;
+  }
+
+  /** True once an ending or quit theater has latched (used by InputGate to block DOS-bound keys). */
+  isSessionEndActive(): boolean {
+    return this.sessionEndLatched !== null;
+  }
+
+  /** Advance/rewind the E1 ending theater slide (pure display navigation; never touches DOS). */
+  endingStepSlide(delta: number): void {
+    const n = END_THEATER_SLIDES.length;
+    this.endingSlideIdx = ((this.endingSlideIdx + Math.trunc(delta)) % n + n) % n;
+    if (this.sessionEndLatched) {
+      this.sessionEndLatched = {
+        ...this.sessionEndLatched,
+        slideIndex: this.endingSlideIdx,
+        backdropKey: END_THEATER_SLIDES[this.endingSlideIdx],
+      };
+      this.snapCacheAt = 0;
+    }
+  }
+
+  /**
+   * Observe session termination strictly read-only (zero guest writes):
+   *  - Story / victory ending (MAIN.EXE game_over AX=0x00..0x0F) writes KOEI's official int 0x65 mailbox
+   *    4 times (21B name string, slot0/slot1, encoded local_e) immediately before exit(1). ENDIPC.COM
+   *    provides the exact KOUKAI2.COM mailbox at IVT[0x65] and exports it via Observer.endIpcMailbox().
+   *    decoded = slot2 ^ 0x1565 -> local_e = decoded >> 7 (>= 0x100 means victory with heroIndex = local_e & 0xFF),
+   *    rank/nibble = decoded & 0xF. Latched as soon as the mailbox write happens so DOS pixel fade never shows.
+   *  - Title menu '結束遊戲' -> game_over(0x80) -> exit(0): no mailbox writes, process exits to DOS prompt
+   *    (CPU sits in BIOS int16 idle CS=0xF000 on DOS stack SS != DGROUP for >= 2s continuously). Latched as 'quit'.
+   *  - Town system_menu '結束遊戲' (quit_to_title sets DG[0x3EA]=0x88) only returns to title inside the game
+   *    and keeps SS on the game stack: never latches sessionEnd (correctly left to normal title flow).
+   */
+  private readSessionEnd(now: number, hud: HudSnapshot): SessionEndSnapshot | null {
+    if (this.sessionEndLatched) return { ...this.sessionEndLatched };
+    if (!this.obs?.armed || !this.reachedTitleOnce) return null;
+    if (typeof this.obs.endIpcMailbox !== 'function' || typeof this.obs.cpuSegments !== 'function') return null;
+
+    if (!this.endPollCache || now - this.endPollCache.at >= 90) {
+      this.endPollCache = {
+        at: now,
+        mb: this.obs.endIpcMailbox(),
+        segs: this.obs.cpuSegments(),
+      };
+    }
+    const { mb, segs } = this.endPollCache;
+
+    if (mb) {
+      if (this.endSeqBaseline < 0) this.endSeqBaseline = mb.seq;
+      if (mb.seq - this.endSeqBaseline >= 4) {
+        const dec = (mb.slots[2] ^ 0x1565) & 0xffff;
+        const localE = dec >> 7;
+        const rank = dec & 0xf;
+        const victory = localE >= 0x100;
+        const heroIndex = victory ? (localE & 0xff) : hud.heroIndex;
+        this.endingSlideIdx = 0;
+        this.sessionEndLatched = {
+          kind: victory ? 'victory' : 'gameover',
+          heroIndex,
+          heroName: mb.str || hud.heroName,
+          localE, rank, seq: mb.seq,
+          slideIndex: 0,
+          backdropKey: END_THEATER_SLIDES[0],
+        };
+        return { ...this.sessionEndLatched };
+      }
+    }
+
+    const dosIdlePrompt = segs.cs === 0xf000 && segs.ss !== segs.gameSs;
+    if (dosIdlePrompt) {
+      if (this.offDosIdleSince === 0) {
+        this.offDosIdleSince = now;
+      } else if (now - this.offDosIdleSince >= 2000) {
+        this.endingSlideIdx = 0;
+        this.sessionEndLatched = {
+          kind: 'quit',
+          heroIndex: hud.heroIndex,
+          heroName: hud.heroName || '',
+          localE: 0x80,
+          rank: 0,
+          seq: mb?.seq ?? 0,
+          slideIndex: 0,
+          backdropKey: END_THEATER_SLIDES[0],
+        };
+        return { ...this.sessionEndLatched };
+      }
+    } else {
+      this.offDosIdleSince = 0;
+    }
+    return null;
   }
 
   attachKernel(ci: { fsReadFile(path: string): Promise<Uint8Array> }): void {
@@ -662,6 +940,7 @@ export class GameModel {
       this.scene = e.scene ?? '';
       this.scope = e.scope ?? '';
       this.frames = e.frames ?? [];
+      if (this.scene !== 'story' && this.scene !== '?') this.storyCgKey = null;
       if (COVERED_FACILITIES.has(this.scene)) {
         this.lastFacility = this.scene;
         this.facilitySubscreen = false;
@@ -715,6 +994,15 @@ export class GameModel {
       const y = e.y ?? 0;
       const caller = e.caller ?? '';
       if (caller !== '0FEA:3A6E') {
+        this.recordTextToGrid(e.text ?? txt, x, y, now);
+        if (txt.replace(/\s+/g, '').length > 0) {
+          // Labels for character_select / custom lists are often printed BEFORE their menu_open hook; keep all
+          // non-menu print_str labels and scope them in the builder by lastMenuResultAt / lastMenuOpenAt window.
+          this.charSelectTexts.push({ x, y, text: txt, at: now, caller });
+          if (this.charSelectTexts.length > 120) this.charSelectTexts.splice(0, 30);
+        }
+      }
+      if (caller !== '0FEA:3A6E') {
         // story_print_text (2E09:3DA7) carries a full, clean dialogue page straight from DG+0x41E.
         // Capture it immediately (before 3-frame scene debounce flips this.scene to 'story').
         const isStoryPrint = caller === '2E09:3DA7';
@@ -757,6 +1045,7 @@ export class GameModel {
       const x = e.x ?? -1;
       const chr = e.chr ?? '';
       if (!chr) return;
+      this.recordCharToGrid(x, y, chr, now);
       this.recentGlyphs.push({ x, y, chr, at: now });
       if (this.recentGlyphs.length > 1800) this.recentGlyphs.splice(0, 600);
       if (this.scene === 'battle') {
@@ -869,6 +1158,7 @@ export class GameModel {
           break;
         }
         case 'menu_result': {
+          this.charSelectTexts = [];
           this.menu.open = false;
           this.menu.verified = false;
           this.menu.kind = 'none';
@@ -899,6 +1189,9 @@ export class GameModel {
           break;
         }
         case 'window_pop': {
+          // Window pop restores saved pixels without emitting glyph/print_str events; purge screenGrid so
+          // closed-window glyphs never linger as ghosts in ListPicker titles or land report lines.
+          this.screenGrid.clear();
           if (this.popupDepth > 0) this.popupDepth -= 1;
           if (this.popupDepth === 0) this.inSubWindow = false;
           if (this.scene === 'story' && this.glyphBuffer.size > 0 && now - this.lastGlyphAt > 120) {
@@ -946,6 +1239,7 @@ export class GameModel {
           const x = e.x ?? 0;
           const y = e.y ?? 0;
           if (pid >= 0 && pid < 128) {
+            if (x < 400) this.lastLeftPortrait = { pid, at: now };
             const slot: 'left' | 'right' = x < 320 ? 'left' : 'right';
             const charName = pid <= 5 ? (this.readCharName(pid) || undefined) : undefined;
             this.portraits[slot] = { id: pid, x, y, slot, charName };
@@ -956,6 +1250,22 @@ export class GameModel {
         }
         case 'draw_graphic': {
           this.graphicId = e.graphicId ?? null;
+          const gid = this.graphicId ?? -1;
+          if (e.caller === '2E09:3E22') {
+            // Story illustration drawn by story_read_graphic from EVENT<eventFile>.DAT block gid.
+            // Non-matching graphic on a later page replaces/clears prior illustration (never sticky forever).
+            const ef = e.eventFile ?? 0;
+            this.storyCgKey = EVENT_CG_MAP[`${ef}:${gid}`] ?? null;
+            this.storyCgAt = now;
+            this.inlineCgKey = null;
+          } else {
+            this.storyCgKey = null;
+            this.inlineCgKey = GRAPH_EVENT_CG_KEYS[gid] ?? null;
+            this.inlineCgAt = now;
+            if (gid >= 6 && gid <= 21) { this.lastKeeperBlock = gid; this.lastKeeperAt = now; }
+            if (gid >= 28 && gid <= 52) { this.lastShipPreviewType = gid - 28; this.lastShipPreviewAt = now; }
+            if (gid === 27) { this.lastGambleBgAt = now; }
+          }
           break;
         }
         case 'play_music': {
@@ -1153,7 +1463,11 @@ export class GameModel {
     let cultureRegion = 0;
     if (portIndex < 130) {
       const pn = this.obs.readDgroup(0x5f54 + portIndex * 22, 22);
-      if (pn.length === 22) portName = this.obs.decodeKoeiTw(pn.subarray(4, 19));
+      if (pn.length === 22) {
+        portName = this.obs.decodeKoeiTw(pn.subarray(4, 19));
+        // Supply villages (100..129) take culture region directly from port_name_record +0x15 low 3 bits (display only)
+        if (portIndex >= 100) cultureRegion = pn[0x15] & 7;
+      }
       if (portIndex < 100) {
         const prArea = this.obs.readDgroup(0x6a80 + portIndex * 37 + 0x21, 1);
         if (prArea.length === 1 && prArea[0] < AREA_NAMES.length) {
@@ -1626,7 +1940,17 @@ export class GameModel {
     const outcome = this.obs.readDgroup(0x9bfb, 1)[0] ?? 0;
     const promptText = dialogueCopy.lines.join(' ');
     const isGridSelector = !this.menu.open || this.menu.count > 20;
-    const selectingGrid = isGridSelector && cellFlags.length > 0;
+    // Enter immediately on grid selector with highlighted cells. Exit ONLY when the battle command menu
+    // (or a small menu_handler menu <=20 items) is back open -- never on transient cellFlags redraw gaps,
+    // so selectingGrid stays stable for the whole grid-selection phase (no DOM button churn).
+    const backAtCommandMenu = this.menu.open && this.menu.count >= 1 && this.menu.count <= 20;
+    if (!this.gridSelStable && isGridSelector && cellFlags.length > 0) {
+      this.gridSelStable = true;
+    } else if (this.gridSelStable && backAtCommandMenu) {
+      this.gridSelStable = false;
+    }
+    this.gridSelOffSince = -1;
+    const selectingGrid = this.gridSelStable;
 
     return {
       fleets, activeSide, activeShipPtr, windowCol, windowRow,
@@ -1696,6 +2020,15 @@ export class GameModel {
     const playerArmor = eqBuf.length >= 14 ? this.readItemName(eqBuf[pSlot * 7 + 1]) : '';
     const enemyWeapon = eqBuf.length >= 14 ? this.readItemName(eqBuf[eSlot * 7]) : '';
     const enemyArmor = eqBuf.length >= 14 ? this.readItemName(eqBuf[eSlot * 7 + 1]) : '';
+    // I1 item icons: icon category byte at DG[0x8248 + itemId*20 + 15] (verified 0 mismatches across all 100 items)
+    const iconUrl = (itemId: number): string | null => {
+      if (!this.obs || itemId < 0 || itemId >= 100) return null;
+      return itemIconImageUrl(this.obs.readDgroupU8(0x8248 + itemId * 20 + 15));
+    };
+    const playerWeaponIcon = iconUrl(eqBuf[pSlot * 7]);
+    const playerArmorIcon = iconUrl(eqBuf[pSlot * 7 + 1]);
+    const enemyWeaponIcon = iconUrl(eqBuf[eSlot * 7]);
+    const enemyArmorIcon = iconUrl(eqBuf[eSlot * 7 + 1]);
 
     const isPlayerAttacking = ((turnParity + (isAPlayer ? 1 : 0)) & 1) === 0;
     const playerMove = (isAPlayer ? histA : histB) & 3;
@@ -1708,6 +2041,7 @@ export class GameModel {
     return {
       playerName, enemyName, playerCharId, enemyCharId,
       playerWeapon, playerArmor, enemyWeapon, enemyArmor,
+      playerWeaponIcon, playerArmorIcon, enemyWeaponIcon, enemyArmorIcon,
       playerHp, enemyHp,
       lastDmgPlayer: this.lastDmgPlayer, lastDmgEnemy: this.lastDmgEnemy,
       isPlayerAttacking, playerMove, enemyMove,
@@ -1737,8 +2071,722 @@ export class GameModel {
     return 'harbor';
   }
 
-  private resolveBackdropKey(hud: HudSnapshot, lines: string[]): string {
+  /** Probe installed by main.ts: returns true when oil NumberPadDialog may overlay numericPad (false while quickSupply macro drives). */
+  setNumpadOverlayProbe(fn: (() => boolean) | null): void {
+    this.numpadOverlayProbe = fn;
+  }
+
+  /** UI-only optimistic highlight feedback for InfoViewer row clicks (kernel draw_portrait / glyphs still confirm). */
+  noteInfoViewerRowSelected(absRow: number): void {
+    if (this.viewerSessionKind !== 'person' && this.viewerSessionKind !== 'ship') return;
+    if (!Number.isFinite(absRow) || absRow < 0) return;
+    this.viewerOptimistic = { kind: this.viewerSessionKind, row: Math.floor(absRow), at: performance.now() };
+  }
+
+  /** Called by InputGate before delivering a page-turn Enter in F1 航海日誌: clears old page rows so new page draws clean. */
+  noteVoyageLogRedraw(): void {
+    this.voyageLogRedrawAt = performance.now();
+    this.clearSubscreenTextCache();
+  }
+
+  /** Clear cached screen-character grid (called before page-turn / keypad-clear redraws so stale rows never linger). */
+  clearSubscreenTextCache(): void {
+    this.screenGrid.clear();
+  }
+
+  private dg16(off: number): number {
+    if (!this.obs) return 0;
+    const b = this.obs.readDgroup(off, 2);
+    return b.length >= 2 ? b[0] | (b[1] << 8) : 0;
+  }
+
+  private dg32(off: number): number {
+    if (!this.obs) return 0;
+    const b = this.obs.readDgroup(off, 4);
+    return b.length >= 4 ? ((b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0) : 0;
+  }
+
+  private recordCharToGrid(x: number, y: number, ch: string, now: number, src: 'text' | 'glyph' = 'glyph'): void {
+    if (x < 0 || x >= 640 || y < 0 || y >= 400 || !ch) return;
+    const cx = Math.round(x / 8);
+    const cy = Math.round(y / 8);
+    const key = `${cy}:${cx}`;
+    const one = ch[0];
+    this.screenGrid.set(key, { x: cx * 8, y: cy * 8, ch: one, at: now, src });
+    if (this.screenGrid.size > 8000) {
+      for (const [k, v] of this.screenGrid) {
+        if (now - v.at > 15000) this.screenGrid.delete(k);
+      }
+    }
+  }
+
+  private recordTextToGrid(txt: string, x: number, y: number, now: number): void {
+    if (!txt || x < 0 || y < 0 || x >= 640 || y >= 400) return;
+    const lines = txt.split('\n');
+    for (let li = 0; li < lines.length; li++) {
+      let px = x;
+      const py = y + li * 16;
+      for (const ch of lines[li]) {
+        if (ch === ' ') { px += 8; continue; }
+        if (ch === '\r') continue;
+        this.recordCharToGrid(px, py, ch, now, 'text');
+        px += ch.charCodeAt(0) > 255 ? 16 : 8;
+      }
+    }
+  }
+
+  private formatEntriesOnRow(entries: Array<{ x: number; y: number; ch: string; at: number }>, maxSpaces: number): string {
+    const sorted = entries.slice().sort((a, b) => (a.x - b.x) || (a.at - b.at));
+    let out = '';
+    let prevEnd = -1;
+    for (const e of sorted) {
+      const col = Math.round(e.x / 8);
+      if (prevEnd >= 0 && col < prevEnd) continue; // skip left-over half of previous wide glyph / overdrawn cell
+      if (prevEnd >= 0 && col > prevEnd) {
+        const spaces = Math.max(1, Math.min(maxSpaces, col - prevEnd));
+        out += ' '.repeat(spaces);
+      }
+      out += e.ch;
+      prevEnd = col + (e.ch.charCodeAt(0) > 255 ? 2 : 1);
+    }
+    return out.trim();
+  }
+
+  private readGridLineNearY(targetY: number, minX: number, maxX: number, cutoffAt: number, tolY = 7, maxSpaces = 4): string {
+    const hits: Array<{ x: number; y: number; ch: string; at: number }> = [];
+    for (const e of this.screenGrid.values()) {
+      if (Math.abs(e.y - targetY) <= tolY && e.x >= minX && e.x < maxX && e.at >= cutoffAt) hits.push(e);
+    }
+    return this.formatEntriesOnRow(hits, maxSpaces);
+  }
+
+  private readGridRowsInBand(yMin: number, yMax: number, minX: number, maxX: number, cutoffAt: number, maxSpaces = 6): string[] {
+    const all = Array.from(this.screenGrid.values())
+      .filter((e) => e.y >= yMin && e.y < yMax && e.x >= minX && e.x < maxX && e.at >= cutoffAt)
+      .sort((a, b) => (a.y - b.y) || (a.x - b.x));
+    // Greedy y-clustering with <=10px tolerance (merges two-column report lines with slight baseline offset,
+    // never merges two separate 16px-pitch text rows).
+    const clusters: Array<Array<{ x: number; y: number; ch: string; at: number }>> = [];
+    for (const e of all) {
+      const last = clusters[clusters.length - 1];
+      if (last) {
+        const avg = last.reduce((sum, t) => sum + t.y, 0) / last.length;
+        if (Math.abs(e.y - avg) <= 10) { last.push(e); continue; }
+      }
+      clusters.push([e]);
+    }
+    const rows: Array<{ y: number; text: string }> = [];
+    for (const arr of clusters) {
+      const avgY = arr.reduce((s, e) => s + e.y, 0) / arr.length;
+      let text = this.formatEntriesOnRow(arr, maxSpaces);
+      // Strip clock/date fragments that may sit on the same scanline band as a dialog title ('8.10', '14:00 P.M')
+      text = text.replace(/\d{1,2}[:：]\d{2}\s*(?:P\.?M\.?|A\.?M\.?)?/gi, ' ').replace(/(?:P\.?M\.?|A\.?M\.?)/gi, ' ');
+      text = text.replace(/(?:^|\s)\d{1,2}\.\d{1,2}(?=\s|$)/g, ' ').replace(/\s{2,}/g, (m) => (m.length >= 4 ? m : ' ')).trim();
+      if (text && text.length >= 2 && !this.isHudStatusLine(text)) rows.push({ y: avgY, text });
+    }
+    rows.sort((a, b) => a.y - b.y);
+    return rows.map((r) => r.text);
+  }
+
+  private ensureIconCaches(now: number): void {
+    if (!this.obs || !this.obs.armed) return;
+    if (now - this.iconLookupCacheAt < 5000 && this.itemNameIconPairs.length > 0) return;
+    this.iconLookupCacheAt = now;
+    // 100 equipment/prop items: 20B stride at DGROUP 0x8248 (14B NUL-padded name, iconCat byte at +15)
+    const raw = this.obs.readDgroup(0x8248, 100 * 20);
+    const pairs: Array<{ name: string; url: string }> = [];
+    if (raw.length >= 2000) {
+      for (let i = 0; i < 100; i++) {
+        const base = i * 20;
+        const nameBytes = raw.subarray(base, base + 14);
+        const nul = nameBytes.indexOf(0);
+        const slice = nul >= 0 ? nameBytes.subarray(0, nul) : nameBytes;
+        const name = this.obs.decodeKoeiTw(slice).trim();
+        const iconCat = raw[base + 15];
+        const url = itemIconImageUrl(iconCat);
+        if (name.length >= 2 && url && !/[\[<>\ufffd]/.test(name)) pairs.push({ name, url });
+      }
+    }
+    pairs.sort((a, b) => b.name.length - a.name.length);
+    this.itemNameIconPairs = pairs;
+
+    // 25 ship name/type records at DG+0x5892 (22B stride: name at +0..+14, shipType byte at +0x0F)
+    const sraw = this.obs.readDgroup(0x5892, 25 * 22);
+    const spairs: Array<{ name: string; type: number }> = [];
+    if (sraw.length >= 25 * 22) {
+      for (let idx = 0; idx < 25; idx++) {
+        const rec = sraw.subarray(idx * 22, idx * 22 + 22);
+        const nb = rec.subarray(0, 14);
+        const nul = nb.indexOf(0);
+        const slice = nul >= 0 ? nb.subarray(0, nul) : nb;
+        const txt = this.obs.decodeKoeiTw(slice);
+        const m = txt.match(/[\u4e00-\u9fff]{2,}/);
+        const name = m ? m[0] : '';
+        const st = rec[0x0f];
+        if (name.length >= 2 && st >= 0 && st <= 24) spairs.push({ name, type: st });
+      }
+    }
+    spairs.sort((a, b) => b.name.length - a.name.length);
+    this.shipNameTypePairs = spairs;
+  }
+
+  /** Pure display icon chooser for list rows: matches row label text against official names, never affects logic. */
+  private matchIconUrlForText(line: string, now: number): string | null {
+    const compact = line.replace(/\s+/g, '');
+    if (!compact) return null;
+    // 1. Trade goods 0..45 (longest official name first)
+    for (const g of GOODS_MATCH_ORDER) {
+      if (compact.includes(g.name)) return goodsIconImageUrl(g.id);
+    }
+    // 2. Figureheads (exact short label match so '船長名' or '船長變更' never misfires)
+    for (let fid = 1; fid < FIGUREHEAD_NAMES.length; fid++) {
+      if (compact === FIGUREHEAD_NAMES[fid]) return figureheadImageUrl(fid);
+    }
+    // 3. Skills & attributes (exact compact or short row inclusion)
+    for (const s of SKILL_MATCH_ORDER) {
+      if (compact === s.name || (compact.length <= 10 && compact.includes(s.name))) return skillIconImageUrl(s.idx);
+    }
+    // 4. Discoveries (official COLONY names -> D1 square art)
+    for (const d of DISC_MATCH_ORDER) {
+      if (compact.includes(d.name)) {
+        const info = discoveryInfo(d.idx);
+        if (info?.imageUrl) return info.imageUrl;
+      }
+    }
+    this.ensureIconCaches(now);
+    // 5. Equipment / personal item icons (I1 43 icons)
+    for (const p of this.itemNameIconPairs) {
+      if (compact.includes(p.name.replace(/\s+/g, ''))) return p.url;
+    }
+    // 6. Ship type cards (S1) for rows containing a ship-class / ship name
+    for (const s of this.shipNameTypePairs) {
+      if (compact.includes(s.name)) return shipCardImageUrl(s.type);
+    }
+    return null;
+  }
+
+  private listGeom(slot: number): { xStart: number; xMin: number; xMax: number; baseY: number; colWidth: number } {
+    const colStart = this.dg16(0x10a8 + 10 * slot);
+    const y0 = this.dg16(0x10aa + 10 * slot);
+    const colWidth = this.dg16(0x10ac + 10 * slot);
+    // Machine-code list_menu layout (0FEA:5C09-5C19): row pixel x = (colStart+1)*8, column stride = colWidth*8,
+    // row 0 pixel y = y0 + 0x20. Bounds strictly follow this window so adjacent cards / F1 menus never bleed in.
+    const xStart = (colStart + 1) * 8;
+    const xMin = Math.max(4, xStart - 6);
+    // Real kernel list slots all have colWidth 6..29; guard colWidth<3 (uninitialized) with a wide default span.
+    const spanW = colWidth >= 3 ? colWidth * 8 : 260;
+    const xMax = Math.min(632, xStart + spanW + 8);
+    let baseY = y0 + 0x20;
+    if (baseY < 16 || baseY > 380) baseY = 64;
+    return { xStart, xMin, xMax, baseY, colWidth };
+  }
+
+  private buildListPickerSnapshot(now: number, keeperBlock: number | null): ListPickerSnapshot | null {
+    if (!this.obs || !this.obs.armed) return null;
+    const listSlot = this.dg16(0xbd94);
+    // Preset list slot descriptors at DGROUP 0x10A8 are 10 bytes apart for slots 0..20 (0x00..0x14),
+    // including slot 18 (0x12) used by F1 發現物情報 with COLONY.DAT open hook.
+    if (listSlot > 20) return null;
+    const total = this.dg16(0xbcd2);
+    const visCount = this.dg16(0xa158);
+    const pageStart = this.dg16(0x10b0 + 10 * listSlot);
+    const cur = this.dg16(0xa160);
+    if (total < 1 || total > 500 || visCount < 1 || visCount > 20 || pageStart >= total) return null;
+    const cutoff = Math.max(0, this.listPageCutoffAt > 0 ? Math.min(this.listPageCutoffAt, this.listEnteredAt - 120) : (this.listEnteredAt - 260));
+    const { xMin, xMax, baseY } = this.listGeom(listSlot);
+    const rows: ListPickerRow[] = [];
+    for (let r = 0; r < visCount; r++) {
+      const absIndex = pageStart + r;
+      if (absIndex >= total) break;
+      const text = this.readGridLineNearY(baseY + 16 * r, xMin, xMax, cutoff, 5, 4);
+      rows.push({ absIndex, text, iconUrl: text ? this.matchIconUrlForText(text, now) : null });
+    }
+    const titleLines = this.readGridRowsInBand(baseY - 34, baseY - 6, xMin, xMax, cutoff, 4)
+      .filter((t) => !/^\s*(.)\1{3,}\s*$/.test(t));
+    const fallbackTitle = this.scene === 'fleet_menu' ? '艦隊項目' : (this.scene !== '?' && this.scene ? facilityLabel(this.scene) : '選擇項目');
+    const title = titleLines.length > 0 && titleLines[0].replace(/\s+/g, '').length >= 1
+      ? titleLines.join('  ')
+      : (fallbackTitle && fallbackTitle !== 'info_menu' && fallbackTitle !== '?' ? fallbackTitle : '選擇項目');
+    return {
+      total,
+      pageStart,
+      visCount,
+      cursor: cur,
+      selectedAbs: pageStart + cur,
+      title,
+      rows,
+      keeperBlock,
+    };
+  }
+
+  private buildNumPadSnapshot(now: number, keeperBlock: number | null): NumPadSnapshot {
+    const maxVal = this.dg32(0xbaf2);
+    const menuLabels = new Set(this.menu.items.map((m) => m.replace(/\s+/g, '')).filter(Boolean));
+    const menuCompact = this.menuLoadItems.map((m) => String(m).replace(/\s+/g, '')).filter(Boolean);
+    for (const m of menuCompact) menuLabels.add(m);
+    const isMenuLabelLine = (line: string): boolean => {
+      const parts = line.split(/\s{2,}/).map((t) => t.replace(/\s+/g, '')).filter(Boolean);
+      return parts.length > 0 && parts.every((part) => menuLabels.has(part) || /^\d+$/.test(part));
+    };
+    const promptCutoff = this.numpadEnteredAt > 0 ? Math.max(0, this.numpadEnteredAt - 20000) : Math.max(0, now - 15000);
+    const fromGrid = this.readGridRowsInBand(12, 210, 24, 488, promptCutoff, 4)
+      .filter((s) => !/^\d+$/.test(s.replace(/\s/g, '')) && !isMenuLabelLine(s));
+    const dlgRaw = this.dialogue.rawLines.map((s) => s.trim()).filter((s) => s && !isMenuLabelLine(s) && !/^\d+$/.test(s.replace(/\s/g, ''))).slice(-2);
+    const promptLines = fromGrid.length > 0 ? fromGrid.slice(-2) : dlgRaw;
+    // Live keypad echo line: pure digits row with most recent glyph redraw (5597 reprints its entry line on each tap).
+    let bestEcho = '';
+    let bestAt = -1;
+    const byY = new Map<number, Array<{ x: number; y: number; ch: string; at: number }>>();
+    for (const e of this.screenGrid.values()) {
+      if (e.at < now - 3500) continue;
+      const bk = Math.round(e.y / 8);
+      const arr = byY.get(bk);
+      if (arr) arr.push(e);
+      else byY.set(bk, [e]);
+    }
+    for (const arr of byY.values()) {
+      const xs = arr.map((e) => e.x);
+      const span = xs.length ? Math.max(...xs) - Math.min(...xs) : 999;
+      if (span > 96) continue; // exclude sparse 3-column keypad button rows (1 2 3); entry echo is a compact run
+      const txt = this.formatEntriesOnRow(arr, 1).replace(/\s+/g, '');
+      if (!/^\d{1,10}$/.test(txt)) continue;
+      const mx = arr.reduce((m, e) => Math.max(m, e.at), 0);
+      if (mx > bestAt) { bestAt = mx; bestEcho = txt; }
+    }
+    return { max: maxVal, echo: bestEcho, promptLines, keeperBlock };
+  }
+
+  private buildGridPickerSnapshot(now: number, keeperBlock: number | null): GridPickerSnapshot | null {
+    if (!this.obs || !this.obs.armed) return null;
+    const count = this.dg16(0xa158);
+    const cur = this.dg16(0xa160);
+    if (count < 1 || count > 16 || cur < 0 || cur >= count) return null;
+
+    // character_select (0FEA:4684) clears menu.items at menu_open and draws its item labels AFTERWARDS via print_str.
+    // Labels printed in one item loop share ONE identical `caller` return address, whereas side info blocks are
+    // unrolled print_str calls with distinct callers. Require EXACTLY ONE caller group whose deduplicated row
+    // cells number EXACTLY `count`, all at the same x column and strictly increasing y. Otherwise keep DOS (never
+    // guess labels onto wrong indices).
+    const groups = new Map<string, Map<string, { x: number; y: number; text: string; at: number }>>();
+    const labelCutoff = Math.max(this.lastMenuResultAt - 30, this.lastMenuOpenAt - 1800);
+    for (const e of this.charSelectTexts) {
+      if (e.at < labelCutoff || !e.caller) continue;
+      const clean = e.text.trim();
+      if (!clean || clean.includes('：') || clean.length > 40) continue;
+      let g = groups.get(e.caller);
+      if (!g) { g = new Map(); groups.set(e.caller, g); }
+      const cellKey = `${Math.round(e.x / 4)}:${Math.round(e.y / 4)}`;
+      g.set(cellKey, { x: e.x, y: e.y, text: clean, at: e.at });
+    }
+    const matched: Array<Array<{ x: number; y: number; text: string }>> = [];
+    for (const g of groups.values()) {
+      const arr = Array.from(g.values()).sort((a, b) => a.y - b.y);
+      if (arr.length !== count) continue;
+      const x0 = arr[0].x;
+      if (!arr.every((e) => Math.abs(e.x - x0) <= 6)) continue;
+      let mono = true;
+      for (let i = 1; i < arr.length; i++) if (arr[i].y - arr[i - 1].y < 8) { mono = false; break; }
+      if (mono) matched.push(arr.map((e) => ({ x: e.x, y: e.y, text: e.text })));
+    }
+    if (matched.length !== 1) return null;
+    const labels = matched[0].map((e) => e.text);
+
+    const cells: GridPickerCell[] = [];
+    for (let i = 0; i < count; i++) {
+      cells.push({ index: i, text: labels[i], iconUrl: this.matchIconUrlForText(labels[i], now) });
+    }
+    const title = this.scene === 'fleet_menu' ? '艦隊人事指令' : (this.scene !== '?' && this.scene ? facilityLabel(this.scene) : '選擇項目');
+    return {
+      count,
+      cols: 1,
+      cursor: cur,
+      title,
+      cells,
+      keeperBlock,
+    };
+  }
+
+  private dgU8At(off: number): number {
+    if (!this.obs || off < 0 || off >= 0x10000) return 0;
+    const b = this.obs.readDgroup(off, 1);
+    return b.length ? b[0] : 0;
+  }
+
+  private dgCStrAt(dgOff: number, maxLen = 28): string {
+    if (!this.obs || dgOff < 0 || dgOff >= 0x10000) return '';
+    const b = this.obs.readDgroup(dgOff, maxLen);
+    if (!b.length) return '';
+    const nul = b.indexOf(0);
+    const slice = nul >= 0 ? b.subarray(0, nul) : b;
+    return this.obs.decodeKoeiTw(slice).trim();
+  }
+
+  private dgStrViaPtrTable(tableOff: number, idx: number, maxCount: number): string {
+    if (idx < 0 || idx >= maxCount) return '';
+    const ptr = this.dg16(tableOff + 2 * idx);
+    if (!ptr || ptr >= 0xf000) return '';
+    return this.dgCStrAt(ptr, 28);
+  }
+
+  private shipRecOff(slot: number): number {
+    const rawPtr = this.dg16(0xc2d4);
+    const fleetPtr = rawPtr >= 0x2e76 && rawPtr < 0x2e76 + 133 * 70 ? rawPtr : 0x2e76;
+    return slot < 10 ? (fleetPtr + 0x2b + 9 * slot) : (0x572a + 9 * slot);
+  }
+
+  /** C999 person detail card (fields verified in 0FEA:C999..0xCD71 against char_record 0x12B6+50*charId). */
+  private buildPersonCard(charId: number): PersonDetailCard | null {
+    if (!this.obs || charId < 0 || charId >= 120) return null;
+    const cr = this.obs.readDgroup(0x12b6 + charId * 50, 50);
+    if (cr.length < 50 || cr[0] === 0) return null;
+    const first = this.obs.decodeKoeiTw(cr.subarray(0, 13)).trim();
+    const last = this.obs.decodeKoeiTw(cr.subarray(13, 26)).trim();
+    const name = last ? `${first}・${last}` : first;
+    const pBlock = (cr[0x1a] | (cr[0x1b] << 8)) & 0x7f;
+    const portraitUrl = resolvePortraitAsset(pBlock).src;
+    const nation = this.dgStrViaPtrTable(0x8de, cr[0x31] & 0x0f, 7);
+    const job = this.dgStrViaPtrTable(0x81c, cr[0x2e], 12);
+    const skillsMask = cr[0x30];
+    const stats7: PersonStatItem[] = [];
+    for (let i = 0; i < 7; i++) {
+      stats7.push({ name: SKILL_ATTR_NAMES[5 + i] ?? '', value: cr[0x1c + i], iconUrl: skillIconImageUrl(5 + i) });
+    }
+    const skills: PersonSkillItem[] = [];
+    for (let i = 0; i < 5; i++) {
+      if ((skillsMask & (0x10 >> i)) !== 0) {
+        skills.push({ name: SKILL_ATTR_NAMES[i] ?? '', iconUrl: skillIconImageUrl(i) });
+      }
+    }
+    // Wage (0FEA:CD3C-CD55): find slot i in 0..29 with captain seat table DG[0x2E1B+i] === charId, wage = 10 * DG[0x2E39+i].
+    let wage: number | null = null;
+    const seats = this.obs.readDgroup(0x2e1b, 30);
+    for (let i = 0; i < 30; i++) {
+      if (seats[i] === charId) {
+        wage = this.dgU8At(0x2e39 + i) * 10;
+        break;
+      }
+    }
+    // Ship captained by this char (0FEA:CA28-CA88: in-fleet ship_record flag and fleet_record+0x1B captain charId).
+    let shipName: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const sr = this.obs.readDgroup(this.shipRecOff(i), 9);
+      if (sr.length < 9 || (sr[8] & 0x30) !== 0x10) continue;
+      const fl = this.obs.readDgroup(0x52d4 + 30 * i, 30);
+      if (fl.length < 30 || fl[0x1b] !== charId) continue;
+      const sn = this.obs.readDgroup(0x5892 + sr[7] * 22, 22);
+      if (sn.length >= 16) {
+        const nm = this.obs.decodeKoeiTw(sn.subarray(0, 16)).trim();
+        if (nm) shipName = nm.endsWith('號') ? nm : `${nm}號`;
+      }
+      break;
+    }
+    // Rank string only for main hero (0FEA:CBDA-CD2D: pool 0x82A European nobility / 0x884 Ottoman title, stride 9; hr+0xD byte).
+    let rankText: string | null = null;
+    const heroIdx = this.dgU8At(0x12b5);
+    if (charId === heroIdx && heroIdx < 6) {
+      const heroRec = this.obs.readDgroup(0x125a + 14 * heroIdx, 14);
+      const rIdx = heroRec.length >= 14 ? heroRec[0x0d] : 0;
+      if (rIdx === 0) {
+        rankText = '沒有'; // hero_record title byte 0 -> 沒有 branch (C999 CBF6 -> CD23 message 0x384)
+      } else {
+        rankText = this.dgCStrAt((heroIdx === 5 ? 0x884 : 0x82a) + 9 * rIdx, 20) || null;
+      }
+    }
+    return {
+      charId,
+      name,
+      portraitUrl,
+      job: job || '—',
+      nation: nation || '—',
+      age: cr[0x2a],
+      rankText,
+      wage,
+      shipName,
+      navLv: cr[0x24],
+      navExp: this.dg16(0x12b6 + charId * 50 + 0x26),
+      batLv: cr[0x25],
+      batExp: this.dg16(0x12b6 + charId * 50 + 0x28),
+      stats7,
+      skills,
+    };
+  }
+
+  /** C303 ship detail card (0FEA:C303..0xC7B2 stack locals verified against ship_record / fleet_record / shipNameRec / shiptype). */
+  private buildShipCard(slot: number): ShipDetailCard | null {
+    if (!this.obs || slot < 0 || slot >= 40) return null;
+    const sr = this.obs.readDgroup(this.shipRecOff(slot), 9);
+    if (sr.length < 9 || (sr[8] & 0x30) !== 0x10) return null;
+    const fl = this.obs.readDgroup(0x52d4 + 30 * slot, 30);
+    const sn = this.obs.readDgroup(0x5892 + sr[7] * 22, 22);
+    if (fl.length < 30 || sn.length < 22) return null;
+    const shipType = sn[0x0f];
+    const st = this.obs.readDgroup(0x5e28 + shipType * 12, 12); // shiptype_record (0000:5C8A)
+    const u16le = (arr: Uint8Array, o: number) => arr[o] | (arr[o + 1] << 8);
+    const rawNm = this.obs.decodeKoeiTw(sn.subarray(0, 16)).trim();
+    const name = rawNm ? (rawNm.endsWith('號') ? rawNm : `${rawNm}號`) : `艦船 ${slot + 1}`;
+    const clsBase = this.dgCStrAt(0x5892 + (shipType + 0x28) * 22, 16);
+    const classLine = clsBase ? `${clsBase}級` : '—';
+    const capId = fl[0x1b];
+    const captainLine = this.readCharName(capId) || '';
+    const armName = this.dgStrViaPtrTable(0x7cc, sr[8] & 7, 8) || '未裝備';
+    const armLine = armName;
+    // 0000:5D36 used cargo = waterRaw/10 + foodRaw/10 + lumber + shot + sum(goods qty)
+    let usedCargo = Math.floor(u16le(fl, 0) / 10) + Math.floor(u16le(fl, 2) / 10) + u16le(fl, 4) + u16le(fl, 6);
+    for (let g = 0; g < 5; g++) {
+      if (fl[0x16 + g] !== 0xff) usedCargo += u16le(fl, 0x0c + 2 * g);
+    }
+    const crew = u16le(sr, 0);
+    const minCrew = u16le(sn, 0x12);
+    // Exact C303 arrA/arrB 7 pairs (-0x26+2i / -0x34+2i); row labels are MENU.DAT record 41.
+    const statLabels = ['耐久度', '軀向力', '推進力', '水手數', '狀態', '補給量', '總積載量'];
+    const pairsCur = [sr[2], sr[4], sr[5], crew, fl[0x1c], usedCargo, usedCargo + crew + sr[6]];
+    const pairsMax = [Math.max(1, sr[3]), st.length >= 4 ? st[2] : 0, st.length >= 4 ? st[3] : 0, minCrew, 100, u16le(sn, 0x14), st.length >= 8 ? u16le(st, 6) : 0];
+    const stats7: ShipStatPair[] = statLabels.map((label, i) => ({ label, cur: pairsCur[i], max: pairsMax[i] }));
+    return {
+      slot,
+      name,
+      shipType,
+      shipCardUrl: shipCardImageUrl(shipType),
+      classLine,
+      captainLine,
+      armLine,
+      stats7,
+      cargoLine: `艙位占用 ${usedCargo} / ${pairsMax[6]}`,
+      crewText: `水手 ${crew} / 額定 ${minCrew} 名`,
+    };
+  }
+
+  private buildInfoViewerSnapshot(kind: 'person' | 'ship', list: ListPickerSnapshot, now: number): InfoViewerSnapshot | null {
+    if (!this.obs) return null;
+    const idsBuf = this.obs.readDgroup(0x538, 64);
+    if (idsBuf.length < 64) return null;
+    let person: PersonDetailCard | null = null;
+    let ship: ShipDetailCard | null = null;
+
+    if (kind === 'person') {
+      // Candidate charIds from list_menu id table DG[0x538] u16 stride (0FEA:D79B uses u16 array of charIds).
+      const candIds: number[] = [];
+      for (let k = 0; k < Math.min(list.total, 31); k++) {
+        const cid = idsBuf[2 * k] | (idsBuf[2 * k + 1] << 8);
+        if (cid < 120 && !candIds.includes(cid)) candIds.push(cid);
+      }
+      let chosenCid: number | null = null;
+      let matchedByPortrait = false;
+      // 1. draw_portrait event emitted by C999 via 0x7D39 -> draw_portrait(0x7CDD): BX = KAO block ID = u16(char+0x1A), x < 400 left card.
+      if (this.lastLeftPortrait && this.lastLeftPortrait.at >= this.viewerSessionStartAt - 50 && now - this.lastLeftPortrait.at < 8000) {
+        const pid = this.lastLeftPortrait.pid;
+        let matches = candIds.filter((cid) => {
+          const cr = this.obs!.readDgroup(0x12b6 + cid * 50, 50);
+          if (cr.length < 50 || (cr[0x1b] & 0xc0) !== 0) return false;
+          return (cr[0x1a] | (cr[0x1b] << 8)) === pid;
+        });
+        if (matches.length > 1) {
+          // Disambiguate shared KAO portraits using C999's printed name line in left band (contains '・').
+          const nameLines = this.readGridRowsInBand(34, 68, 185, 402, Math.max(0, this.viewerSessionStartAt - 200), 1).filter((l) => l.includes('・') || matches.some((cid) => l.includes(this.readCharName(cid))));
+          const narrowed = matches.filter((cid) => {
+            const cr = this.obs!.readDgroup(0x12b6 + cid * 50, 14);
+            const first = this.obs!.decodeKoeiTw(cr.subarray(0, 13)).trim();
+            return first.length > 0 && nameLines.some((l) => l.includes(first));
+          });
+          if (narrowed.length === 1) matches = narrowed;
+        }
+        if (matches.length === 1) { chosenCid = matches[0]; matchedByPortrait = true; }
+      }
+      // 2. Optimistic UI click (latest click within 2.5s) while kernel confirmation is still drawing.
+      const opt = this.viewerOptimistic;
+      if (chosenCid === null && opt && opt.kind === 'person' && now - opt.at < 2500) {
+        const r = opt.row;
+        if (r >= 0 && r < list.total) {
+          const cid = idsBuf[2 * r] | (idsBuf[2 * r + 1] << 8);
+          if (cid < 120) chosenCid = cid;
+        }
+      }
+      // 3. Sticky confirmed person from earlier in this viewer session.
+      if (chosenCid === null && this.viewerConfirmedCharId !== null) chosenCid = this.viewerConfirmedCharId;
+      // 4. Default preview of current list cursor row (so panel is never blank even before first click).
+      if (chosenCid === null) {
+        const r = Math.min(Math.max(0, list.selectedAbs), Math.max(0, list.total - 1));
+        const cid = r >= 0 && 2 * r + 1 < idsBuf.length ? (idsBuf[2 * r] | (idsBuf[2 * r + 1] << 8)) : -1;
+        if (cid >= 0 && cid < 120) chosenCid = cid;
+      }
+      if (chosenCid !== null) {
+        if (matchedByPortrait) this.viewerConfirmedCharId = chosenCid;
+        person = this.buildPersonCard(chosenCid);
+      }
+    } else {
+      // Ship selector D767 stores ship slot numbers in DG[0x538] u16 array (D790-0xD792 reads byte at 0x538+2*idx).
+      const total = list.total;
+      const slotForRow = (r: number) => (r >= 0 && 2 * r < idsBuf.length ? idsBuf[2 * r] : 0);
+      let chosenRow: number | null = null;
+      // 1. Match left detail card ship name line in screenGrid (x in [125,392]) against candidate ship names.
+      const leftLines = this.readGridRowsInBand(150, 182, 125, 392, Math.max(0, this.viewerSessionStartAt - 500), 2);
+      if (leftLines.length > 0) {
+        for (let k = 0; k < total; k++) {
+          const sc = slotForRow(k);
+          const sn = this.obs.readDgroup(0x5892 + (this.obs.readDgroup(this.shipRecOff(sc), 9)[7] ?? 0) * 22, 22);
+          if (sn.length < 16) continue;
+          const raw = this.obs.decodeKoeiTw(sn.subarray(0, 16)).trim();
+          if (!raw) continue;
+          const want1 = raw.endsWith('號') ? raw : `${raw}號`;
+          if (leftLines.some((l) => l.includes(raw) || l.includes(want1))) { chosenRow = k; break; }
+        }
+      }
+      if (chosenRow === null && this.viewerOptimistic && this.viewerOptimistic.kind === 'ship' && now - this.viewerOptimistic.at < 2500) {
+        const r = this.viewerOptimistic.row;
+        if (r >= 0 && r < total) chosenRow = r;
+      }
+      if (chosenRow === null && this.viewerConfirmedShipRow !== null && this.viewerConfirmedShipRow < total) {
+        chosenRow = this.viewerConfirmedShipRow;
+      }
+      if (chosenRow === null) {
+        const r = Math.min(Math.max(0, list.selectedAbs), Math.max(0, total - 1));
+        chosenRow = r;
+      }
+      if (chosenRow !== null && leftLines.length > 0) this.viewerConfirmedShipRow = chosenRow;
+      if (chosenRow !== null) ship = this.buildShipCard(slotForRow(chosenRow));
+    }
+
+    if (kind === 'person' && !person) return null;
+    if (kind === 'ship' && !ship) return null;
+    return {
+      kind,
+      title: kind === 'person' ? '人物情報' : '艦船情報',
+      subtitle: kind === 'person' ? '左側檢視人物詳情，右側點選切換人物；按 ESC 返回情報選單' : '左側檢視艦船詳情，右側點選切換艦船；按 ESC 返回情報選單',
+      list,
+      person,
+      ship,
+    };
+  }
+
+  private buildVoyageLogSnapshot(now: number): VoyageLogSnapshot {
+    // E47E log entries: 6 slots per page, row 1 pixel y = 0x28 + 0x30*i (40 + 48*i), wrap continuation at +16 with x >= 210;
+    // paging buttons '前頁' (DG 0xA803) / '後頁' (DG 0xA808) printed at y = 0x148 (328).
+    const buildLines = (cutoff: number): string[] => {
+      const out: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const y0 = 40 + 48 * i;
+        const l1 = this.readGridLineNearY(y0, 128, 448, cutoff, 5, 3);
+        const l2 = this.readGridLineNearY(y0 + 16, 208, 448, cutoff, 5, 3);
+        const merged = (l1 + (l2 ? l2.replace(/^\s+/, '') : '')).replace(/\s{2,}/g, ' ').trim();
+        if (merged.length >= 2) out.push(merged);
+      }
+      return out;
+    };
+    const cutoff = Math.max(0, Math.max(this.voyageLogEnteredAt, this.voyageLogRedrawAt) - 350);
+    let entries = buildLines(cutoff);
+    if (entries.length === 0) entries = buildLines(Math.max(0, now - 5000));
+    const prevLabel = this.dgCStrAt(0xa803, 8) || '前頁';
+    const nextLabel = this.dgCStrAt(0xa808, 8) || '後頁';
+    void prevLabel; void nextLabel;
+    const footerTxt = this.readGridRowsInBand(320, 342, 125, 300, Math.max(0, this.voyageLogEnteredAt - 400), 3).join(' ');
+    const count = this.dg16(0xa158);
+    const cur = this.dg16(0xa160);
+    let hasPrev = false, hasNext = false, prevIndex: number | null = null, nextIndex: number | null = null;
+    if (count >= 2) {
+      hasPrev = true; hasNext = true; prevIndex = 0; nextIndex = 1;
+    } else if (footerTxt.includes('前') && footerTxt.includes('後')) {
+      hasPrev = true; hasNext = true; prevIndex = 0; nextIndex = 1;
+    } else if (footerTxt.includes('前') || (footerTxt === '' && count === 1)) {
+      hasPrev = true; prevIndex = 0;
+    } else if (footerTxt.includes('後')) {
+      hasNext = true; nextIndex = 0;
+    }
+    return {
+      title: '航海日誌',
+      entries: entries.slice(0, 6),
+      hasPrev,
+      hasNext,
+      prevIndex,
+      nextIndex,
+      cursorIndex: cur,
+    };
+  }
+
+  private buildSeaChartSnapshot(_now: number): SeaChartSnapshot {
+    const rawCols = this.dg16(0xbafe);
+    const rawRows = this.dg16(0xbb00);
+    const cols = rawCols >= 10 && rawCols <= 200 ? rawCols : 90;
+    const rows = rawRows >= 5 && rawRows <= 100 ? rawRows : 45;
+    const inCursor = GameModel.inStack(this.stackPairsNow(), 0x0fea, 0x5ed0, 0x6111, 36);
+    const curIdx = this.dg16(0xa160);
+    const cc = curIdx < cols * rows ? curIdx % cols : 0;
+    const cr = curIdx < cols * rows ? Math.floor(curIdx / cols) : 0;
+    const rawPtr = this.dg16(0xc2d4);
+    const fleetPtr = rawPtr >= 0x2e76 && rawPtr < 0x2e76 + 133 * 70 ? rawPtr : 0x2e76;
+    const pr = this.obs!.readDgroup(fleetPtr, 0x1c);
+    const playerX = pr.length >= 4 ? (pr[0] | (pr[1] << 8)) : 0;
+    const playerY = pr.length >= 4 ? (pr[2] | (pr[3] << 8)) : 0;
+    const playerHeading = pr.length >= 0x1b ? pr[0x1a] : 0;
+
+    // Discovered ports only: port_name_record +0x15 bit 0x10 (exact filter used by original 委任 port list 0FEA:321A).
+    if (!this.portMapNamesCache || performance.now() - this.portMapNamesCacheAt > 5000) {
+      const raw = this.obs!.readDgroup(0x5f54, 22 * 130);
+      const out: Array<{ id: number; name: string; x: number; y: number }> = [];
+      for (let i = 0; i < 130; i++) {
+        const o = i * 22;
+        if (raw.length < o + 22) break;
+        if ((raw[o + 0x15] & 0x10) === 0) continue;
+        const x = raw[o] | (raw[o + 1] << 8);
+        const y = raw[o + 2] | (raw[o + 3] << 8);
+        const nb = raw.subarray(o + 4, o + 19);
+        const nul = nb.indexOf(0);
+        const name = this.obs!.decodeKoeiTw(nul >= 0 ? nb.subarray(0, nul) : nb).trim();
+        if (name) out.push({ id: i, name, x, y });
+      }
+      this.portMapNamesCache = out;
+      this.portMapNamesCacheAt = performance.now();
+    }
+    return {
+      title: '航海圖',
+      cols, rows,
+      cursorCol: cc, cursorRow: cr,
+      mode: inCursor ? 'cursor' : 'view',
+      playerX, playerY, playerHeading,
+      ports: (this.portMapNamesCache ?? []).map((p) => ({ ...p })),
+    };
+  }
+
+  /** Numeric [seg,off] stack pairs for stack range helpers when snapshot() hasn't passed `stack` in. */
+  private stackPairsNow(): Array<[number, number]> {
+    if (!this.obs || !this.obs.armed) return [];
+    const st = this.obs.stack();
+    const out: Array<[number, number]> = [];
+    for (const s of st) {
+      const idx = s.indexOf(':');
+      if (idx <= 0) continue;
+      const seg = parseInt(s.slice(0, idx), 16);
+      const off = parseInt(s.slice(idx + 1), 16);
+      if (Number.isFinite(seg) && Number.isFinite(off)) out.push([seg, off]);
+    }
+    return out;
+  }
+
+  private buildPortMapSnapshot(town: TownSnapshot, hud: HudSnapshot): PortMapSnapshot {
+    return {
+      title: `${hud.portName || ''} · 海港地圖`,
+      portIndex: hud.portIndex,
+      playerX: town.playerX,
+      playerY: town.playerY,
+      doors: town.doors.map((d) => ({ doorId: d.doorId, name: d.name, x: d.x, y: d.y, isOpen: d.isOpen })),
+    };
+  }
+
+  private resolveBackdropKey(hud: HudSnapshot, lines: string[], subActive = false): string {
     if (this.scene === 'title') return 'title';
+    // Tavern gambling full-screen painted hall (GRAPH block 27) drives the oil backdrop while its context is active.
+    if (hud.portIndex < 130 && (this.scene === 'tavern' || this.scene === '?')
+        && this.lastGambleBgAt > 0 && performance.now() - this.lastGambleBgAt < 30000 && !(this.menu.open && this.isFacilityTopMenuStack())) {
+      if (!this.backdropProbe || this.backdropProbe('gamble_hall')) return 'gamble_hall';
+    }
+    if (subActive && hud.portIndex < 130) {
+      if (this.scene && COVERED_FACILITIES.has(this.scene) && (!this.backdropProbe || this.backdropProbe(this.scene))) {
+        return this.scene;
+      }
+      if (this.lastFacility && COVERED_FACILITIES.has(this.lastFacility) && (!this.backdropProbe || this.backdropProbe(this.lastFacility))) {
+        return this.lastFacility;
+      }
+      return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
+    }
     if (this.scene === 'port' || ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130)) {
       return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
     }
@@ -1746,7 +2794,13 @@ export class GameModel {
       if (!this.backdropProbe || this.backdropProbe(this.scene)) return this.scene;
       return 'harbor';
     }
-    if (this.scene === 'story') return this.resolveStoryBackdrop(hud, lines);
+    if (this.scene === 'story' || (this.scene === '?' && this.storyCgKey)) {
+      if (this.storyCgKey && performance.now() - this.storyCgAt < 120000
+          && (!this.backdropProbe || this.backdropProbe(this.storyCgKey))) {
+        return this.storyCgKey;
+      }
+      return this.resolveStoryBackdrop(hud, lines);
+    }
     if (this.scene === 'duel') return 'duel_deck';
     if (this.scene === 'encounter') return 'event_ocean';
     if (this.scene === 'game_over') {
@@ -1767,6 +2821,47 @@ export class GameModel {
     const now = performance.now();
     if (maxAgeMs > 0 && this.snapCache && now - this.snapCacheAt < maxAgeMs) return this.snapCache;
     const hud = this.readHud();
+    const sessionEnd = this.readSessionEnd(now, hud);
+    if (sessionEnd) {
+      const endSnap: ModelSnapshot = {
+        scene: 'session_end',
+        scope: this.scope,
+        frames: [...this.frames],
+        backdropKey: sessionEnd.backdropKey,
+        townBackdropKey: 'title',
+        hud,
+        town: null, sea: null, battle: null, duel: null, economy: null,
+        fleet: [], party: [], saveLoad: null, newGame: null,
+        menu: { recordId: null, items: [], cursor: 0, count: 0, disabledMask: 0, open: false, verified: false, kind: 'none' },
+        menuHandlerOnStack: false,
+        yesNoPrompt: false,
+        dialogue: { open: false, lines: [], rawLines: [], waiting: false, source: 'none' },
+        portraits: { left: null, right: null },
+        activeSpeakerSlot: null,
+        graphicId: null,
+        inlineCgKey: null,
+        discoveryIndex: null,
+        sessionEnd,
+        listPicker: null,
+        numPad: null,
+        gridPicker: null,
+        reportLines: [],
+        infoViewer: null,
+        voyageLog: null,
+        seaChart: null,
+        portMap: null,
+        musicId: this.musicId,
+        waitState: { atMenu: false, boxWaiting: false, listWaiting: false, townFree: false, anyKnownWait: false },
+        covered: true,
+        fallbackKind: 'none',
+        fallbackReason: '',
+        lost: this.obs?.lost ?? 0,
+        armed: this.obs?.armed ?? false,
+        lastUpdatedAt: now,
+      };
+      if (maxAgeMs > 0) { this.snapCache = endSnap; this.snapCacheAt = now; }
+      return endSnap;
+    }
     const town = this.readTown(hud.portIndex, hud.timeSlot);
     const useSlow = maxAgeMs > 0 && this.slowFleet !== null && now - this.slowCacheAt < 300;
     let economy: PortEconomySnapshot | null;
@@ -1954,7 +3049,7 @@ export class GameModel {
       // New text box starting to type: keep only glyphs from the last 120ms (new box border/first chars)
       this.boxClearAt = now - 120;
     }
-    if (!waitState.boxWaiting) this.lastBoxEndAt = now;
+    if (!waitState.boxWaiting) { this.lastBoxEndAt = now; this.inlineCgKey = null; }
     this.wasBoxWaiting = waitState.boxWaiting;
 
     let bestLines = [...this.dialogue.lines];
@@ -1999,6 +3094,7 @@ export class GameModel {
         || this.scene === 'fleet_menu' || this.scene === 'info_menu' || isSeaBoxPage || seaNonInteractiveBlip);
     const sea = isSeaScene ? this.readSea(hud.heroIndex, fleet) : null;
     const isBattleScene = this.scene === 'battle' && !this.frames.includes('duel');
+    if (!isBattleScene) { this.gridSelStable = false; this.gridSelOffSince = -1; }
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
     const isDuelScene = this.scene === 'duel';
     const duel = isDuelScene ? this.readDuel(hud.heroIndex, dialogueCopy, now) : null;
@@ -2035,6 +3131,126 @@ export class GameModel {
 
     const menuVerifiedOk = menuView.open && menuView.verified && menuView.count >= 1 && menuView.count <= 20;
     const complexBlocker = numericPad || nameGridOnStack || listMenuActive || charSelectActive;
+
+    // Sub-screen oil widgets (all read-only; excluded scopes fall straight through to original fallback rules below):
+    // Excluded scopes: saveLoad/newGame (handled above), duel/encounter/game_over/story/title, captureNaming, nameGridOnStack.
+    // Lifetime-stable list_menu loop presence across deep row redraws: 0x5AA6..0x5CD1 spans 5AA6 inner loop,
+    // key poll (0x5AC4), post-key cursor redraw (0x5B62) and list_menu outer loop return (0x5C95). Unlike narrow
+    // top-10 0x5AC4 listWaiting, it never drops false while list_menu 4F47 calls deep price/goods format callbacks.
+    const listLoopStable = GameModel.inStack(stack, 0x0fea, 0x5aa6, 0x5cd1, 44);
+    const lsSlotNow = listLoopStable ? this.dg16(0xbd94) : 0;
+    const pageStartNow = listLoopStable ? this.dg16(0x10b0 + 10 * lsSlotNow) : -1;
+    const listEntryEdge = listLoopStable && !this.listWaitingPrev;
+    const listPageEdge = listLoopStable && !listEntryEdge && this.lastListPageStartVal !== -1 && pageStartNow !== this.lastListPageStartVal;
+    this.lastListPageStartVal = listLoopStable ? pageStartNow : -1;
+    if (listEntryEdge || listPageEdge) {
+      this.listEnteredAt = now;
+      this.listPageCutoffAt = Math.max(0, now - 320);
+      if (listEntryEdge) this.lastGoodListSnap = null;
+      // Purge ONLY stale cells (older than cutoff) inside list window rectangle.
+      if (lsSlotNow <= 20) {
+        const g = this.listGeom(lsSlotNow);
+        const vis = Math.min(20, Math.max(1, this.dg16(0xa158)));
+        const maxRows = this.dg16(0x10ae + 10 * lsSlotNow);
+        const yBottom = g.baseY + 16 * Math.max(vis, Math.min(20, Math.max(vis, maxRows))) + 8;
+        for (const [k, v] of this.screenGrid) {
+          if (v.x >= g.xMin - 8 && v.x < g.xMax + 4 && v.y >= g.baseY - 38 && v.y < yBottom && v.at < this.listPageCutoffAt) this.screenGrid.delete(k);
+        }
+      }
+    }
+    this.listWaitingPrev = listLoopStable;
+    if (!listLoopStable) this.lastGoodListSnap = null;
+    if (waitState.boxWaiting && !this.boxWaitingPrev && (this.boxEnteredAt < 0 || now - this.boxEnteredAt > 600)) this.boxEnteredAt = now;
+    this.boxWaitingPrev = waitState.boxWaiting;
+    if (numericPad && !this.numpadPrev) this.numpadEnteredAt = now;
+    this.numpadPrev = numericPad;
+    const subOverlayScopeOk = !saveLoad && !newGame && !captureNaming && !nameGridOnStack
+      && this.scene !== 'duel' && this.scene !== 'encounter' && this.scene !== 'game_over'
+      && this.scene !== 'title' && this.scene !== 'story';
+    const inSupplyGridStack = GameModel.inStack(stack, 0x1fd9, 0x80a1, 0x81a0, 32);
+    const keeperGuess = (this.lastKeeperBlock >= 6 && this.lastKeeperAt > 0 && now - this.lastKeeperAt < 60000) ? this.lastKeeperBlock : null;
+    const numPadSnap: NumPadSnapshot | null = (numericPad && subOverlayScopeOk && this.scene !== 'battle'
+      && (!this.numpadOverlayProbe || this.numpadOverlayProbe()))
+      ? this.buildNumPadSnapshot(now, keeperGuess) : null;
+    // F1 viewer loops (人物情報 D81F / 艦船情報 D7E8): side-by-side detail card + persistent list_menu selector.
+    const inPersonViewerLoop = GameModel.inStack(stack, 0x0fea, 0xd827, 0xd840, 40);
+    const inShipViewerLoop = GameModel.inStack(stack, 0x0fea, 0xd806, 0xd81b, 40);
+    const viewerKind: 'person' | 'ship' | '' = inPersonViewerLoop ? 'person' : (inShipViewerLoop ? 'ship' : '');
+    if (viewerKind !== this.viewerSessionKind) {
+      this.viewerSessionKind = viewerKind;
+      this.viewerSessionStartAt = viewerKind ? now : -1e9;
+      this.viewerConfirmedCharId = null;
+      this.viewerConfirmedShipRow = null;
+      this.viewerOptimistic = null;
+      this.lastInfoViewerSnap = null;
+    }
+    let infoViewerSnap: InfoViewerSnapshot | null = null;
+    if (subOverlayScopeOk && !numericPad && viewerKind) {
+      if (listLoopStable) {
+        const freshList = this.buildListPickerSnapshot(now, keeperGuess);
+        if (freshList && (freshList.rows.some((r) => r.text.trim().length > 0) || now - this.listEnteredAt < 700)) {
+          const built = this.buildInfoViewerSnapshot(viewerKind, freshList, now);
+          if (built) {
+            infoViewerSnap = built;
+            this.lastInfoViewerSnap = built;
+            this.lastInfoViewerAt = now;
+          }
+        } else if (this.lastInfoViewerSnap && now - this.lastInfoViewerAt < 2500) {
+          infoViewerSnap = this.lastInfoViewerSnap;
+        }
+      } else if (this.lastInfoViewerSnap && now - this.lastInfoViewerAt < 2000) {
+        // 60ms C999/C303 draw window between list_menu sessions: keep last panel + refresh card without flicker.
+        const prev = this.lastInfoViewerSnap;
+        const mergedList: ListPickerSnapshot = { ...prev.list, cursor: this.dg16(0xa160) };
+        const refreshed = this.buildInfoViewerSnapshot(viewerKind, mergedList, now);
+        infoViewerSnap = refreshed ?? prev;
+      }
+    }
+
+    const listSnapRaw: ListPickerSnapshot | null = (!numPadSnap && !infoViewerSnap && listLoopStable && subOverlayScopeOk && !numericPad)
+      ? this.buildListPickerSnapshot(now, keeperGuess) : null;
+    let listSnap: ListPickerSnapshot | null = null;
+    if (!numPadSnap && !infoViewerSnap && listLoopStable && subOverlayScopeOk) {
+      if (listSnapRaw && listSnapRaw.rows.some((r) => r.text.trim().length > 0)) {
+        listSnap = listSnapRaw;
+        this.lastGoodListSnap = listSnapRaw;
+      } else if (this.lastGoodListSnap) {
+        // Brief redraw/typewriter gap where fresh row text is momentarily empty: keep last good rows with live cursor.
+        const good = this.lastGoodListSnap;
+        const liveCur = this.dg16(0xa160);
+        const mergedPageStart = listSnapRaw ? listSnapRaw.pageStart : good.pageStart;
+        listSnap = { ...good, cursor: liveCur, pageStart: mergedPageStart, selectedAbs: mergedPageStart + liveCur };
+      } else if (listSnapRaw && now - this.listEnteredAt < 2000) {
+        // Initial open grace (up to 2s): show list panel while rows are still being drawn.
+        listSnap = listSnapRaw;
+      }
+      // Else: genuinely empty list for >2s with no valid rows -> listSnap stays null -> complexBlocker shows DOS safely.
+    }
+    const gridSnap: GridPickerSnapshot | null = (!numPadSnap && !listSnap && !infoViewerSnap && charSelectActive && subOverlayScopeOk
+      && this.scene !== 'battle' && this.scene !== 'system_menu' && !inSupplyGridStack
+      && !GameModel.inStack(stack, 0x0fea, 0xfe00, 0xfe40, 20))
+      ? this.buildGridPickerSnapshot(now, keeperGuess) : null;
+
+    // F1 航海日誌 (0FEA:E47E)
+    const voyageLogIn = subOverlayScopeOk && !waitState.boxWaiting && !this.menu.open
+      && (GameModel.inStack(stack, 0x1fd9, 0x0fc2, 0x0fc3, 44) || GameModel.inStack(stack, 0x0fea, 0xe47e, 0xe788, 24));
+    if (voyageLogIn && !this.voyageLogPrevIn) {
+      this.voyageLogEnteredAt = now;
+      this.voyageLogRedrawAt = -1e9;
+    }
+    this.voyageLogPrevIn = voyageLogIn;
+    const voyageLogSnap: VoyageLogSnapshot | null = voyageLogIn ? this.buildVoyageLogSnapshot(now) : null;
+
+    // F1 航海圖 (0FEA:DC2E)
+    const seaChartIn = subOverlayScopeOk && !this.menu.open
+      && (GameModel.inStack(stack, 0x1fd9, 0x0fbb, 0x0fbc, 44) || GameModel.inStack(stack, 0x0fea, 0xdc2e, 0xde70, 30));
+    const seaChartSnap: SeaChartSnapshot | null = seaChartIn ? this.buildSeaChartSnapshot(now) : null;
+
+    // F1 海港地圖 (0FEA:E10F)
+    const portMapIn = subOverlayScopeOk && !this.menu.open && !waitState.boxWaiting && hud.portIndex < 130
+      && (GameModel.inStack(stack, 0x1fd9, 0x0fc9, 0x0fca, 44) || GameModel.inStack(stack, 0x0fea, 0xe10f, 0xe35f, 24));
+    const portMapSnap: PortMapSnapshot | null = (portMapIn && town) ? this.buildPortMapSnapshot(town, hud) : null;
+    let landReportCovered = false;
 
     let covered = false;
     let fallbackKind: FallbackKind = 'transition';
@@ -2073,11 +3289,58 @@ export class GameModel {
         fallbackKind = 'none';
         fallbackReason = '';
       }
+    } else if (numPadSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (infoViewerSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (voyageLogSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (seaChartSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (portMapSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (listSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (gridSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
     } else if (complexBlocker) {
       // Universal hard rule: name grid (outside NG), numeric pad, list_menu, character_select -> show DOS
       covered = false;
       fallbackKind = 'interactive_dos';
       fallbackReason = numericPad ? 'numeric_pad' : nameGridOnStack ? 'name_grid' : listMenuActive ? 'list_menu' : 'character_select';
+    } else if (yesNoPrompt && subOverlayScopeOk) {
+      // yes_no_prompt (repair quote / spend confirm etc.) is now oil-covered via buildYesNoBar;
+      // post-battle encounter, newGame, saveLoad, story, duel are excluded via subOverlayScopeOk.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (menuVerifiedOk && menuView.kind === 'standard' && !yesNoPrompt && subOverlayScopeOk) {
+      // Verified non-top menu_handler sub-menus (shipyard conversion rec 23, tavern girl topics, system options, etc.)
+      // carry exact 0x3A6E item labels + matching count, so they are safe to draw as oil buttons.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (waitState.boxWaiting && !this.menu.open && !menuHandlerOnStack && hud.portIndex < 130 && subOverlayScopeOk
+        && !stack.some(([seg, off]) => seg === 0x2e09 && off === 0x680c)) { // D1 discovery has its own #discovery-card; keep legacy bubble height (0 overlap)
+      // Land pure text / multi-column report boxes (e.g. F1 主公情報, tax notice, tavern rumor, fortune text) -> oil dialogue/report.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+      landReportCovered = true;
     } else if (this.scene === 'title') {
       const hasMainMenu = menuVerifiedOk && menuView.count === 4
         && menuView.items.length >= 4 && compactMenuLabel(menuView.items[0]).includes('繼續');
@@ -2273,11 +3536,54 @@ export class GameModel {
       fallbackKind = 'transition';
     }
 
+    const activeInlineCg = this.inlineCgKey
+      && (now - this.inlineCgAt < 60000)
+      && waitState.boxWaiting
+      && !this.menu.open
+      ? this.inlineCgKey
+      : null;
+
+    // D1 discovery illustration card: sub_0FEA_490B text box called at 2E09:6807 -> return addr '2E09:680C'
+    // inside discovery info renderer 2E09:6710; discIndex lives in DG[0x8246] (written by wrapper 2E09:681C).
+    const rawDiscIdx = waitState.boxWaiting && !this.menu.open && stack.some(([seg, off]) => seg === 0x2e09 && off === 0x680c)
+      ? (this.obs?.armed ? this.obs.readDgroupU8(0x8246) : 0xff)
+      : 0xff;
+    const activeDiscoveryIndex = rawDiscIdx < 100 ? rawDiscIdx : null;
+    if (activeDiscoveryIndex !== null) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    }
+
+    let reportLines: string[] = [];
+    if (landReportCovered) {
+      const rawRows = this.readGridRowsInBand(16, 332, 112, 624, Math.max(0, this.boxEnteredAt - 1200), 8);
+      const reportLabels = new Set([...this.menu.items, ...this.menuLoadItems].map((m) => String(m).replace(/\s+/g, '')).filter(Boolean));
+      const rows = rawRows.filter((r) => !reportLabels.has(r.replace(/\s+/g, '')));
+      // Never shrink already-typed lines while typewriter/blips are still emitting characters.
+      if (rows.length > 0 && rows.join('').length >= dialogueCopy.lines.join('').length) {
+        reportLines = rows;
+        dialogueCopy.lines = rows;
+        dialogueCopy.open = true;
+        dialogueCopy.waiting = true;
+      } else if (dialogueCopy.lines.length > 0) {
+        reportLines = dialogueCopy.lines.slice();
+      }
+    }
+    const specialOilActive = !!(infoViewerSnap || voyageLogSnap || seaChartSnap || portMapSnap);
+    const subWidgetActive = !!(numPadSnap || listSnap || gridSnap || specialOilActive);
+    const keeperForOverlay = subWidgetActive || landReportCovered || (covered && menuView.open && menuView.kind === 'standard' && hud.portIndex < 130);
+    const keeperBlockOut = keeperForOverlay && this.lastKeeperBlock >= 6 && this.lastKeeperAt > 0 && (now - this.lastKeeperAt < 60000) ? this.lastKeeperBlock : null;
+    if (numPadSnap) numPadSnap.keeperBlock = keeperBlockOut;
+    if (listSnap) listSnap.keeperBlock = keeperBlockOut;
+    if (gridSnap) gridSnap.keeperBlock = keeperBlockOut;
+    const backdropKey = this.resolveBackdropKey(hud, dialogueCopy.lines, subWidgetActive || landReportCovered);
+
     const result: ModelSnapshot = {
       scene: this.scene,
       scope: this.scope,
       frames: [...this.frames],
-      backdropKey: this.resolveBackdropKey(hud, dialogueCopy.lines),
+      backdropKey,
       townBackdropKey,
       hud,
       town,
@@ -2299,6 +3605,17 @@ export class GameModel {
       },
       activeSpeakerSlot: this.activeSpeakerSlot,
       graphicId: this.graphicId,
+      inlineCgKey: activeInlineCg,
+      discoveryIndex: activeDiscoveryIndex,
+      sessionEnd: null,
+      listPicker: (!covered || specialOilActive) ? null : listSnap,
+      numPad: (covered && !specialOilActive) ? numPadSnap : null,
+      gridPicker: (!covered || specialOilActive) ? null : gridSnap,
+      reportLines,
+      infoViewer: covered ? infoViewerSnap : null,
+      voyageLog: covered ? voyageLogSnap : null,
+      seaChart: covered ? seaChartSnap : null,
+      portMap: covered ? portMapSnap : null,
       musicId: this.musicId,
       waitState,
       covered,
