@@ -592,14 +592,20 @@ export class UIOverlay {
       return;
     }
 
-    // Oil sub-screen widgets (list_menu selector, numeric keypad, character_select grid) take precedence
-    // over menus/rails/compass/dialogue so nothing overlaps or double-handles clicks.
-    if (snap.listPicker || snap.numPad || snap.gridPicker) {
-      const w = snap.numPad
-        ? this.buildNumPadDialog(snap)
-        : snap.listPicker
-          ? this.buildListPicker(snap)
-          : this.buildGridPicker(snap);
+    // Oil sub-screen widgets (name grid, env settings, ratio sliders, list_menu selector, numeric keypad,
+    // character_select grid) take precedence over menus/rails/compass/dialogue so nothing overlaps.
+    if (snap.nameGrid || snap.envSettings || snap.ratioPanel || snap.listPicker || snap.numPad || snap.gridPicker) {
+      const w = snap.nameGrid
+        ? this.buildNameGridPanel(snap)
+        : snap.envSettings
+          ? this.buildEnvSettingsPanel(snap)
+          : snap.ratioPanel
+            ? this.buildRatioPanel(snap)
+            : snap.numPad
+              ? this.buildNumPadDialog(snap)
+              : snap.listPicker
+                ? this.buildListPicker(snap)
+                : this.buildGridPicker(snap);
       if (w) nodes.push(w);
       this.mountChildren(nodes);
       return;
@@ -609,16 +615,15 @@ export class UIOverlay {
       // When a command/system/info/fleet menu or verified facility menu is open on the right side,
       // never mount the town door rail / hint / pins on top of it (they would cover menu labels).
       const menuOverlayActive = isTownMenu(snap) || snap.menu.open || snap.yesNoPrompt;
-      // While a covered text dialogue box (boxWaiting, incl. discovery reports) is showing, hide side rail,
-      // minimap, eco card and pins so they never cover dialogue text or peek around illustration cards.
+      // User opted out of the town simulated minimap (2026-12-26): it covered too much of the oil panorama.
+      // Never mount #town-minimap-wrap (and keep minimap canvas refs null so zero per-frame minimap redraw work).
       const sidePanelsActive = !menuOverlayActive && !snap.waitState.boxWaiting;
+      this.minimapCanvas = null;
+      this.minimapCtx = null;
       if (sidePanelsActive) {
         nodes.push(this.buildTownPinsAndMarker(snap, route));
         if (snap.economy) nodes.push(this.buildTownEcoCard(snap));
-        nodes.push(this.buildTownMinimapWrap(snap));
       } else {
-        this.minimapCanvas = null;
-        this.minimapCtx = null;
         this.playerMarkerEl = null;
       }
       if (snap.yesNoPrompt) {
@@ -630,7 +635,7 @@ export class UIOverlay {
         nodes.push(this.buildTownRail(snap));
         nodes.push(this.buildTownHint(snap, route));
       }
-      if (snap.waitState.boxWaiting || (!snap.menu.open && !snap.waitState.townFree && snap.dialogue.lines.length > 0)) {
+      if (snap.waitState.boxWaiting && !snap.yesNoPrompt) {
         this.pushDialogueWithCg(nodes, snap);
       }
       this.mountChildren(nodes);
@@ -640,7 +645,7 @@ export class UIOverlay {
 
     if (isSea && snap.sea) {
       nodes.push(this.buildSeaHud(snap));
-      if (snap.waitState.boxWaiting && !snap.menu.open) {
+      if (snap.waitState.boxWaiting && !snap.menu.open && !snap.yesNoPrompt) {
         this.pushDialogueWithCg(nodes, snap);
       }
       if (snap.menu.open && !snap.waitState.boxWaiting && this.isRenderableMenu(snap)) {
@@ -704,12 +709,13 @@ export class UIOverlay {
       this.mountChildren(nodes);
       return;
     }
-    if (snap.menu.open && this.isRenderableMenu(snap) && !snap.yesNoPrompt && snap.menu.kind !== 'yesno') {
-      nodes.push(this.buildFacilityMenu(snap));
-    } else if (snap.yesNoPrompt) {
+    // Mutually exclusive overlay choices: never stack #yesno-bar / #facility-menu on top of #dialogue-box,
+    // and never mount a fake non-waiting dialogue box just because dialogue.lines still holds old text.
+    if (snap.yesNoPrompt) {
       nodes.push(this.buildYesNoBar(snap));
-    }
-    if (snap.waitState.boxWaiting || (!snap.menu.open && (snap.dialogue.lines.length > 0 || snap.portraits.left || snap.portraits.right))) {
+    } else if (snap.menu.open && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno' && !snap.waitState.boxWaiting) {
+      nodes.push(this.buildFacilityMenu(snap));
+    } else if (snap.waitState.boxWaiting) {
       this.pushDialogueWithCg(nodes, snap);
     }
     if (this.quickSupplyState?.contextOpen) {
@@ -2331,6 +2337,17 @@ export class UIOverlay {
     const prompt = el.querySelector('.np-prompt');
     const pTxt = np.promptLines.length > 0 ? np.promptLines.join(' ') : '請輸入數值（由原版內核判定範圍）';
     if (prompt && prompt.textContent !== pTxt) prompt.textContent = pTxt;
+    const badge = el.querySelector<HTMLElement>('.np-max-badge');
+    const minV = np.min ?? 0;
+    const bTxt = minV > 0
+      ? `範圍 ${minV.toLocaleString('en-US')}~${np.max.toLocaleString('en-US')}`
+      : `上限 ${np.max.toLocaleString('en-US')}`;
+    if (badge && badge.textContent !== bTxt) badge.textContent = bTxt;
+    const cancelBtn = el.querySelector<HTMLButtonElement>('#np-cancel-btn');
+    const cTxt = minV > 0
+      ? `退出本次輸入（輸入最小允許值 ${minV} 關閉；原版鍵盤無 ESC 取消）`
+      : '取消本次輸入（輸入 0 退出，不改變數值）';
+    if (cancelBtn && cancelBtn.textContent !== cTxt) cancelBtn.textContent = cTxt;
     const echo = el.querySelector('#numpad-echo');
     const eTxt = np.echo !== '' ? np.echo : '0';
     if (echo && echo.textContent !== eTxt) echo.textContent = eTxt;
@@ -2339,40 +2356,20 @@ export class UIOverlay {
 
   private buildGridPicker(snap: ModelSnapshot): HTMLElement {
     const gp = snap.gridPicker!;
-    const el = this.section('gridPickerPanel', JSON.stringify(['gridPickerPanel', gp.count, gp.cols]), () => {
+    // Fixed outer section key + fixed pool of 64 buttons: node references NEVER change while open.
+    // Labels/icons/.selected/disabled/visibility/cols all update in place in updateGridPickerLive.
+    const el = this.section('gridPickerPanel', 'gridPickerPanelFixedOuterV2', () => {
       const box = document.createElement('div');
       box.id = 'grid-picker';
       box.dataset.secId = 'gridPickerPanel';
       box.className = 'brass-panel sub-oil-panel gp-panel';
       box.style.pointerEvents = 'auto';
 
-      const { head } = this.buildSubHeader('lp-title', gp.title, () => { void this.input.cancel(); }, 'ESC');
+      const { head } = this.buildSubHeader('lp-title', gp.title, () => { void this.input.closeCharacterSelectOnce(); }, 'ESC');
       box.appendChild(head);
 
       const grid = document.createElement('div');
       grid.className = 'gp-grid';
-      grid.style.gridTemplateColumns = `repeat(${gp.cols}, minmax(0, 1fr))`;
-      for (let i = 0; i < gp.count; i++) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'gp-cell';
-        b.dataset.cellIndex = String(i);
-        const num = document.createElement('span');
-        num.className = 'gp-idx';
-        num.textContent = String(i + 1);
-        const img = document.createElement('img');
-        img.className = 'gp-ico';
-        img.alt = '';
-        img.style.display = 'none';
-        const lbl = document.createElement('span');
-        lbl.className = 'gp-label';
-        b.append(img, lbl, num);
-        b.onclick = () => {
-          const idx = Number(b.dataset.cellIndex ?? '-1');
-          if (Number.isFinite(idx) && idx >= 0) void this.input.selectGridCell(idx);
-        };
-        grid.appendChild(b);
-      }
       box.appendChild(grid);
       return box;
     });
@@ -2380,26 +2377,432 @@ export class UIOverlay {
     return el;
   }
 
+  private makeGridCellButton(): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'gp-cell';
+    const num = document.createElement('span');
+    num.className = 'gp-idx';
+    const img = document.createElement('img');
+    img.className = 'gp-ico';
+    img.alt = '';
+    img.style.display = 'none';
+    const lbl = document.createElement('span');
+    lbl.className = 'gp-label';
+    b.append(img, lbl, num);
+    b.onclick = () => {
+      if (b.disabled) return;
+      const idx = Number(b.dataset.cellIndex ?? '-1');
+      if (Number.isFinite(idx) && idx >= 0) void this.input.selectGridCell(idx);
+    };
+    return b;
+  }
+
   private updateGridPickerLive(el: HTMLElement, snap: ModelSnapshot): void {
     const gp = snap.gridPicker;
     if (!gp) return;
-    const cells = el.querySelectorAll('.gp-cell');
+    const titleEl = el.querySelector<HTMLElement>('.lp-title');
+    if (titleEl && titleEl.textContent !== gp.title) titleEl.textContent = gp.title;
+    const escBtn = el.querySelector<HTMLButtonElement>('.lp-head .menu-esc-btn');
+    if (escBtn) escBtn.style.display = gp.escAllowed === false ? 'none' : '';
+    const grid = el.querySelector<HTMLElement>('.gp-grid');
+    if (!grid) return;
+    // Reconcile button children ONLY when item count changes; labels/cursor/disabled always in place.
+    if (grid.childElementCount !== gp.cells.length) {
+      const want: HTMLElement[] = gp.cells.map(() => this.makeGridCellButton());
+      grid.replaceChildren(...want);
+    }
+    const wantCols = `repeat(${Math.max(1, Math.min(8, gp.cols))}, minmax(0, 1fr))`;
+    if (grid.style.gridTemplateColumns !== wantCols) grid.style.gridTemplateColumns = wantCols;
+    grid.classList.toggle('gp-single', gp.cols <= 1);
+    const cells = el.querySelectorAll<HTMLButtonElement>('.gp-cell');
     for (let i = 0; i < cells.length; i++) {
-      const btn = cells[i] as HTMLButtonElement;
+      const btn = cells[i];
       const cell = gp.cells[i];
       if (!cell) { btn.style.display = 'none'; continue; }
       btn.style.display = '';
       btn.dataset.cellIndex = String(cell.index);
       btn.classList.toggle('selected', this.pinnedGridIdx(cell.index, gp.cursor));
-      const lbl = btn.querySelector('.gp-label') as HTMLElement | null;
+      btn.disabled = !!cell.disabled;
+      const num = btn.querySelector<HTMLElement>('.gp-idx');
+      if (num && num.textContent !== String(cell.index + 1)) num.textContent = String(cell.index + 1);
+      const lbl = btn.querySelector<HTMLElement>('.gp-label');
       if (lbl && lbl.textContent !== cell.text) lbl.textContent = cell.text;
-      const img = btn.querySelector('.gp-ico') as HTMLImageElement | null;
+      const img = btn.querySelector<HTMLImageElement>('.gp-ico');
       if (img) {
         img.style.display = cell.iconUrl ? '' : 'none';
         if (cell.iconUrl && img.getAttribute('src') !== cell.iconUrl) img.src = cell.iconUrl;
       }
     }
     this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), gp.keeperBlock);
+  }
+
+  /** Oil name_grid_init (2E09:26A5) panel: drives hidden DOS grid via real direction keys + ONE Enter. */
+  private buildNameGridPanel(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('nameGridPanel', 'nameGridOilFixedOuterV1', () => {
+      const box = document.createElement('div');
+      box.id = 'name-grid-panel';
+      box.dataset.secId = 'nameGridPanel';
+      box.className = 'brass-panel sub-oil-panel ng-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('lp-title', '名字輸入', null);
+      box.appendChild(head);
+
+      const sub = document.createElement('div');
+      sub.className = 'ng-subtitle';
+      box.appendChild(sub);
+
+      const inputCard = document.createElement('div');
+      inputCard.className = 'ng-input-card';
+      const inputHead = document.createElement('div');
+      inputHead.className = 'ng-input-head';
+      inputHead.textContent = '目前輸入的名字';
+      const maxBadge = document.createElement('span');
+      maxBadge.className = 'ng-max-badge';
+      inputHead.appendChild(maxBadge);
+      const slots = document.createElement('div');
+      slots.className = 'ng-slots';
+      for (let i = 0; i < 12; i++) {
+        const s = document.createElement('span');
+        s.className = 'ng-slot';
+        slots.appendChild(s);
+      }
+      inputCard.append(inputHead, slots);
+      box.appendChild(inputCard);
+
+      const gridLabel = document.createElement('div');
+      gridLabel.className = 'ng-sec-label';
+      gridLabel.textContent = '字格（點字輸入）';
+      box.appendChild(gridLabel);
+      const charGrid = document.createElement('div');
+      charGrid.className = 'ng-char-grid';
+      for (let i = 0; i < 60; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ng-char-btn';
+        b.dataset.c = String(30 + i);
+        b.onclick = () => {
+          if (b.disabled) return;
+          void this.input.nameGridActivate(Number(b.dataset.c ?? '30'));
+        };
+        charGrid.appendChild(b);
+      }
+      box.appendChild(charGrid);
+
+      const catLabel = document.createElement('div');
+      catLabel.className = 'ng-sec-label';
+      catLabel.textContent = '分類檢字（筆畫 / 英數）';
+      box.appendChild(catLabel);
+      const catGrid = document.createElement('div');
+      catGrid.className = 'ng-cat-grid';
+      for (let k = 0; k < 20; k++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ng-cat-btn';
+        b.dataset.c = String(10 + k);
+        b.onclick = () => void this.input.nameGridActivate(Number(b.dataset.c ?? '10'));
+        catGrid.appendChild(b);
+      }
+      box.appendChild(catGrid);
+
+      const controls = document.createElement('div');
+      controls.className = 'ng-controls';
+      const mkCtrl = (cls: string, label: string, c: number, title: string) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ng-ctrl-btn ' + cls;
+        b.textContent = label;
+        b.title = title;
+        b.dataset.c = String(c);
+        b.onclick = () => { if (!b.disabled) void this.input.nameGridActivate(c); };
+        controls.appendChild(b);
+        return b;
+      };
+      mkCtrl('ng-ctrl-prev', '上一頁', 90, '字表上一頁 (<<)');
+      mkCtrl('ng-ctrl-next', '下一頁', 91, '字表下一頁 (>>)');
+      mkCtrl('ng-ctrl-alnum', '英數', 1, '切換英數字元分類');
+      mkCtrl('ng-ctrl-left', '左移', 5, '名字插入光標左移');
+      mkCtrl('ng-ctrl-right', '右移', 6, '名字插入光標右移');
+      mkCtrl('ng-ctrl-space', '空格', 7, '插入一個全形空格');
+      box.appendChild(controls);
+
+      const actions = document.createElement('div');
+      actions.className = 'ng-actions';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ng-action-btn ng-cancel-btn';
+      cancelBtn.textContent = '保留原名（結束）';
+      cancelBtn.onclick = () => void this.input.nameGridActivate(0);
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ng-action-btn ng-ok-btn';
+      okBtn.textContent = '決定（確認名字）';
+      okBtn.onclick = () => { if (!okBtn.disabled) void this.input.nameGridActivate(2); };
+      actions.append(cancelBtn, okBtn);
+      box.appendChild(actions);
+      return box;
+    });
+    this.updateNameGridLive(el, snap);
+    return el;
+  }
+
+  private updateNameGridLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const ng = snap.nameGrid;
+    if (!ng) return;
+    const titleEl = el.querySelector<HTMLElement>('.lp-title');
+    if (titleEl && titleEl.textContent !== ng.title) titleEl.textContent = ng.title;
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), ng.keeperBlock);
+    const sub = el.querySelector<HTMLElement>('.ng-subtitle');
+    const subText = ng.charCount === 0
+      ? (ng.mode === 'force' ? `${ng.subtitle}（尚未輸入文字，「決定」暫時置灰）` : ng.subtitle)
+      : ng.subtitle;
+    if (sub && sub.textContent !== subText) sub.textContent = subText;
+    const badge = el.querySelector<HTMLElement>('.ng-max-badge');
+    const badgeText = `最多 ${ng.maxChars} 字`;
+    if (badge && badge.textContent !== badgeText) badge.textContent = badgeText;
+
+    const chars = Array.from(ng.name);
+    const hlC = this.input.nameGridHighlightC ?? ng.cursor;
+    const slots = el.querySelectorAll<HTMLElement>('.ng-slot');
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (i >= ng.maxChars) { s.style.display = 'none'; continue; }
+      s.style.display = '';
+      const ch = chars[i] ?? '';
+      if (s.textContent !== ch) s.textContent = ch;
+      s.classList.toggle('caret', i === ng.caretPos);
+    }
+
+    const charBtns = el.querySelectorAll<HTMLButtonElement>('.ng-char-btn');
+    for (let i = 0; i < charBtns.length; i++) {
+      const b = charBtns[i];
+      const txt = ng.cells[i] ?? '';
+      if (b.textContent !== txt) b.textContent = txt;
+      b.disabled = !txt;
+      b.classList.toggle('empty', !txt);
+      b.classList.toggle('selected', hlC === 30 + i);
+    }
+    const catBtns = el.querySelectorAll<HTMLButtonElement>('.ng-cat-btn');
+    for (let k = 0; k < catBtns.length; k++) {
+      const b = catBtns[k];
+      const label = ng.categories[k] ?? '';
+      if (b.textContent !== label) b.textContent = label;
+      b.classList.toggle('selected', hlC === 10 + k);
+    }
+    const ctrlBtns = el.querySelectorAll<HTMLButtonElement>('.ng-ctrl-btn');
+    for (const b of ctrlBtns) b.classList.toggle('selected', Number(b.dataset.c) === hlC);
+
+    const cancelBtn = el.querySelector<HTMLButtonElement>('.ng-cancel-btn');
+    if (cancelBtn) cancelBtn.style.display = ng.mode === 'cancelable' ? '' : 'none';
+    const okBtn = el.querySelector<HTMLButtonElement>('.ng-ok-btn');
+    if (okBtn) {
+      okBtn.disabled = ng.charCount === 0;
+      okBtn.classList.toggle('disabled', ng.charCount === 0);
+      okBtn.classList.toggle('selected', hlC === 2);
+    }
+  }
+
+  private buildRatioPanel(snap: ModelSnapshot): HTMLElement {
+    const rp = snap.ratioPanel!;
+    const rowCount = rp.kind === 'food' ? 2 : 3;
+    // Section key contains only structural kind (never HP/text/cursor); buttons DOM nodes are never rebuilt.
+    const el = this.section('ratioPanel', 'ratioPanelFixed|' + rp.kind, () => {
+      const box = document.createElement('div');
+      box.id = 'ratio-panel';
+      box.dataset.secId = 'ratioPanel';
+      box.className = 'brass-panel sub-oil-panel ratio-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('lp-title', rp.title, () => { void this.input.closeCharacterSelectOnce(); }, '完成 ESC');
+      box.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'ratio-rows';
+      for (let r = 0; r < rowCount; r++) {
+        const row = document.createElement('div');
+        row.className = 'ratio-row';
+        const lbl = document.createElement('div');
+        lbl.className = 'ratio-label';
+        const trackWrap = document.createElement('div');
+        trackWrap.className = 'ratio-mid';
+        const track = document.createElement('div');
+        track.className = 'ratio-track';
+        const fill = document.createElement('div');
+        fill.className = 'ratio-fill';
+        track.appendChild(fill);
+        const detail = document.createElement('div');
+        detail.className = 'ratio-detail';
+        trackWrap.append(track, detail);
+
+        const minus = document.createElement('button');
+        minus.type = 'button';
+        minus.className = 'ratio-btn ratio-minus';
+        minus.textContent = '−';
+        minus.title = '減少（真鍵移動光標後確認一次）';
+        minus.onclick = () => { const c = Number(minus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCell(c); };
+        const plus = document.createElement('button');
+        plus.type = 'button';
+        plus.className = 'ratio-btn ratio-plus';
+        plus.textContent = '＋';
+        plus.title = '增加（真鍵移動光標後確認一次）';
+        plus.onclick = () => { const c = Number(plus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCell(c); };
+
+        // Order: label | minus | bar+detail | plus
+        row.append(lbl, minus, trackWrap, plus);
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+
+      const hint = document.createElement('div');
+      hint.className = 'ratio-hint';
+      hint.textContent = '數值與規則由原版內核計算，調整完按「完成 ESC」返回。';
+      box.appendChild(hint);
+      return box;
+    });
+    this.updateRatioPanelLive(el, snap);
+    return el;
+  }
+
+  private updateRatioPanelLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const rp = snap.ratioPanel;
+    if (!rp) return;
+    const titleEl = el.querySelector<HTMLElement>('.lp-title');
+    if (titleEl && titleEl.textContent !== rp.title) titleEl.textContent = rp.title;
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), rp.keeperBlock);
+    const rows = el.querySelectorAll<HTMLElement>('.ratio-row');
+    for (let r = 0; r < rows.length; r++) {
+      const rowEl = rows[r];
+      const item = rp.rows[r];
+      if (!item) { rowEl.style.display = 'none'; continue; }
+      rowEl.style.display = '';
+      const lbl = rowEl.querySelector<HTMLElement>('.ratio-label');
+      if (lbl && lbl.textContent !== item.label) lbl.textContent = item.label;
+      const det = rowEl.querySelector<HTMLElement>('.ratio-detail');
+      if (det && det.textContent !== item.detail) det.textContent = item.detail;
+      const fill = rowEl.querySelector<HTMLElement>('.ratio-fill');
+      const pct = item.pct !== null ? Math.max(0, Math.min(100, item.pct)) : null;
+      if (fill && pct !== null) fill.style.width = `${pct}%`;
+      const minus = rowEl.querySelector<HTMLButtonElement>('.ratio-minus');
+      const plus = rowEl.querySelector<HTMLButtonElement>('.ratio-plus');
+      if (minus) {
+        minus.dataset.c = String(item.minusC);
+        minus.classList.toggle('selected', rp.cursor === item.minusC);
+      }
+      if (plus) {
+        plus.dataset.c = String(item.plusC);
+        plus.classList.toggle('selected', rp.cursor === item.plusC);
+      }
+    }
+  }
+
+  private buildEnvSettingsPanel(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('envSettingsPanel', 'envSettingsOilFixedOuterV1', () => {
+      const box = document.createElement('div');
+      box.id = 'env-settings-panel';
+      box.dataset.secId = 'envSettingsPanel';
+      box.className = 'brass-panel sub-oil-panel env-panel';
+      box.style.pointerEvents = 'auto';
+
+      const { head } = this.buildSubHeader('lp-title', '環境設定', () => { void this.input.closeCharacterSelectOnce(); }, '完成 ESC');
+      box.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'env-rows';
+      const addToggleRow = (key: string, label: string, c: number) => {
+        const row = document.createElement('div');
+        row.className = 'env-row env-toggle-row';
+        row.dataset.rowKey = key;
+        const lbl = document.createElement('span');
+        lbl.className = 'env-label';
+        lbl.textContent = label;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'env-toggle-btn';
+        btn.dataset.c = String(c);
+        btn.onclick = () => { const ci = Number(btn.dataset.c ?? c); void this.input.selectGridCell(ci); };
+        row.append(lbl, btn);
+        list.appendChild(row);
+      };
+      addToggleRow('effect', '表示效果', 0);
+      addToggleRow('bgm', '背景音樂 BGM', 2);
+
+      const addSliderRow = (key: string, label: string, minusC: number, plusC: number) => {
+        const row = document.createElement('div');
+        row.className = 'env-row env-slider-row';
+        row.dataset.rowKey = key;
+        row.dataset.minC = String(minusC);
+        row.dataset.maxC = String(plusC);
+        const lbl = document.createElement('span');
+        lbl.className = 'env-label';
+        lbl.textContent = label;
+        const minus = document.createElement('button');
+        minus.type = 'button';
+        minus.className = 'env-step-btn env-minus';
+        minus.textContent = '−';
+        minus.onclick = () => { const ci = Number(row.dataset.minC ?? minusC); void this.input.selectGridCell(ci); };
+        const track = document.createElement('div');
+        track.className = 'ratio-track env-track';
+        const fill = document.createElement('div');
+        fill.className = 'ratio-fill';
+        track.appendChild(fill);
+        const val = document.createElement('span');
+        val.className = 'env-val';
+        const plus = document.createElement('button');
+        plus.type = 'button';
+        plus.className = 'env-step-btn env-plus';
+        plus.textContent = '＋';
+        plus.onclick = () => { const ci = Number(row.dataset.maxC ?? plusC); void this.input.selectGridCell(ci); };
+        row.append(lbl, minus, track, val, plus);
+        list.appendChild(row);
+      };
+      addSliderRow('mouse', '滑鼠靈敏度', 4, 5);
+      addSliderRow('seaMove', '海上移動值', 6, 7);
+      addSliderRow('seaSpeed', '海上速度', 8, 9);
+      box.appendChild(list);
+
+      const hint = document.createElement('div');
+      hint.className = 'ratio-hint';
+      hint.textContent = '所有設定修改由原版內核即時執行；完成後按「完成 ESC」關閉。';
+      box.appendChild(hint);
+      return box;
+    });
+    this.updateEnvSettingsLive(el, snap);
+    return el;
+  }
+
+  private updateEnvSettingsLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const es = snap.envSettings;
+    if (!es) return;
+    this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), es.keeperBlock);
+    const toggles = el.querySelectorAll<HTMLButtonElement>('.env-toggle-btn');
+    const tVals = [es.effectOn, es.bgmOn];
+    const tCs = [0, 2];
+    for (let i = 0; i < toggles.length; i++) {
+      const b = toggles[i];
+      const on = tVals[i] ? true : false;
+      const txt = on ? '開啟' : '關閉';
+      if (b.textContent !== txt) b.textContent = txt;
+      b.classList.toggle('on', on);
+      b.classList.toggle('selected', es.cursor === tCs[i] || es.cursor === tCs[i] + 1);
+    }
+    const vals = [es.mouseVal, es.seaMoveVal, es.seaSpeedVal];
+    const maxs = [4, 10, 10];
+    const minCs = [4, 6, 8];
+    const plusCs = [5, 7, 9];
+    const srows = el.querySelectorAll<HTMLElement>('.env-slider-row');
+    for (let i = 0; i < srows.length; i++) {
+      const row = srows[i];
+      const v = vals[i] ?? 0;
+      const valEl = row.querySelector<HTMLElement>('.env-val');
+      if (valEl && valEl.textContent !== String(v)) valEl.textContent = String(v);
+      const fill = row.querySelector<HTMLElement>('.ratio-fill');
+      if (fill) fill.style.width = `${Math.max(0, Math.min(100, (v / (maxs[i] || 10)) * 100))}%`;
+      const minus = row.querySelector<HTMLButtonElement>('.env-minus');
+      const plus = row.querySelector<HTMLButtonElement>('.env-plus');
+      if (minus) minus.classList.toggle('selected', es.cursor === minCs[i]);
+      if (plus) plus.classList.toggle('selected', es.cursor === plusCs[i]);
+    }
   }
 
   private buildFacilityMenu(snap: ModelSnapshot): HTMLElement {

@@ -250,7 +250,8 @@ class PD:
             in_fac_menu_pending = st["scene"] in (
                 "harbor", "market", "tavern", "shipyard", "inn", "palace", "guild", "bank", "shop", "church", "fortune_teller", "npc_house"
             ) and not st["waitState"]["boxWaiting"] and st["scene"] != "story"
-            if in_fac_menu_pending:
+            in_menu_or_prompt = bool(st["menu"]["open"] or st.get("yesNoPrompt")) or st["scene"] in ("title", "command_menu", "system_menu")
+            if in_fac_menu_pending or in_menu_or_prompt:
                 time.sleep(0.35)
                 continue
             self.advance_once()
@@ -516,7 +517,7 @@ def harbor_depart_to_sea(pd: PD, timeout: float = 60.0, tag: str = "") -> bool:
                     time.sleep(0.35)
                 continue
 
-            if pd.page.query_selector("#btn-yesno-yes"):
+            if pd.page.query_selector("#btn-yesno-yes") and pd.page.is_visible("#btn-yesno-yes"):
                 try:
                     pd.page.click("#btn-yesno-yes", timeout=1500)
                     time.sleep(1.2)
@@ -1736,10 +1737,37 @@ def group_sea_battle(env: Env):
             moved_sum = 0
             prev_p = p0
             t_cs = time.time()
+            cruise_diag = []
+            ambient_boxes_closed = 0
+            last_box_close_t = 0.0
             while time.time() - t_cs < 18:
                 time.sleep(1.2)
                 ss = pd.snap()
                 cs_now = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+                # A passing NPC fleet / sea ambient bark can pop a pure 490B text box (0x912B print_message -> 490B
+                # -> window_pop) within the first ~3s. seaPilot correctly auto-pauses for boxWaiting and resumes
+                # once the player closes it; close pure text boxes here like a player so passive 18s sampling
+                # actually observes resumed real-key steering instead of staring at an open prompt box.
+                if ss["waitState"]["boxWaiting"] and not ss["menu"]["open"] and not ss["waitState"]["atMenu"] and time.time() - last_box_close_t >= 0.9:
+                    last_box_close_t = time.time()
+                    try:
+                        pd.page.click("#dialogue-box", timeout=800)
+                        ambient_boxes_closed += 1
+                        time.sleep(0.45)
+                    except Exception:
+                        pd.press_confirmed(ENTER, 0.4)
+                        ambient_boxes_closed += 1
+                        time.sleep(0.45)
+                    ss = pd.snap()
+                    cs_now = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
+                dg_diag = pd.eval("""() => {
+                    const o = window.__DOS__.observer;
+                    const ptr = o.readDgroup(0xc2d4, 2);
+                    const fp = ptr[0] | (ptr[1] << 8);
+                    const fl = o.readDgroup(fp, 0x1c);
+                    return { f1005: o.readDgroupU8(0x1005), bdac: o.readDgroupU8(0xbdac), rawH: fl[0x1a], fx: fl[0] | (fl[1] << 8), fy: fl[2] | (fl[3] << 8) };
+                }""")
+                cruise_diag.append({"t": round(time.time() - t_cs, 2), **dg_diag, "bw": ss["waitState"]["boxWaiting"], "d": cs_now.get("distanceToTarget"), "ph": cs_now.get("phase")})
                 min_d_sb = min(min_d_sb, cs_now["distanceToTarget"])
                 if ss.get("sea"):
                     cur_p = (ss["sea"]["playerX"], ss["sea"]["playerY"])
@@ -1749,7 +1777,7 @@ def group_sea_battle(env: Env):
                     break
             cs_end = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
             steer_ok = c_active["active"] and c_active["targetPortId"] == tgt_sb["id"] and (moved_sum >= 5 or min_d_sb < d_start - 3)
-            env.check(g, CRUISE_NAMES[2], steer_ok, f"target={tgt_sb['name']} moved={moved_sum} dStart={d_start} minD={min_d_sb} initActive={c_active['active']} endPhase={cs_end.get('phase')} endActive={cs_end.get('active')} endNote={str(cs_end.get('note',''))[:40]}")
+            env.check(g, CRUISE_NAMES[2], steer_ok, f"target={tgt_sb['name']} moved={moved_sum} dStart={d_start} minD={min_d_sb} initActive={c_active['active']} endPhase={cs_end.get('phase')} endActive={cs_end.get('active')} ambientBoxesClosed={ambient_boxes_closed} diag={cruise_diag[:4]}")
 
             st_before_key = pd.eval("() => window.__REMASTER__.getSeaCruiseState()")
             if st_before_key["active"]:

@@ -186,7 +186,30 @@ def load_slot_fresh(pd: PD, slot_idx: int, expected_port: int | None = None) -> 
     cond = "() => { const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.scene === 'port' && s.waitState.townFree && s.covered; }"
     if expected_port is not None:
         cond = f"() => {{ const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.scene === 'port' && s.hud.portIndex === {expected_port} && s.waitState.townFree && s.covered; }}"
-    ok = pd.advance_until(cond, timeout=60)
+    # Safe cleanup only (NEVER blind Enter during load_game disk read / menus):
+    # pure text box -> #dialogue-box; yes/no -> NO; lingering saveLoad -> back. Break fast on title bounce for retry.
+    ok = False
+    t_lw = time.time()
+    last_lw_act = 0.0
+    while time.time() - t_lw < 50:
+        if pd.wait_js(cond, 0.5):
+            ok = True
+            break
+        now_l = time.time()
+        if now_l - last_lw_act >= 1.2:
+            st_l = probe(pd)
+            # NOTE: right after starting load_game from title menu, scene stays 'title' for ~2-4s of disk read;
+            # NEVER break early on scene==='title' — just poll through the load transition.
+            if st_l["yesNo"] and pd.page.query_selector("#btn-yesno-no") and pd.page.is_visible("#btn-yesno-no"):
+                last_lw_act = now_l
+                safe_click_sel(pd, "#btn-yesno-no")
+            elif (st_l["sl"] is not None or pd.page.query_selector("#saveload-screen")) and st_l["scene"] != "title":
+                if safe_click_sel(pd, ".setup-back-btn") or safe_click_sel(pd, "#saveload-screen .menu-esc-btn"):
+                    last_lw_act = now_l
+            elif st_l["box"] and not st_l["menu"]["open"] and st_l["scene"] != "title" and pd.page.query_selector("#dialogue-box") and pd.page.is_visible("#dialogue-box"):
+                last_lw_act = now_l
+                safe_click_sel(pd, "#dialogue-box")
+        time.sleep(0.3)
     time.sleep(0.6)
     return bool(ok)
 
@@ -213,7 +236,8 @@ def probe(pd: PD) -> dict:
             const vis = (el) => !!(el && el.offsetParent !== null);
             // Count visible actionable controls inside our interactive panels (excluding HUD & top-right control strip)
             const panelSels = ['#facility-menu', '#list-picker', '#grid-picker', '#numpad-dialog', '#info-viewer', '#voyage-log-panel',
-                '#sea-chart-panel', '#port-map-panel', '#saveload-screen', '#yesno-bar', '#ending-theater', '#town-cmd-rail', '#sea-compass-wrap'];
+                '#sea-chart-panel', '#port-map-panel', '#saveload-screen', '#yesno-bar', '#ending-theater', '#town-cmd-rail', '#sea-compass-wrap',
+                '#name-grid-panel', '#env-settings-panel', '#ratio-panel'];
             let actionable = 0;
             for (const ps of panelSels) {
                 const root = document.querySelector(ps);
@@ -249,6 +273,9 @@ def probe(pd: PD) -> dict:
                 sc: s.seaChart ? { mode: s.seaChart.mode } : null,
                 vl: s.voyageLog ? { n: s.voyageLog.entries.length } : null,
                 pm: !!s.portMap, sl: s.saveLoad ? s.saveLoad.stage : null, ng: !!s.newGame,
+                ngOil: s.nameGrid ? { mode: s.nameGrid.mode, charCount: s.nameGrid.charCount } : null,
+                es: !!s.envSettings,
+                rp: s.ratioPanel ? { kind: s.ratioPanel.kind } : null,
                 discIdx: s.discoveryIndex,
                 lines: (s.dialogue && s.dialogue.lines) || [],
                 sea: s.sea ? { px: s.sea.playerX, py: s.sea.playerY, heading: s.sea.heading, canDock: s.sea.canDockNow } : null,
@@ -278,6 +305,22 @@ def yesno_can_confirm_yes(p: dict) -> bool:
     if "1FD9:1813" in st_up or "0FEA:71AE" in st_up:
         return False  # quit_to_title / title quit_game yes_no_prompt callers: always safe-NO in audit
     return not DANGER_YES_RE.search(pt)
+
+
+def safe_yes_click(pd: PD) -> bool:
+    """Click oil YES only when prompt is NOT a quit-to-title / quit-game / destructive-end prompt.
+    Never confirms '可以結束嗎？' (quit_to_title '1FD9:1813') or title quit ('0FEA:71AE')."""
+    p = probe(pd)
+    st_up = [str(x).upper() for x in (p.get("st") or [])]
+    if "1FD9:1813" in st_up or "0FEA:71AE" in st_up:
+        return False
+    # Also refuse quit prompts by text even if stack transiently in menu_loop draw frames
+    txt = (p.get("yesNoText") or "").replace(" ", "")
+    if "可以結束嗎" in txt or "結束遊戲" in txt and "系統" not in txt:
+        return False
+    if pd.page.query_selector("#btn-yesno-yes") and pd.page.is_visible("#btn-yesno-yes"):
+        return safe_click_sel(pd, "#btn-yesno-yes")
+    return False
 
 
 def yesno_sig(p: dict) -> tuple[str, str]:
@@ -444,7 +487,7 @@ class Audit:
                     yesno_last_st = st_k
                     yesno_same = 0
                 if yesno_same >= 1 and yesno_can_confirm_yes(p):
-                    safe_click_sel(pd, "#btn-yesno-yes")
+                    safe_yes_click(pd)
                 else:
                     if not safe_click_sel(pd, "#btn-yesno-no"):
                         real_esc(pd)
@@ -513,10 +556,14 @@ class Audit:
         no_dos_pad_since = None
         did_keyboard_dos_check = False
         grid_clicked_once = False
+        ng_oil_clicks = 0
+        es_clicks = 0
+        rp_clicks = 0
         same_sig = None
         same_sig_count = 0
         lp_esc_clicks = 0
         lp_esc_title = None
+        last_dos_esc_t = 0.0
         kernel_loop_detected = False
         branch_notes = []
         last_p = t0_probe
@@ -532,7 +579,7 @@ class Audit:
                 return {"returned": False, "needsReload": True, "branchNotes": branch_notes, "dos": self.dos_slice_since(t_ms0)}
 
             cur_sig = (p["scene"], p["menu"]["open"], tuple(norm_items(p["menu"]["items"])), p["menu"]["count"])
-            if cur_sig != init_sig or p["lp"] or p["iv"] or p["gp"] or p["np"] is not None or p["box"]:
+            if cur_sig != init_sig or p["lp"] or p["iv"] or p["gp"] or p["np"] is not None or p["box"] or p["ngOil"] or p["es"] or p["rp"]:
                 departed = True
 
             now_ms = time.time() * 1000.0
@@ -550,7 +597,7 @@ class Audit:
                     responded_first = True
 
             # Same-signature loop guard
-            loop_sig = (p["scene"], p["menu"]["open"], tuple(p["menu"]["items"]), p["box"], bool(p["lp"]), bool(p["iv"]), p["np"] is not None, tuple(p["lines"][:2]), p["st"][:2])
+            loop_sig = (p["scene"], p["menu"]["open"], tuple(p["menu"]["items"]), p["box"], bool(p["lp"]), bool(p["iv"]), p["np"] is not None, bool(p["ngOil"]), bool(p["es"]), bool(p["rp"]), tuple(p["lines"][:2]), p["st"][:2])
             if loop_sig == same_sig:
                 same_sig_count += 1
             else:
@@ -646,11 +693,100 @@ class Audit:
                     if pn2["np"] is not None and pn2["np"]["echo"] not in ("", "0", echo0):
                         branch_notes.append(f"clearEcho={pn2['np']['echo']}")
                 clicked_cancel = safe_click_sel(pd, "#np-cancel-btn")
-                closed_np = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.numPad || !document.getElementById('numpad-dialog') || document.getElementById('numpad-dialog').offsetParent === null; }", 6)
+                closed_np = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.numPad || !document.getElementById('numpad-dialog') || document.getElementById('numpad-dialog').offsetParent === null; }", 12)
                 if not clicked_cancel or not closed_np:
                     self.log_defect("numpad_cancel_unresponsive", path, {"clicked": clicked_cancel, "closed": closed_np, "st": probe(pd)["st"][:6]})
                     real_esc(pd)
                 time.sleep(0.5)
+                continue
+
+            # 3a. Oil NameGridPicker (#name-grid-panel): type one real char via cell button, then exit via UI action button
+            # (cancel 「保留原名」 for cancelable flows, 「決定」 for force flows — never relies on ESC which only flips pages).
+            if p["ngOil"] is not None and pd.page.query_selector("#name-grid-panel"):
+                if ng_oil_clicks == 0:
+                    cur0 = p["curA160"]
+                    cc0 = p["ngOil"]["charCount"]
+                    clicked_char = safe_click_sel(pd, "#name-grid-panel .ng-char-btn:not([disabled])")
+                    time.sleep(0.6)
+                    # Name grid macro moves cursor with real keys; allow chain time to deliver char + single Enter
+                    t_ng = time.time()
+                    while time.time() - t_ng < 6.0:
+                        pk = probe(pd)
+                        if pk["ngOil"] is None or pk["ngOil"]["charCount"] > cc0 or pk["curA160"] != cur0:
+                            break
+                        time.sleep(0.25)
+                    pk = probe(pd)
+                    responded_ng = pk["ngOil"] is None or pk["ngOil"]["charCount"] > cc0 or pk["curA160"] != cur0
+                    branch_notes.append(f"ngOilCharClick:ok={clicked_char}:resp={responded_ng}:cur {cur0}->{pk['curA160']},cc {cc0}->{pk['ngOil']['charCount'] if pk['ngOil'] else 'closed'}")
+                    if not clicked_char or not responded_ng:
+                        self.log_defect("name_grid_oil_char_unresponsive", path, {"clicked": clicked_char, "before": [cur0, cc0], "afterCur": pk["curA160"]}, "medium")
+                    ng_oil_clicks += 1
+                    time.sleep(0.5)
+                    continue
+                else:
+                    pk = probe(pd)
+                    if pk["ngOil"] is None:
+                        continue
+                    if pk["ngOil"]["mode"] == "cancelable":
+                        ok_act = safe_click_sel(pd, "#name-grid-panel .ng-cancel-btn")
+                    else:
+                        if pk["ngOil"]["charCount"] < 1:
+                            safe_click_sel(pd, "#name-grid-panel .ng-char-btn:not([disabled])")
+                            time.sleep(1.2)
+                            continue
+                        ok_act = safe_click_sel(pd, "#name-grid-panel .ng-ok-btn:not([disabled])")
+                    left_ng = pd.wait_js("() => !window.__REMASTER__.getSnapshot().nameGrid", 10)
+                    branch_notes.append(f"ngOilExitBtn:clicked={ok_act},left={left_ng}")
+                    if left_ng:
+                        time.sleep(0.5)
+                        continue
+                    # Retry once; if still stuck let budget/dead-screen safety handle without blind DOS keys
+                    ng_oil_clicks = 1
+                    time.sleep(0.8)
+                    continue
+
+            # 3b. Oil 環境設定 panel (#env-settings-panel): click a slider step once, verify response, close via 「完成 ESC」
+            if p["es"] and pd.page.query_selector("#env-settings-panel"):
+                if es_clicks == 0:
+                    kr0 = p["kr"]
+                    cur0 = p["curA160"]
+                    clicked_es = safe_click_sel(pd, ".env-slider-row[data-row-key='seaMove'] .env-plus") or safe_click_sel(pd, ".env-toggle-btn")
+                    pd.wait_js(f"() => window.__OBS__.hookHits('key_raw') !== {kr0} || !window.__REMASTER__.getSnapshot().envSettings", 5)
+                    pk = probe(pd)
+                    branch_notes.append(f"envOilClick:ok={clicked_es}:krDelta={pk['kr'] - kr0}:cur {cur0}->{pk['curA160']}")
+                    if not clicked_es or pk["kr"] == kr0:
+                        self.log_defect("env_settings_oil_btn_unresponsive", path, {"clicked": clicked_es, "krBefore": kr0}, "medium")
+                    es_clicks += 1
+                    time.sleep(0.6)
+                    continue
+                if safe_click_sel(pd, "#env-settings-panel .menu-esc-btn"):
+                    pd.wait_js("() => !window.__REMASTER__.getSnapshot().envSettings", 6)
+                    time.sleep(0.5)
+                    continue
+                real_esc(pd)
+                time.sleep(0.6)
+                continue
+
+            # 3c. Oil ratio slider panel (#ratio-panel 糧食分配 / 水手比例): click step button once, verify response, close via ESC
+            if p["rp"] is not None and pd.page.query_selector("#ratio-panel"):
+                if rp_clicks == 0:
+                    kr0 = p["kr"]
+                    cur0 = p["curA160"]
+                    clicked_rp = safe_click_sel(pd, "#ratio-panel .ratio-plus") or safe_click_sel(pd, "#ratio-panel .ratio-minus")
+                    pd.wait_js(f"() => window.__OBS__.hookHits('key_raw') !== {kr0} || !window.__REMASTER__.getSnapshot().ratioPanel", 5)
+                    pk = probe(pd)
+                    branch_notes.append(f"ratioOilClick:ok={clicked_rp}:krDelta={pk['kr'] - kr0}:cur {cur0}->{pk['curA160']}")
+                    if not clicked_rp or pk["kr"] == kr0:
+                        self.log_defect("ratio_panel_oil_btn_unresponsive", path, {"clicked": clicked_rp, "krBefore": kr0}, "medium")
+                    rp_clicks += 1
+                    time.sleep(0.6)
+                    continue
+                if safe_click_sel(pd, "#ratio-panel .menu-esc-btn"):
+                    pd.wait_js("() => !window.__REMASTER__.getSnapshot().ratioPanel", 6)
+                    time.sleep(0.5)
+                    continue
+                real_esc(pd)
+                time.sleep(0.6)
                 continue
 
             # 4. Special full panels (chart/log/portmap)
@@ -856,12 +992,13 @@ class Audit:
                     time.sleep(0.7)
                     continue
 
-            # 10. DOS visible -> verify keyboard / gamepad response and exit toward parent
-            if p["dosVis"] or (not p["covered"] and not p["inputWait"]):
+            # 10. DOS visible -> verify keyboard / gamepad response and exit toward parent.
+            # CRITICAL: NEVER send ESC on `transition` frames (`!covered` with fallbackKind='transition') —
+            # transient draw gaps are normal and pressing ESC here kills the very viewer we just opened.
+            if p["dosVis"] or (not p["covered"] and p["fbKind"] == "interactive_dos"):
                 if p["fbReason"] == "name_grid" and pd.page.is_visible("#btn-name-grid-finish"):
                     if not did_keyboard_dos_check:
                         did_keyboard_dos_check = True
-                        kr0 = p["kr"]
                         cur0 = p["curA160"]
                         pd.tap(264, 60)
                         time.sleep(0.5)
@@ -884,9 +1021,22 @@ class Audit:
                     branch_notes.append(f"dosKeyCheck:reached={kb_reach}:cur {cur0}->{p_k['curA160']}")
                     if p["listW"] and not kb_reach:
                         self.log_defect("dos_key_unresponsive", path, {"fb": p["fbReason"], "krBefore": kr0, "krAfter": p_k["kr"], "st": p["st"][:6]}, "medium")
-                # Exit DOS sub-screen via ESC (safe on list_menu / character_select / yesno / settings; on name grid backs out)
-                real_esc(pd)
-                time.sleep(0.7)
+                # Exit DOS sub-screen via throttled real ESC (>=1.4s apart so screen settles between keys).
+                now_esc = time.time()
+                if now_esc - last_dos_esc_t >= 1.4:
+                    last_dos_esc_t = now_esc
+                    real_esc(pd)
+                time.sleep(0.6)
+                continue
+
+            # 10b. Clean covered town street idle (scene='port', no menu/box/subpanel) is a normal operable landing
+            # (some map/info viewers close straight back to the street instead of reopening the F1 menu).
+            if departed and not p["macroActive"] and p["scene"] == "port" and p["portIdx"] < 130 and p["covered"] and not p["menu"]["open"] and not p["box"] and not (p["lp"] or p["gp"] or p["np"] or p["ngOil"] or p["es"] or p["rp"] or p["iv"]):
+                time.sleep(0.85)
+                p2 = probe(pd)
+                if p2["scene"] == "port" and p2["covered"] and not p2["menu"]["open"] and not p2["box"]:
+                    branch_notes.append("landedCleanTownStreet")
+                    return {"returned": True, "landedTownStreet": True, "branchNotes": branch_notes, "dos": self.dos_slice_since(t_ms0), "endScene": p2["scene"], "endMenu": p2["menu"]["items"]}
                 continue
 
             # 11. Story scene (no box flag / choice handled above) or unhandled transition frame
@@ -958,7 +1108,7 @@ class Audit:
             parent_items_compact = norm_items(pm["menu"]["items"])
 
             def is_ok_target(p, pc=parent_items_compact, cnt=count):
-                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["iv"] or p["np"] or p["gp"]):
+                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["iv"] or p["np"] or p["gp"] or p["ngOil"] or p["es"] or p["rp"]):
                     return True
                 if p["townFree"] and not p["menu"]["open"] and not p["menuHandlerOnStack"] and not p["atMenu"] and p["covered"] and not (p["lp"] or p["box"]):
                     return True
@@ -1057,7 +1207,11 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
             continue
         # Click target sub-item button by label
         clicked = pd.eval("""(lbl) => {
-            const b = [...document.querySelectorAll('#facility-menu .menu-item')].find(x => x.textContent.replace(/\\s+/g,'') === lbl && !x.disabled);
+            const b = [...document.querySelectorAll('#facility-menu .menu-item')].find(x => {
+                const lblEl = x.querySelector('.menu-item-label');
+                const t = ((lblEl && lblEl.textContent) || x.textContent || '').replace(/[\\s▸]+/g, '');
+                return t === lbl && !x.disabled;
+            });
             if (b) { b.click(); return true; } return false;
         }""", lbl)
         if not clicked:
@@ -1065,7 +1219,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
             continue
 
         def is_sys_ok(p):
-            if p["scene"] == "title" or p["lp"] or p["gp"] or p["np"] or p["iv"]:
+            if p["scene"] == "title" or p["lp"] or p["gp"] or p["np"] or p["iv"] or p["es"] or p["rp"] or p["ngOil"]:
                 return False
             if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == 4 and "環境設定" in norm_items(p["menu"]["items"]) and "儲存檔案" in norm_items(p["menu"]["items"]):
                 return True
@@ -1079,6 +1233,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
         seen_dos = 0
         did_save_modal_cancel = False
         did_yesno_no = False
+        env_sys_clicked = False
         sys_init = (probe(pd)["scene"], tuple(norm_items(probe(pd)["menu"]["items"])))
         sys_departed = False
         sys_ok_streak = 0
@@ -1088,7 +1243,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
             time.sleep(0.35)
             p = probe(pd)
             cur_sys = (p["scene"], tuple(norm_items(p["menu"]["items"])))
-            if cur_sys != sys_init or p["sl"] or p["yesNo"] or p["np"] or p["dosVis"]:
+            if cur_sys != sys_init or p["sl"] or p["yesNo"] or p["np"] or p["dosVis"] or p["es"] or p["rp"] or p["ngOil"]:
                 sys_departed = True
             if sys_departed and not p["macroActive"] and is_sys_ok(p):
                 sys_ok_streak += 1
@@ -1098,6 +1253,19 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
                 time.sleep(0.25)
                 continue
             sys_ok_streak = 0
+            if p["es"] and pd.page.query_selector("#env-settings-panel"):
+                if not env_sys_clicked:
+                    kr0 = p["kr"]
+                    safe_click_sel(pd, ".env-slider-row[data-row-key='seaSpeed'] .env-plus")
+                    pd.wait_js(f"() => window.__OBS__.hookHits('key_raw') !== {kr0} || !window.__REMASTER__.getSnapshot().envSettings", 6)
+                    env_sys_clicked = True
+                    time.sleep(0.6)
+                    continue
+                if safe_click_sel(pd, "#env-settings-panel .menu-esc-btn"):
+                    time.sleep(0.9)
+                    continue
+                time.sleep(0.5)
+                continue
             if p["sl"]:
                 # Exercise slot selection modal & cancel modal (never confirm save/load overwrite!)
                 if p["sl"] == "list" and not did_save_modal_cancel:
@@ -1115,7 +1283,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
                 sys_yn_same = (sys_yn_same + 1) if yk == sys_yn_last else 0
                 sys_yn_last = yk
                 if sys_yn_same >= 1 and yesno_can_confirm_yes(p):
-                    safe_click_sel(pd, "#btn-yesno-yes")
+                    safe_yes_click(pd)
                 else:
                     safe_click_sel(pd, "#btn-yesno-no")
                 did_yesno_no = True
@@ -1160,8 +1328,10 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
         extra_ok = True
         if lbl in ("儲存檔案", "取出存檔"):
             extra_ok = did_save_modal_cancel
+        if lbl == "環境設定":
+            extra_ok = env_sys_clicked
         if lbl == "結束遊戲":
-            extra_ok = did_yesno_no and not probe(pd)["sessionEnd"]
+            extra_ok = did_yesno_no and not probe(pd)["sessionEnd"] and probe(pd)["scene"] != "title"
         aud.report["branches"].append({"path": path, "returned": returned, "extraOk": extra_ok, "dosSamples": seen_dos})
         print(f"[{path}] returned={returned} extraOk={extra_ok} dosSamples={seen_dos}", flush=True)
         if not returned or not extra_ok:
@@ -1258,7 +1428,7 @@ def ensure_daytime(pd: PD, aud: Audit, slot_idx: int) -> None:
         while time.time() - t0 < 32:
             q = probe(pd)
             if q["yesNo"]:
-                safe_click_sel(pd, "#btn-yesno-yes")
+                safe_yes_click(pd)
             elif q["box"]:
                 if pd.page.query_selector("#dialogue-box"):
                     safe_click_sel(pd, "#dialogue-box")
@@ -1332,7 +1502,7 @@ def advance_clock_to_16_via_sea(pd: PD, aud: Audit, slot_idx: int) -> bool:
             break
         if p["yesNo"] or (p["menu"]["open"] and p["menu"]["kind"] == "yesno"):
             # Arrival confirm '在XX靠港…可以嗎？' -> 是 once
-            safe_click_sel(pd, "#btn-yesno-yes")
+            safe_yes_click(pd)
             time.sleep(0.8)
             continue
         if p["box"] and not p["menu"]["open"]:
@@ -1486,7 +1656,7 @@ def run_door_items_group(aud: Audit, doors_spec: list[tuple[int, str | None, str
             parent_items_c = norm_items(pm["menu"]["items"])
 
             def is_ok_target(p, pc=parent_items_c, cnt=top_count, dsc=sc_name):
-                if p["scene"] == dsc and p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"]):
+                if p["scene"] == dsc and p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
                     return True
                 if p["townFree"] and not p["menu"]["open"] and not p["menuHandlerOnStack"] and not p["atMenu"] and p["covered"] and not p["box"]:
                     return True
@@ -1559,7 +1729,7 @@ def run_shipyard_extra_subitems(pd: PD, aud: Audit, slot_idx: int) -> None:
                 return True
             if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] in (4, 6) and p["scene"] in ("shipyard", "port"):
                 # Must be free of list/grid/numpad sub-widgets (returned to clean menu)
-                if not (p["lp"] or p["gp"] or p["np"] or p["iv"]):
+                if not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
                     return True
             return False
         res = aud.drive_until_back(path, is_ok, budget_s=26.0, slot_idx=slot_idx)
@@ -1606,7 +1776,7 @@ def run_bank_real_deposit_withdraw(aud: Audit, slot_idx: int) -> None:
                 time.sleep(0.65)
                 continue
             if p["yesNo"]:
-                safe_click_sel(pd, "#btn-yesno-yes")
+                safe_yes_click(pd)
                 open_steps.append("yesnoYES")
                 time.sleep(0.65)
                 continue
@@ -1648,7 +1818,7 @@ def run_bank_real_deposit_withdraw(aud: Audit, slot_idx: int) -> None:
             p = probe(pd)
             if p["yesNo"] or (p["menu"]["open"] and p["menu"]["kind"] == "yesno"):
                 if saw_np and not confirmed_once and yesno_can_confirm_yes(p):
-                    safe_click_sel(pd, "#btn-yesno-yes")
+                    safe_yes_click(pd)
                     confirmed_once = True
                     post_notes.append("yesno:YES once")
                 else:
@@ -1820,7 +1990,7 @@ def run_cargo_part(aud: Audit) -> None:
                     safe_click_sel(pd, "#btn-yesno-no")
                     steps.append("yesno:NO(afterGoal)")
                 elif mode_lbl in ("買進", "賣出") and not confirmed_trade_once and not re.search(r"結束|存檔|儲存|載入|讀取|銷毀|解僱|出航|出發|戰鬥|決鬥", p.get("yesNoText") or ""):
-                    safe_click_sel(pd, "#btn-yesno-yes")
+                    safe_yes_click(pd)
                     confirmed_trade_once = True
                     steps.append("yesno:YES(tradeConfirmOnce)")
                 else:
@@ -2014,7 +2184,7 @@ def run_sea_part(aud: Audit) -> None:
             def is_ok_sea_target(p, pc=parent_items_c, cnt=expected_count):
                 if p["portIdx"] != 0xFF:
                     return False  # left sea (e.g. docked/battle) -> handled by outer checks
-                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"]):
+                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
                     return True
                 if p["scene"] == "sea" and p["covered"] and not p["menu"]["open"] and not p["box"] and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["sc"] or p["vl"] or p["pm"]):
                     return True
@@ -2137,88 +2307,103 @@ def run_sea_part(aud: Audit) -> None:
     # Explicit 靠港 via sea HUD #btn-dock-port right beside pier (re-depart first so geometry is dockable).
     dock_info = {"tried": False}
     docked_back_port = False
-    for attempt in range(3):
-        # Ensure clean free sea first; recover encounters/menus/prompts via safe NO + ESC when idle
-        rec_ok = aud.recover_to_free("sea", max_s=18)
-        if not rec_ok or probe(pd)["portIdx"] != 0xFF:
-            if safe_load_slot_fresh(pd, slot) and enter_facility_door(pd, aud, 3, "harbor", 3, slot, timeout_s=50):
-                harbor_depart_to_sea(pd, timeout=60, tag=f"dock_pre_redepart{attempt}")
-            continue
-        # Also clear any lingering 5F74 map grid / unhandled DOS frames via real ESC (when macro idle)
-        t_clean = time.time()
-        while time.time() - t_clean < 15:
-            pc = probe(pd)
-            if pc["scene"] == "sea" and pc["covered"] and not pc["menu"]["open"] and not pc["box"] and not pc["yesNo"] and not pc["lp"] and not pc["gp"] and not pc["np"]:
+    recover_budget = 0
+    attempt = 0
+    last_dock_info = {}
+    while attempt < 3:
+        # Must start attempt from verified free open sea (never title screen where portIdx is also 0xFF).
+        p_pre = probe(pd)
+        on_free_sea = (p_pre["portIdx"] == 0xFF and p_pre["scene"] == "sea" and p_pre["sea"] is not None
+                       and p_pre["covered"] and not p_pre["menu"]["open"] and not p_pre["box"] and not p_pre["yesNo"])
+        if not on_free_sea:
+            recover_budget += 1
+            if recover_budget > 6:
                 break
-            if pc["yesNo"]:
-                fpa_no = "#btn-yesno-no"
-                safe_click_sel(pd, fpa_no)
-            elif pc["box"] and pd.page.query_selector("#dialogue-box"):
-                safe_click_sel(pd, "#dialogue-box")
-            elif not pc["macroActive"]:
-                real_esc(pd)
-            time.sleep(0.7)
-        p_dock = probe(pd)
+            rec_ok = aud.recover_to_free("sea", max_s=16)
+            p_after_rec = probe(pd)
+            if not rec_ok or p_after_rec["portIdx"] != 0xFF or p_after_rec["scene"] == "title":
+                if safe_load_slot_fresh(pd, slot):
+                    if enter_facility_door(pd, aud, 3, "harbor", 3, slot, timeout_s=50):
+                        harbor_depart_to_sea(pd, timeout=60, tag=f"dock_rec_{recover_budget}")
+            continue
+
+        # Position ship near dock tiles if not already canDock, by short real sailing / steering from depart
+        p_dock = p_pre
         if not (p_dock["sea"] and p_dock["sea"]["canDock"]):
             ok_h3 = enter_facility_door(pd, aud, 3, "harbor", 3, slot, timeout_s=60)
             if ok_h3:
                 harbor_depart_to_sea(pd, timeout=60, tag=f"audit_dock_pre{attempt}")
-        aud.recover_to_free("sea", max_s=12)
-        p_dock = probe(pd)
+            aud.recover_to_free("sea", max_s=12)
+            p_dock = probe(pd)
+            if p_dock["portIdx"] != 0xFF or p_dock["sea"] is None:
+                recover_budget += 1
+                continue
+
         can_dock = p_dock["sea"]["canDock"] if p_dock["sea"] else False
         dock_info = {"attempt": attempt + 1, "canDockInitially": can_dock, "triedDock": False}
+        last_dock_info = dock_info
         btn_vis = bool(pd.page.query_selector("#btn-dock-port") and pd.page.is_visible("#btn-dock-port") and not pd.eval("() => document.getElementById('btn-dock-port').disabled"))
         if btn_vis and can_dock:
             dock_info["triedDock"] = safe_click_sel(pd, "#btn-dock-port")
         else:
-            # Open F4 via #sea-cmd-btn UI button and click 靠港 (index 2) when enabled
-            if True:
-                safe_click_sel(pd, "#sea-cmd-btn")
-                tend_m = time.time() + 8.0
-                while time.time() < tend_m:
-                    pm_now = probe(pd)
-                    if pm_now["menu"]["open"] and pm_now["menu"]["count"] == 6:
-                        break
-                    time.sleep(0.3)
+            safe_click_sel(pd, "#sea-cmd-btn")
+            tend_m = time.time() + 8.0
+            while time.time() < tend_m:
                 pm_now = probe(pd)
                 if pm_now["menu"]["open"] and pm_now["menu"]["count"] == 6:
-                    if not (pm_now["menu"]["dis"] & (1 << 2)):
-                        dock_info["triedDock"] = safe_menu_click_playwright(pd, 2, "#facility-menu")
-                    else:
-                        dock_info["dockDisabledMask"] = pm_now["menu"]["dis"]
-                    dock_info["viaSeaCmdBtn"] = True
+                    break
+                time.sleep(0.3)
+            pm_now = probe(pd)
+            if pm_now["menu"]["open"] and pm_now["menu"]["count"] == 6:
+                if not (pm_now["menu"]["dis"] & (1 << 2)):
+                    dock_info["triedDock"] = safe_menu_click_playwright(pd, 2, "#facility-menu")
+                else:
+                    dock_info["dockDisabledMask"] = pm_now["menu"]["dis"]
+                dock_info["viaSeaCmdBtn"] = True
+
         t0 = time.time()
+        last_dock_esc = 0.0
         while time.time() - t0 < 36:
             time.sleep(0.35)
             p = probe(pd)
-            if p["portIdx"] != 0xFF and p["townFree"]:
+            # Attempt started from verified sea -> reaching port proves kernel docked us.
+            if p["portIdx"] < 0xFF:
                 docked_back_port = True
+                break
+            if p["scene"] == "title":
                 break
             if p["macroActive"]:
                 continue
-            if p["yesNo"] or (p["menu"]["open"] and p["menu"]["kind"] == "yesno"):
-                safe_click_sel(pd, "#btn-yesno-yes")
-                time.sleep(0.85)
+            if p["yesNo"] or (p["menu"]["open"] and (p["menu"]["kind"] == "yesno" or p["menu"]["count"] == 2)):
+                st_u = [str(x).upper() for x in p["st"]]
+                if "1FD9:1813" not in st_u and "0FEA:71AE" not in st_u:
+                    if pd.page.query_selector("#btn-yesno-yes") and pd.page.is_visible("#btn-yesno-yes"):
+                        safe_yes_click(pd)
+                    elif p["yesNo"] or (p["menu"]["open"] and p["menu"]["count"] == 2):
+                        safe_menu_click_playwright(pd, 0, "#facility-menu")
+                time.sleep(0.9)
                 continue
             if p["box"]:
                 if pd.page.query_selector("#dialogue-box") and pd.page.is_visible("#dialogue-box"):
                     safe_click_sel(pd, "#dialogue-box")
-                else:
-                    pd.tap(257, 60)
-                time.sleep(0.65)
+                time.sleep(0.7)
                 continue
-            if p["dosVis"] or p["menu"]["open"]:
-                # If 6-item sea menu open with 靠港 enabled and not macro active -> click 靠港 via selectMenuItem button
-                if p["menu"]["open"] and p["menu"]["count"] == 6 and not (p["menu"]["dis"] & (1 << 2)) and not p["menu"]["kind"] == "yesno":
+            if p["dosVis"]:
+                if p["menu"]["open"] and p["menu"]["count"] == 6 and not (p["menu"]["dis"] & (1 << 2)) and p["menu"]["kind"] != "yesno":
                     safe_menu_click_playwright(pd, 2, "#facility-menu")
                     time.sleep(1.0)
                     continue
-                # Stray DOS screen (e.g. 5F74 map grid from an interrupted flow) -> real ESC to close back toward sea
-                real_esc(pd)
+                now_d = time.time()
+                if now_d - last_dock_esc >= 1.5:
+                    last_dock_esc = now_d
+                    real_esc(pd)
                 time.sleep(0.8)
                 continue
+        attempt += 1
         if docked_back_port:
             break
+    dock_info = last_dock_info
+    dock_info["attempt"] = attempt
     dock_info["dockedBackToPort"] = docked_back_port
     dock_info["endPortIdx"] = probe(pd)["portIdx"]
     aud.report["branches"].append({"path": "海->靠港回港動作", **dock_info})

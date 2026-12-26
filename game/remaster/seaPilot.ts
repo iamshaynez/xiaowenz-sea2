@@ -660,6 +660,9 @@ export class SeaPilot {
    * The original helm accepts ONLY 8 discrete headings (45 deg apart). A waypoint bearing of e.g. 76 deg
    * rounds to E (90 deg) and can drive straight into a sandbar tip 2px east even when the A* polyline is
    * clear. Pick the heading closest in angle to desiredH whose actual ray is verified water.
+   * Ray clearance requires BOTH worldmap pixels AND the kernel's own live 96x96 local-map <0x34 2x2 rule
+   * (2E09:32CC) — worldmap coarse shallow/pier expansion can mark pier-adjacent diagonals as water `1`
+   * while the kernel blocks them, which previously left ships at Kochi depart (630,562) frozen facing SE.
    */
   private chooseWaterClearHeading(pos: { x: number; y: number }, desiredH: number, lookahead: number): number {
     if (desiredH < 0 || desiredH > 7 || !this.wmBytes) return desiredH;
@@ -667,10 +670,60 @@ export class SeaPilot {
     for (const look of [lookahead, Math.max(6, lookahead * 0.5), 4]) {
       for (const off of offsets) {
         const h = ((desiredH + off) % 8 + 8) % 8;
-        if (this.rayClearWorld(pos.x, pos.y, h, look)) return h;
+        if (this.headingRayClear(pos.x, pos.y, h, look)) return h;
       }
     }
     return desiredH;
+  }
+
+  private localMapCache: { bda6: number; bdaa: number; map: Uint8Array; at: number } | null = null;
+
+  private getKernelLocalMap(): { bda6: number; bdaa: number; map: Uint8Array } | null {
+    const now = Date.now();
+    if (this.localMapCache && now - this.localMapCache.at < 180) return this.localMapCache;
+    const obs = this.obs;
+    if (!obs || !obs.armed) return null;
+    try {
+      const mp = obs.readDgroup(0x3f4, 4);
+      if (mp.length !== 4) return null;
+      const mOff = u16(mp, 0), mSeg = u16(mp, 2);
+      if (mSeg < 0x50 || mSeg >= 0xa000) return null;
+      const map = obs.readPhys(((mSeg << 4) + mOff) & 0xfffff, 96 * 96);
+      if (map.length !== 96 * 96) return null;
+      const bb = obs.readDgroup(0xbda6, 4);
+      if (bb.length !== 4) return null;
+      const entry = { bda6: u16(bb, 0), bdaa: u16(bb, 2), map, at: now };
+      this.localMapCache = entry;
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Exact 2E09:32CC check: 2x2 local map cells all < 0x34. null = outside loaded 96x96 window. */
+  private kernelPointPassable(lm: { bda6: number; bdaa: number; map: Uint8Array }, x: number, y: number): boolean | null {
+    const fx = Math.floor(x), fy = Math.floor(y);
+    const xr = ((fx % 720) + 720) % 720;
+    const col = xr - lm.bda6, row = fy - lm.bdaa;
+    if (col < 0 || col > 94 || row < 0 || row > 94) return null;
+    const i = row * 96 + col;
+    const m = lm.map;
+    return m[i] < 0x34 && m[i + 1] < 0x34 && m[i + 96] < 0x34 && m[i + 97] < 0x34;
+  }
+
+  private headingRayClear(x0: number, y0: number, h: number, units: number): boolean {
+    if (!this.rayClearWorld(x0, y0, h, units)) return false;
+    const lm = this.getKernelLocalMap();
+    if (!lm || h < 0 || h > 7) return true;
+    const [dx, dy] = DIR_BY_HEADING[h];
+    const inv = 1 / Math.hypot(dx, dy);
+    const ux = dx * inv, uy = dy * inv;
+    const steps = Math.ceil(units * 2);
+    for (let i = 1; i <= steps; i++) {
+      const t = (units * i) / steps;
+      if (this.kernelPointPassable(lm, x0 + ux * t, y0 + uy * t) === false) return false;
+    }
+    return true;
   }
 
   /**

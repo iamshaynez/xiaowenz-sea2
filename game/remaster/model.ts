@@ -322,6 +322,7 @@ export interface ListPickerSnapshot {
 }
 export interface NumPadSnapshot {
   max: number;
+  min?: number;
   echo: string;
   promptLines: string[];
   keeperBlock: number | null;
@@ -330,6 +331,7 @@ export interface GridPickerCell {
   index: number;
   text: string;
   iconUrl: string | null;
+  disabled?: boolean;
 }
 export interface GridPickerSnapshot {
   count: number;
@@ -337,6 +339,38 @@ export interface GridPickerSnapshot {
   cursor: number;
   title: string;
   cells: GridPickerCell[];
+  keeperBlock: number | null;
+  escAllowed?: boolean;
+}
+export interface NameGridSnapshot {
+  mode: 'cancelable' | 'force';
+  title: string;
+  subtitle: string;
+  maxChars: number;
+  name: string;
+  charCount: number;
+  caretPos: number;
+  cursor: number;
+  cells: string[];       // 60 slots for cursor c=30..89; '' = empty slot (sync DGROUP 0xB5DA + valid count 0xBB56+1)
+  categories: string[];  // 20 stroke categories for cursor c=10..29 (MENU.DAT record 32)
+  keeperBlock: number | null;
+}
+export interface RatioPanelRow { label: string; detail: string; pct: number | null; minusC: number; plusC: number; }
+export interface RatioPanelSnapshot {
+  kind: 'food' | 'sailor';
+  title: string;
+  rows: RatioPanelRow[];
+  count: number;
+  cursor: number;
+  keeperBlock: number | null;
+}
+export interface EnvSettingsSnapshot {
+  effectOn: boolean;
+  bgmOn: boolean;
+  mouseVal: number;
+  seaMoveVal: number;
+  seaSpeedVal: number;
+  cursor: number;
   keeperBlock: number | null;
 }
 
@@ -440,6 +474,9 @@ export interface ModelSnapshot {
   listPicker: ListPickerSnapshot | null; // oil list_menu selector (cursor DG[0xA160] page-local, pageStart u16(0x10B0+10*slot))
   numPad: NumPadSnapshot | null;         // oil numeric keypad 592A/5597 overlay (inactive while quickSupply macro runs)
   gridPicker: GridPickerSnapshot | null; // oil character_select grid (non-supply, non-battle, non-name-grid)
+  nameGrid: NameGridSnapshot | null;     // oil name_grid_init 2E09:26A5 cover (non-newGame, non-captureNaming)
+  envSettings: EnvSettingsSnapshot | null; // oil 環境設定 cover (system_menu 1FD9:173F character_select 0x17B3)
+  ratioPanel: RatioPanelSnapshot | null; // oil slider panels for 糧食分配 (1FD9:0B1F) / 水手比例 L2 (0FEA:F3BA)
   reportLines: string[];                 // full column-preserving lines for land info/report text pages (e.g. 主公情報)
   infoViewer: InfoViewerSnapshot | null;   // F1 人物情報 / 艦船情報: side-by-side detail card + persistent selector list (D81F / D7E8 loops)
   voyageLog: VoyageLogSnapshot | null;     // F1 航海日誌 (0FEA:E47E) oil journal page with real-key prev/next buttons
@@ -2366,34 +2403,132 @@ export class GameModel {
       const mx = arr.reduce((m, e) => Math.max(m, e.at), 0);
       if (mx > bestAt) { bestAt = mx; bestEcho = txt; }
     }
-    return { max: maxVal, echo: bestEcho, promptLines, keeperBlock };
+    return { max: maxVal, min: this.readNumPadMinCached(now, maxVal), echo: bestEcho, promptLines, keeperBlock };
+  }
+
+  private numPadMinCache = { v: 0, at: -1 };
+  private readNumPadMinCached(now: number, maxVal: number): number {
+    if (now - this.numPadMinCache.at < 250) return this.numPadMinCache.v;
+    this.numPadMinCache.at = now;
+    const r = this.obs?.readNumberPadRange?.() ?? null;
+    if (r && r.min >= 0 && r.min <= r.max && r.max === maxVal) this.numPadMinCache.v = r.min;
+    return this.numPadMinCache.v;
   }
 
   private buildGridPickerSnapshot(now: number, keeperBlock: number | null, stack: Array<[number, number]>): GridPickerSnapshot | null {
     if (!this.obs || !this.obs.armed) return null;
     const count = this.dg16(0xa158);
-    const cur = this.dg16(0xa160);
-    if (count < 1 || count > 16 || cur < 0 || cur >= count) return null;
+    const curRaw = this.dg16(0xa160);
+    if (count < 1 || count > 64) return null;
+    const cur = curRaw < count ? curRaw : 0;
+    const escAllowed = this.dg16(0xa152) !== 0;
 
     // Fleet 人事變更 (loop 0FEA:EE8D calls character_select at 0xEED9 -> return address '0FEA:EEDC' on stack,
-    // count fixed to 3 at 0xEC4E, 3 staggered single-item prints at callers EC8A/ECED/ED50, P=DL=1 cursor order 0,1,2).
-    // Labels are 100% kernel-derived from DG[0xA87E/0xA87F/0xA880] (charId or 0xFF) + char_record name, and role titles
-    // verified from DGROUP 0xA857/0xA864/0xA871. Exact unique return address prevents any cross-menu mismatch.
+    // count fixed to 3, roles 助手/會計/水手長 from DG[0xA87E..0xA880] + char_record).
     if (count === 3 && GameModel.inStack(stack, 0x0fea, 0xeedc, 0xeedd, 24)) {
       const roles = ['助手', '會計', '水手長'];
       const cells: GridPickerCell[] = roles.map((role, i) => {
         const cid = this.dgU8At(0xa87e + i);
         const nm = cid < 120 ? this.dgCStrAt(0x12b6 + cid * 50, 13) : '';
-        return { index: i, text: `${role}：${nm || '空缺'}`, iconUrl: null };
+        return { index: i, text: `${role}：${nm || '空缺'}`, iconUrl: null, disabled: false };
       });
-      return { count: 3, cols: 1, cursor: cur, title: '人事變更 · 職務指派', cells, keeperBlock };
+      return { count: 3, cols: 1, cursor: cur, title: '人事變更 · 職務指派', cells, keeperBlock, escAllowed };
     }
 
-    // character_select (0FEA:4684) clears menu.items at menu_open and draws its item labels AFTERWARDS via print_str.
-    // Labels printed in one item loop share ONE identical `caller` return address, whereas side info blocks are
-    // unrolled print_str calls with distinct callers. Require EXACTLY ONE caller group whose deduplicated row
-    // cells number EXACTLY `count`, all at the same x column and strictly increasing y. Otherwise keep DOS (never
-    // guess labels onto wrong indices).
+    // Primary label source: kernel's own per-item highlight / mouse-hit rectangle table DG[0xBDCC + 8*i]
+    // (u16 x0, x1, y0, y1). Written by menu_draw_items (0x39DA) and custom character_select drawers, and read
+    // directly by cursor highlight fn 0FEA:33D8 (`[0xA160]*8 + 0xBDCC`) and mouse hit test 0FEA:3513.
+    // Read text strictly inside each item's rect from deduplicated `screenGrid` (glyph+text last-write-wins).
+    // Never overlap other rects and never let adjacent column / header text leak into the cell.
+    const menuDisabled = this.dg16(0xa14c);
+    const mlp = this.obs.readMenuLoopParams();
+    const mlpCols = mlp && mlp.p >= 1 && mlp.p <= 8 ? mlp.p : 0;
+    const rb = this.obs.readDgroup(0xbdcc, count * 8);
+    if (rb.length >= count * 8) {
+      const rects: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+      let geomOk = true;
+      for (let i = 0; i < count; i++) {
+        const b = i * 8;
+        const x0 = rb[b] | (rb[b + 1] << 8), x1 = rb[b + 2] | (rb[b + 3] << 8);
+        const y0 = rb[b + 4] | (rb[b + 5] << 8), y1 = rb[b + 6] | (rb[b + 7] << 8);
+        if (x0 < 0 || x0 >= x1 || x1 > 640 || y0 < 0 || y0 >= y1 || y1 > 480 || (x1 - x0) < 10 || (y1 - y0) < 10) geomOk = false;
+        rects.push({ x0, x1, y0, y1 });
+      }
+      // Two non-empty cells sharing substantially the same rectangle means layout table is not per-item
+      // (e.g. ON/OFF toggle pair 0/1 sharing one rect) -> leave that specialized panel to its dedicated UI.
+      if (geomOk) {
+        for (let i = 0; i < count && geomOk; i++) {
+          for (let j = i + 1; j < count; j++) {
+            const a = rects[i], b = rects[j];
+            const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+            const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+            if (ox > 0 && oy > 0) {
+              const inter = ox * oy;
+              const minArea = Math.min((a.x1 - a.x0) * (a.y1 - a.y0), (b.x1 - b.x0) * (b.y1 - b.y0));
+              if (inter * 2 > minArea) { geomOk = false; break; }
+            }
+          }
+        }
+      }
+      if (geomOk) {
+        const all = Array.from(this.screenGrid.values());
+        const rectCells: GridPickerCell[] = [];
+        for (let i = 0; i < count; i++) {
+          const r = rects[i];
+          // Right bound: never cross into a horizontally adjacent same-row rect.
+          let xRight = r.x1 + 2;
+          for (let j = 0; j < count; j++) {
+            if (j === i) continue;
+            const o = rects[j];
+            if (Math.abs(o.y0 - r.y0) <= 6 && o.x0 > r.x0) xRight = Math.min(xRight, o.x0 - 1);
+          }
+          const ents = all.filter((e) => e.x >= r.x0 - 2 && e.x < xRight && e.y >= r.y0 - 3 && e.y < r.y1);
+          const text = ents.length ? this.formatEntriesOnRow(ents, 3).trim() : '';
+          if (!text) continue; // never draw unlabeled phantom buttons
+          const disabled = i < 16 && (menuDisabled & (1 << i)) !== 0;
+          rectCells.push({ index: i, text, iconUrl: this.matchIconUrlForText(text, now), disabled });
+        }
+        const minNeeded = count <= 6 ? Math.max(1, count - 1) : Math.ceil(count * 0.6);
+        if (rectCells.length >= minNeeded) {
+          // Sticky-merge by kernel index for this `mc` grid session: text/icon/disabled refresh in place,
+          // and brief redraw blanks never drop a cell (keeps cells[] index list and length constant -> zero DOM rebuild).
+          const sameSession = this.lastRectGridKey === count && now - this.lastRectGridAt < 2500;
+          let outCells = rectCells;
+          if (sameSession && this.lastRectGridCells.length > 0) {
+            const byIdx = new Map<number, GridPickerCell>();
+            for (const c of rectCells) byIdx.set(c.index, c);
+            const merged: GridPickerCell[] = [];
+            for (const old of this.lastRectGridCells) {
+              const fresh = byIdx.get(old.index);
+              if (fresh) { merged.push(fresh); byIdx.delete(old.index); }
+              else merged.push(old);
+            }
+            for (const extra of byIdx.values()) {
+              if (!merged.some((m) => m.index === extra.index)) merged.push(extra);
+            }
+            merged.sort((a, b) => a.index - b.index);
+            outCells = merged;
+          }
+          this.lastRectGridKey = count;
+          this.lastRectGridCells = outCells;
+          this.lastRectGridAt = now;
+          const distinctCols = new Set(rects.filter((r, i) => outCells.some((c) => c.index === i)).map((r) => Math.round(r.x0 / 8))).size;
+          const cols = mlpCols || Math.max(1, Math.min(8, distinctCols)) || 1;
+          const title = this.scene === 'fleet_menu' ? '艦隊人事指令' : (this.scene && this.scene !== '?' ? facilityLabel(this.scene) : '選擇項目');
+          return {
+            count,
+            cols: Math.max(1, Math.min(8, cols)),
+            cursor: cur,
+            title: title === '?' ? '選擇項目' : title,
+            cells: outCells,
+            keeperBlock,
+            escAllowed,
+          };
+        }
+      }
+    }
+
+    // Fallback: single-column caller-grouped print_str labels (verified unique group matching count).
     const groups = new Map<string, Map<string, { x: number; y: number; text: string; at: number }>>();
     const labelCutoff = Math.max(this.lastMenuResultAt - 30, this.lastMenuOpenAt - 1800);
     for (const e of this.charSelectTexts) {
@@ -2420,7 +2555,7 @@ export class GameModel {
 
     const cells: GridPickerCell[] = [];
     for (let i = 0; i < count; i++) {
-      cells.push({ index: i, text: labels[i], iconUrl: this.matchIconUrlForText(labels[i], now) });
+      cells.push({ index: i, text: labels[i], iconUrl: this.matchIconUrlForText(labels[i], now), disabled: i < 16 && (menuDisabled & (1 << i)) !== 0 });
     }
     const title = this.scene === 'fleet_menu' ? '艦隊人事指令' : (this.scene !== '?' && this.scene ? facilityLabel(this.scene) : '選擇項目');
     return {
@@ -2430,6 +2565,170 @@ export class GameModel {
       title,
       cells,
       keeperBlock,
+      escAllowed,
+    };
+  }
+
+  private koikCharCache = new Map<number, string>();
+  private lastRectGridKey = 0;
+  private lastRectGridCells: GridPickerCell[] = [];
+  private lastRectGridAt = 0;
+
+  /** Decode a KOEI u16 code stored little-endian in word tables (0xB5DA): string bytes are [hi, lo]. */
+  private decodeKoikU16(w: number): string {
+    if (w === 0 || w === 0xffff) return '';
+    const hit = this.koikCharCache.get(w);
+    if (hit !== undefined) return hit;
+    if (!this.obs) return '';
+    const s = this.obs.decodeKoeiTw(new Uint8Array([w >> 8, w & 0xff])).replace(/\u0000/g, '').trim();
+    if (this.koikCharCache.size > 1024) this.koikCharCache.clear();
+    this.koikCharCache.set(w, s);
+    return s;
+  }
+
+  private buildNameGridSnapshot(stack: Array<[number, number]>): NameGridSnapshot | null {
+    if (!this.obs || !this.obs.armed) return null;
+    // Precise outer return addresses for name_grid_init (2E09:26A5) callers (verified via capstone disassembly):
+    //  - shipyard 船名變更 1FD9:C88F -> '1FD9:C894' (cancelable: AL!=1 restores original ship name)
+    //  - port naming (港 MENU R57 命名) 1FD9:8884 -> '1FD9:8889' (cancelable: AL=2 restores port name)
+    //  - ship build delivery 1FD9:B117 -> '1FD9:B11C' (FORCE loop while AL!=1)
+    //  - palace 船舶援助 gift 1FD9:AB21 -> '1FD9:AB26' (FORCE loop while AL!=1)
+    // captureNaming ('0FEA:0289') and hero naming stay on their existing dedicated flows for Phase 1+2.
+    let mode: 'cancelable' | 'force' | null = null;
+    let title = '名字輸入';
+    let subtitle = '';
+    if (GameModel.inStack(stack, 0x1fd9, 0xc894, 0xc895, 24)) {
+      mode = 'cancelable';
+      title = '造船廠 · 船名變更';
+      subtitle = '點下方字格輸入新船名，再按「決定」；不更名請按「保留原名」。';
+    } else if (GameModel.inStack(stack, 0x1fd9, 0x8889, 0x888a, 24)) {
+      mode = 'cancelable';
+      title = '港口 · 命名';
+      subtitle = '為港灣取一個好名字（不可與現有港口同名），完成後按「決定」。';
+    } else if (GameModel.inStack(stack, 0x1fd9, 0xb11c, 0xb11d, 24)) {
+      mode = 'force';
+      title = '新船下水 · 命名';
+      subtitle = '這艘新船必須有名才能入列：請選字輸入名字（至少 1 字）後按「決定」。';
+    } else if (GameModel.inStack(stack, 0x1fd9, 0xab26, 0xab27, 24)) {
+      mode = 'force';
+      title = '皇宮贈船 · 命名';
+      subtitle = '陛下賜予的新船需要名字：請選字輸入名字（至少 1 字）後按「決定」。';
+    }
+    if (!mode) return null;
+    if (this.dg16(0xa158) !== 0x75 || !GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 24)) return null;
+
+    const maxChars = Math.max(1, Math.min(12, (this.dg16(0xbb42) - 1) >> 1));
+    const charCountRaw = this.dg16(0xbb40);
+    const charCount = Math.min(maxChars, charCountRaw);
+    const raw = charCount > 0 ? this.obs.readDgroup(0xbb44, charCount * 2) : new Uint8Array(0);
+    let nul = raw.indexOf(0);
+    if (nul < 0) nul = raw.length;
+    const name = charCount > 0 && nul > 0 ? this.obs.decodeKoeiTw(raw.subarray(0, nul)).replace(/\u0000/g, '') : '';
+    const caretPos = Math.min(maxChars, this.dg16(0xbb54));
+
+    // Sync char cell array written by name_grid_draw (2E09:2456): 0xB5DA + 2*i holds KOEI code for drawn
+    // cell i; u16(0xBB56) is last valid index (0xBB56+1 = count of non-skipped cells on page, 60 on full page).
+    // Slots above lastIdx are NOT redrawn by kernel on short pages -> always render '' for them (never stale).
+    const lastIdx = Math.min(59, Math.max(-1, this.dg16(0xbb56)));
+    const cb = this.obs.readDgroup(0xb5da, 120);
+    const cells: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      if (i > lastIdx || cb.length < (i + 1) * 2) { cells.push(''); continue; }
+      const w = cb[i * 2] | (cb[i * 2 + 1] << 8);
+      cells.push(this.decodeKoikU16(w));
+    }
+
+    return {
+      mode,
+      title,
+      subtitle,
+      maxChars,
+      name,
+      charCount,
+      caretPos,
+      cursor: this.dg16(0xa160),
+      cells,
+      categories: GameModel.NAME_GRID_CATEGORIES,
+      keeperBlock: null,
+    };
+  }
+
+  private static readonly NAME_GRID_CATEGORIES = [
+    '1畫', '2畫', '3畫', '4畫', '5畫', '6畫', '7畫', '8畫', '9畫', '10畫',
+    '11畫', '12畫', '13畫', '14畫', '15畫', '16畫', '17畫', '18畫', '19畫', '其他',
+  ];
+
+  private lastGoodRatioRows = new Map<'sailor', RatioPanelRow[]>();
+  private lastGoodRatioAt = 0;
+
+  private buildRatioPanelSnapshot(kind: 'food' | 'sailor', now: number): RatioPanelSnapshot | null {
+    const cursor = this.dg16(0xa160);
+    if (kind === 'food') {
+      // 1FD9:0B1F 糧食分配: DG[0x2E19]=水分配%, DG[0x2E1A]=糧食分配% (0..100). Buttons: c=0 水- c=1 水+ c=2 糧食- c=3 糧食+.
+      const w = Math.min(100, this.dgU8At(0x2e19));
+      const f = Math.min(100, this.dgU8At(0x2e1a));
+      return {
+        kind: 'food',
+        title: '糧食分配 · 水與糧食配額',
+        rows: [
+          { label: '水', detail: `${w}%`, pct: w, minusC: 0, plusC: 1 },
+          { label: '糧食', detail: `${f}%`, pct: f, minusC: 2, plusC: 3 },
+        ],
+        count: 4,
+        cursor,
+        keeperBlock: null,
+      };
+    }
+    // 0FEA:F3BA 水手比例 second stage: 3 jobs 駕駛/瞭望/甲板, each row has left/right 16x16 buttons (c=0/1, 2/3, 4/5).
+    // 0xF387 verified: odd idx (1,3,5) = +1 increase, even idx (0,2,4) = -1 decrease -> minusC=2r, plusC=2r+1.
+    // Detail text (e.g. '23人: 50%') sits on its own line at y ≈ rect0.y0 + 16 + 32*r; narrow y band [y0+7, y0+28) isolates it.
+    const labels = ['駕駛', '瞭望', '甲板'];
+    const rb = this.obs ? this.obs.readDgroup(0xbdcc, 8) : new Uint8Array(0);
+    const yBase0 = rb.length >= 8 ? (rb[4] | (rb[5] << 8)) : 240;
+    const prev = this.lastGoodRatioRows.get('sailor');
+    const prevAt = this.lastGoodRatioAt;
+    const rows: RatioPanelRow[] = [];
+    let anyFresh = false;
+    for (let r = 0; r < 3; r++) {
+      const y0 = (yBase0 >= 180 && yBase0 < 330 ? yBase0 : 240) + 32 * r;
+      const bandLines = this.readGridRowsInBand(y0 + 7, y0 + 28, 480, 635, now - 9000, 2);
+      let detail = '';
+      let pct: number | null = null;
+      for (const ln of bandLines) {
+        if (ln.includes('%') || /\d+\s*人/.test(ln)) { detail = ln; break; }
+      }
+      if (detail) {
+        const m = detail.match(/(\d{1,3})\s*%/);
+        if (m) pct = Math.min(100, Number(m[1]));
+        anyFresh = true;
+      } else if (prev && prev[r] && now - prevAt < 1500) {
+        detail = prev[r].detail;
+        pct = prev[r].pct;
+      }
+      rows.push({ label: labels[r], detail: detail || '目前比例調整中', pct, minusC: 2 * r, plusC: 2 * r + 1 });
+    }
+    if (anyFresh) {
+      this.lastGoodRatioRows.set('sailor', rows);
+      this.lastGoodRatioAt = now;
+    } else if (prev && now - prevAt < 1500) {
+      // Keep cursor live even when reusing sticky row text
+      return { kind: 'sailor', title: '水手比例 · 崗位配員比例', rows: prev.map((p) => ({ ...p })), count: 6, cursor, keeperBlock: null };
+    }
+    return { kind: 'sailor', title: '水手比例 · 崗位配員比例', rows, count: 6, cursor, keeperBlock: null };
+  }
+
+  private buildEnvSettingsSnapshot(): EnvSettingsSnapshot | null {
+    // 1FD9:173F 環境設定: DG[0xCA4] bit0 = 表示效果 (0x1635 xor 1), bit2 = BGM (0x1635 xor 4; bit set = play music).
+    // Sliders (0x16A2): u8(0xCA8) 滑鼠靈敏度 (idx 4=−,5=+), u8(0xCA9) 海上移動值 (idx 6=−,7=+), u8(0xCA6) 海上速度 (idx 8=−,9=+).
+    const flags = this.dgU8At(0xca4);
+    return {
+      effectOn: (flags & 1) !== 0,
+      bgmOn: (flags & 4) !== 0,
+      mouseVal: this.dgU8At(0xca8),
+      seaMoveVal: this.dgU8At(0xca9),
+      seaSpeedVal: this.dgU8At(0xca6),
+      cursor: this.dg16(0xa160),
+      keeperBlock: null,
     };
   }
 
@@ -2872,6 +3171,9 @@ export class GameModel {
         listPicker: null,
         numPad: null,
         gridPicker: null,
+        nameGrid: null,
+        envSettings: null,
+        ratioPanel: null,
         reportLines: [],
         infoViewer: null,
         voyageLog: null,
@@ -2942,11 +3244,17 @@ export class GameModel {
     // Stack signatures for un-representable screens
     const isTwoYesNoItems = liveMenuCount === 2 && this.menu.items.length >= 2
       && compactMenuLabel(this.menu.items[0]) === '是' && compactMenuLabel(this.menu.items[1]) === '否';
-    const yesNoPrompt = this.menu.open && liveMenuCount === 2 && (
-      (this.menu.kind === 'yesno' && GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40))
-      || isTwoYesNoItems
-    )
-      || (GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40) && menuHandlerOnStack && liveMenuCount === 2);
+    // Whole yes_no_prompt function body range (0FEA:47FC..0x490B) on stack: true during its typewriter/draw phase
+    // BEFORE menu_loop starts, not only after 0x48EC menu_handler call frame appears.
+    const inYesNoPromptFn = !!(this.obs && this.obs.isInYesNoPromptLive?.());
+    const yesNoPrompt = (inYesNoPromptFn
+        && this.scene !== 'duel' && this.scene !== 'encounter' && this.scene !== 'game_over' && this.scene !== 'story')
+      || (this.menu.open && liveMenuCount === 2 && (
+        (this.menu.kind === 'yesno' && GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40))
+        || isTwoYesNoItems
+      ))
+      || (GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40) && menuHandlerOnStack && liveMenuCount === 2)
+      || (inYesNoPromptFn && menuHandlerOnStack);
     const numericPad = GameModel.inStack(stack, 0x0000, 0x5597, 0x5950, 10) || GameModel.inStack(stack, 0x0000, 0x5443, 0x55e0, 6);
     const nameGridOnStack = GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 16)
       || GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18)
@@ -3090,9 +3398,12 @@ export class GameModel {
     const boxLines = this.buildBoxLinesFromGlyphs(now);
     const inStory = this.scene === 'story' || this.frames.includes('story');
     if (yesNoPrompt) {
-      const bl = boxLines.filter((l) => !this.isHudStatusLine(l));
-      const rl = this.dialogue.rawLines.filter((l) => !this.isHudStatusLine(l));
-      bestLines = (bl.length > 0 ? bl : rl).slice(-2);
+      // Filter fleet/cargo stat table lines (e.g. '250名 125名 125名 100% 212 212') so prompt text stays clean.
+      const notStatRow = (l: string) => !/^\s*\d+\s*名/.test(l) && !/\d+\s*%/.test(l) && !/^\s*\d{2,}\s+\d+\s+\d+/.test(l);
+      const bl = boxLines.filter((l) => !this.isHudStatusLine(l) && notStatRow(l));
+      const rl = this.dialogue.rawLines.filter((l) => !this.isHudStatusLine(l) && notStatRow(l));
+      const blAll = boxLines.filter((l) => !this.isHudStatusLine(l));
+      bestLines = (bl.length > 0 ? bl : (rl.length > 0 ? rl : blAll)).slice(-2);
     } else if (inStory) {
       if (this.storyLines.length > 0) bestLines = [...this.storyLines];
       else if (boxLines.length > 0) bestLines = boxLines;
@@ -3210,7 +3521,7 @@ export class GameModel {
     if (!listLoopStable) this.lastGoodListSnap = null;
     if (waitState.boxWaiting && !this.boxWaitingPrev && (this.boxEnteredAt < 0 || now - this.boxEnteredAt > 600)) this.boxEnteredAt = now;
     this.boxWaitingPrev = waitState.boxWaiting;
-    if (numericPad && !this.numpadPrev) this.numpadEnteredAt = now;
+    if (numericPad && !this.numpadPrev) { this.numpadEnteredAt = now; this.numPadMinCache.at = -1; }
     this.numpadPrev = numericPad;
     const subOverlayScopeOk = !saveLoad && !newGame && !captureNaming && !nameGridOnStack
       && this.scene !== 'duel' && this.scene !== 'encounter' && this.scene !== 'game_over'
@@ -3220,6 +3531,23 @@ export class GameModel {
     const numPadSnap: NumPadSnapshot | null = (numericPad && subOverlayScopeOk && this.scene !== 'battle'
       && (!this.numpadOverlayProbe || this.numpadOverlayProbe()))
       ? this.buildNumPadSnapshot(now, keeperGuess) : null;
+
+    // Phase 1+2 dedicated oil covers (all zero guest RAM writes; real keys only):
+    // - nameGrid: name_grid_init (2E09:26A5) outside newGame / captureNaming (captureNaming left on DOS until Phase 4).
+    // - envSettings: system_menu 環境設定 character_select (stack return '1FD9:17B3', count 10).
+    // - ratioPanel: 糧食分配 4-button water/food slider (stack return '1FD9:0B93', count 4) and
+    //   水手比例 L2 6-button 3-job ratio slider (stack return '0FEA:F3EB', count 6).
+    const nameGridSnap: NameGridSnapshot | null = (!saveLoad && !newGame && !captureNaming && !numericPad
+      && liveMenuCount === 0x75 && GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 24) && !waitState.boxWaiting)
+      ? this.buildNameGridSnapshot(stack) : null;
+    const envSettingsSnap: EnvSettingsSnapshot | null = (!nameGridSnap && !saveLoad && !newGame && !numericPad && !listLoopStable && !waitState.boxWaiting
+      && charSelectActive && liveMenuCount === 10 && GameModel.inStack(stack, 0x1fd9, 0x17b3, 0x17b4, 30))
+      ? this.buildEnvSettingsSnapshot() : null;
+    const ratioFoodIn = charSelectActive && liveMenuCount === 4 && GameModel.inStack(stack, 0x1fd9, 0x0b93, 0x0b94, 30);
+    const ratioSailorIn = charSelectActive && liveMenuCount === 6 && GameModel.inStack(stack, 0x0fea, 0xf3eb, 0xf3ec, 30);
+    const ratioPanelSnap: RatioPanelSnapshot | null = (!nameGridSnap && !envSettingsSnap && !saveLoad && !newGame && !numericPad && !listLoopStable && !waitState.boxWaiting
+      && (ratioFoodIn || ratioSailorIn))
+      ? this.buildRatioPanelSnapshot(ratioFoodIn ? 'food' : 'sailor', now) : null;
     // F1 viewer loops (人物情報 D81F / 艦船情報 D7E8): side-by-side detail card + persistent list_menu selector.
     const inPersonViewerLoop = GameModel.inStack(stack, 0x0fea, 0xd827, 0xd840, 40);
     const inShipViewerLoop = GameModel.inStack(stack, 0x0fea, 0xd806, 0xd81b, 40);
@@ -3275,6 +3603,7 @@ export class GameModel {
       // Else: genuinely empty list for >2s with no valid rows -> listSnap stays null -> complexBlocker shows DOS safely.
     }
     const gridSnap: GridPickerSnapshot | null = (!numPadSnap && !listSnap && !infoViewerSnap && charSelectActive && subOverlayScopeOk
+      && !nameGridSnap && !envSettingsSnap && !ratioPanelSnap
       && this.scene !== 'battle' && this.scene !== 'system_menu' && !inSupplyGridStack)
       ? this.buildGridPickerSnapshot(now, keeperGuess, stack) : null;
 
@@ -3342,6 +3671,16 @@ export class GameModel {
       covered = true;
       fallbackKind = 'none';
       fallbackReason = '';
+    } else if (nameGridSnap) {
+      // name_grid_init cursor loop runs on its own read_key loop (not menu_loop); oil NameGridPicker drives
+      // real direction keys + ONE Enter. Never fall through to complexBlocker DOS name_grid.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (envSettingsSnap || ratioPanelSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
     } else if (infoViewerSnap) {
       covered = true;
       fallbackKind = 'none';
@@ -3384,6 +3723,7 @@ export class GameModel {
       fallbackKind = 'none';
       fallbackReason = '';
     } else if (waitState.boxWaiting && !this.menu.open && !menuHandlerOnStack && hud.portIndex < 130 && subOverlayScopeOk
+        && !inYesNoPromptFn // never steal a yes_no_prompt typewriter/draw frame into a multi-column report box
         && !stack.some(([seg, off]) => seg === 0x2e09 && off === 0x680c)) { // D1 discovery has its own #discovery-card; keep legacy bubble height (0 overlap)
       // Land pure text / multi-column report boxes (e.g. F1 主公情報, tax notice, tavern rumor, fortune text) -> oil dialogue/report.
       covered = true;
@@ -3633,13 +3973,16 @@ export class GameModel {
         reportLines = dialogueCopy.lines.slice();
       }
     }
-    const specialOilActive = !!(infoViewerSnap || voyageLogSnap || seaChartSnap || portMapSnap);
+    const specialOilActive = !!(infoViewerSnap || voyageLogSnap || seaChartSnap || portMapSnap || nameGridSnap || envSettingsSnap || ratioPanelSnap);
     const subWidgetActive = !!(numPadSnap || listSnap || gridSnap || specialOilActive);
     const keeperForOverlay = subWidgetActive || landReportCovered || (covered && menuView.open && menuView.kind === 'standard' && hud.portIndex < 130);
     const keeperBlockOut = keeperForOverlay && this.lastKeeperBlock >= 6 && this.lastKeeperAt > 0 && (now - this.lastKeeperAt < 60000) ? this.lastKeeperBlock : null;
     if (numPadSnap) numPadSnap.keeperBlock = keeperBlockOut;
     if (listSnap) listSnap.keeperBlock = keeperBlockOut;
     if (gridSnap) gridSnap.keeperBlock = keeperBlockOut;
+    if (nameGridSnap) nameGridSnap.keeperBlock = keeperBlockOut;
+    if (envSettingsSnap) envSettingsSnap.keeperBlock = keeperBlockOut;
+    if (ratioPanelSnap) ratioPanelSnap.keeperBlock = keeperBlockOut;
     const backdropKey = this.resolveBackdropKey(hud, dialogueCopy.lines, subWidgetActive || landReportCovered);
 
     const result: ModelSnapshot = {
@@ -3674,6 +4017,9 @@ export class GameModel {
       listPicker: (!covered || specialOilActive) ? null : listSnap,
       numPad: (covered && !specialOilActive) ? numPadSnap : null,
       gridPicker: (!covered || specialOilActive) ? null : gridSnap,
+      nameGrid: covered ? nameGridSnap : null,
+      envSettings: (covered && !nameGridSnap) ? envSettingsSnap : null,
+      ratioPanel: (covered && !nameGridSnap && !envSettingsSnap) ? ratioPanelSnap : null,
       reportLines,
       infoViewer: covered ? infoViewerSnap : null,
       voyageLog: covered ? voyageLogSnap : null,

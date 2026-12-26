@@ -114,9 +114,17 @@ export class InputGate {
     this.onToggleDrawerFn = toggle;
   }
 
+  private nameGridQueueEpoch = 0;
+  private nameGridChain: Promise<void> = Promise.resolve();
+  /** Live target cursor highlight while an oil name-grid macro runs (UI reads `nameGridHighlightC ?? snap.cursor`). */
+  nameGridHighlightC: number | null = null;
+  private lastCsEscAt = 0;
+
   cancelMacro(): void {
     this.macroToken += 1;
     this.ngRunToken += 1;
+    this.nameGridQueueEpoch += 1;
+    this.nameGridHighlightC = null;
     this.activeMacroTarget = null;
   }
 
@@ -267,8 +275,7 @@ export class InputGate {
     return false;
   }
 
-  private async menuPresentSoft(tries = 3, gapMs = 45): Promise<boolean> {
-    for (let i = 0; i < tries; i++) {
+  private async menuPresentSoft(tries = 3, gapMs = 45): Promise<boolean> {    for (let i = 0; i < tries; i++) {
       if (this.menuOnStack()) return true;
       if (i + 1 < tries) await sleep(gapMs);
     }
@@ -353,7 +360,11 @@ export class InputGate {
           const o0 = obs.hookHits('menu_open');
           const responded = (): boolean =>
             obs.hookHits('menu_result') !== r0 || obs.hookHits('menu_open') !== o0;
-          for (let ent = 0; ent < 4; ent++) {
+          // Bounded per-attempt delivery (single Enter per tapKeyUntil, max ~380ms wait — never stalls 3.3s on
+          // one attempt), but PERSISTENT across flush_keys / entrance animation windows: keep retrying while
+          // the same unchanged menu_loop is active and budget lasts (up to 40 attempts within 20s). Returns
+          // immediately on menu_result/menu_open response, count change, or menu_loop departure.
+          for (let ent = 0; ent < 40 && performance.now() - tLoopStart < budgetMs; ent++) {
             if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
             const ready = (await this.menuLoopActiveSoft(6, 50)) && (await this.menuPresentSoft(3, 40));
             if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
@@ -363,26 +374,39 @@ export class InputGate {
               await sleep(120);
               continue;
             }
-            const delivered = await this.tapConfirmed(Key.ENTER, token, 360);
-            if (token !== this.macroToken) return;
-            if (responded() || this.readLiveMenuCount() !== count) return;
-            if (delivered) {
-              // Enter reached kernel: wait briefly for it to take effect; bail out as soon as menu loop is gone.
-              const tEnd = Math.min(tLoopStart + budgetMs, performance.now() + 1100);
+            // Single bounded Enter tap (never tapConfirmed's 3x800ms internal retries which can burn 3.3s per
+            // attempt and silently eat the whole 20s budget on a swallowing redraw). Confirm delivery via key_raw
+            // AND/OR menu response / menu_loop departure within 380ms.
+            await this.tapKeyUntil(
+              Key.ENTER,
+              token,
+              () => responded() || this.readLiveMenuCount() !== count || !this.menuLoopActive(),
+              380,
+              70,
+            );
+            if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
+            if (!this.menuLoopActive()) {
+              let gone = 0;
+              for (let g = 0; g < 3; g++) {
+                if (!this.menuLoopActive()) gone += 1; else { gone = 0; break; }
+                await sleep(40);
+              }
+              if (gone >= 3 || !this.menuLoopActive()) return;
+            } else {
+              // Brief bounded grace (~300ms) for menu transition to pop before deciding retry is needed.
+              const tEnd = Math.min(tLoopStart + budgetMs, performance.now() + 300);
               let goneSamples = 0;
               while (performance.now() < tEnd) {
                 if (token !== this.macroToken || this.readLiveMenuCount() !== count || responded()) return;
                 if (!this.menuLoopActive()) {
                   goneSamples += 1;
-                  // 3 consecutive false samples ~60ms apart (~180ms continuous absence) = menu_loop really left
                   if (goneSamples >= 3) return;
                 } else {
                   goneSamples = 0;
                 }
-                await sleep(60);
+                await sleep(40);
               }
             }
-            // Either delivery failed to register key_raw or menu_loop is still the unchanged menu -> retry.
             if (performance.now() - tLoopStart >= budgetMs) return;
           }
           return;
@@ -400,13 +424,13 @@ export class InputGate {
           if (path.length > 0) {
             const key = path[0];
             const expected = InputGate.menuCursorAfter(cur, key, mlp.p, mlp.dl, count);
-            await this.tapKeyUntil(key, token, () => this.readLiveCursor() === expected && this.menuLoopActive(), 280, 30);
+            await this.tapKeyUntil(key, token, () => this.readLiveCursor() === expected && this.menuLoopActive(), 260, 30);
             if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
             let after = this.readLiveCursor();
             if (after !== cur && after >= 0 && after < count) { bfsMisses = 0; continue; }
             if (after === cur) {
-              // Swallowed by flush_keys/redraw: one key_raw-confirmed retry before counting a miss.
-              await this.tapConfirmed(key, token, 210);
+              // Swallowed by flush_keys/redraw: ONE bounded direct-key retry (never 3.3s tapConfirmed retry).
+              await this.tapKeyUntil(key, token, () => this.readLiveCursor() !== cur && this.menuLoopActive(), 280, 50);
               if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
               after = this.readLiveCursor();
               if (after !== cur && after >= 0 && after < count) { bfsMisses = 0; continue; }
@@ -438,9 +462,8 @@ export class InputGate {
           if (!this.menuOnStack() || !this.menuLoopActive()) break;
           const curNow = this.readLiveCursor();
           if (curNow === targetIdx) { moved = true; break; }
-          const delivered = await this.tapConfirmed(key, token, 260);
+          await this.tapKeyUntil(key, token, () => this.readLiveCursor() !== curNow, 300, 45);
           if (token !== this.macroToken) return;
-          if (!delivered) continue;
           if (this.readLiveMenuCount() !== count) return;
           const after = this.readLiveCursor();
           if ((wantInc && after > curNow) || (!wantInc && after < curNow && after >= 0)) {
@@ -750,15 +773,35 @@ export class InputGate {
 
   /** Safe cancel of numpad without writing non-zero data: clear buffer first, then 0 + ENTER.
    *  (quickSupply-proven 0+Enter safe exit; pre-clearing prevents already-typed digits becoming X0.) */
+  /**
+   * Close original numeric keypad 592A safely via real keys. Original 5597/592A has NO ESC handler and outer 592A
+   * rejects any value outside [min, max] back to input — so typing hardcoded '0' loops forever whenever min > 0
+   * (e.g. shipyard 積載比例變更). Read live min from 592A's EBP stack frame via obs.readNumberPadRange() and enter
+   * `min` (always accepted by kernel). At most 2 attempts; never loops, zero RAM writes.
+   */
   numpadZeroExit(): Promise<void> {
     return this.enqueueNumpad(async () => {
-      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
-      this.subCacheClearer?.();
-      await this.tapConfirmed(Key.PAGEDOWN, undefined, 160);
-      if (!this.numpadActiveNow()) return;
-      await this.tapConfirmed(Key['0'], undefined, 120);
-      if (!this.numpadActiveNow()) return;
-      await this.tapConfirmed(Key.ENTER, undefined, 260);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+        const range = this.obs.readNumberPadRange?.() ?? null;
+        let exitVal = 0;
+        if (range && Number.isFinite(range.min) && Number.isFinite(range.max)) {
+          exitVal = Math.trunc(range.min);
+          if (exitVal < 0 || exitVal > range.max) exitVal = 0;
+        }
+        this.subCacheClearer?.();
+        await this.tapConfirmed(Key.PAGEDOWN, undefined, 160);
+        if (!this.numpadActiveNow()) return;
+        const digits = String(exitVal);
+        for (const ch of digits) {
+          if (!this.numpadActiveNow()) break;
+          await this.tapConfirmed(Key['0'] + Number(ch), undefined, 110);
+        }
+        if (!this.numpadActiveNow()) return;
+        await this.tapConfirmed(Key.ENTER, undefined, 260);
+        if (!this.numpadActiveNow()) return;
+        await sleep(450);
+      }
     });
   }
 
@@ -928,50 +971,143 @@ export class InputGate {
     return [];
   }
 
+  /** True while original name_grid_init (2E09:26A5, mc=0x75) is running. */
+  isNameGridOilActive(): boolean {
+    return !!this.obs && this.obs.armed && this.readDgU16Safe(0xa158) === 0x75
+      && this.stackHasRange(0x2e09, 0x26a5, 0x2aa0, 24);
+  }
+
+  /** Force-naming outer loops where name_grid_init return AL=2 (結束) or AL=3 (empty) re-opens the grid immediately. */
+  private nameGridForceContext(): boolean {
+    return this.stackHasRange(0x1fd9, 0xb11c, 0xb11d, 24)   // ship build delivery 1FD9:B11E jne loop
+      || this.stackHasRange(0x1fd9, 0xab26, 0xab27, 24)     // palace 船舶援助 1FD9:AB26 jne loop
+      || this.stackHasRange(0x0fea, 0x0289, 0x028a, 24);    // capture naming 0FEA:0289 jne loop
+  }
+
   /**
-   * Finish a non-newGame DOS name_grid_init (shipyard 船名變更 / port 命名 etc.) by choosing 「結束」 (cursor 0,
-   * keeping already-entered text / original name). Uses BFS shortest path on exact nameGridStep transitions
-   * with single real key taps verified by cursor position (name_grid uses read_key 0x4054, not key_raw 0x3FCB,
-   * so tapConfirmed's key_raw retries must NOT be used here). Presses Enter ONCE at cursor 0 and returns as
-   * soon as the grid closes (caller flow such as ship selector list is left entirely to the player/UI).
+   * Oil NameGridPicker click: move cursor c (DG[0xA160]) to `targetC` using exact nameGridStep BFS with
+   * SINGLE real key taps (name_grid uses read_key 0x4054, NOT translate_key key_raw -> never tapConfirmed here),
+   * then send exactly ONE real Enter at targetC and stop (no follow-up Enter ever).
+   * Serialized on a promise chain so rapid clicks never interleave keystrokes; physical keys / cancelMacro()
+   * bump macroToken and nameGridQueueEpoch and cancel both the running step loop and queued items immediately.
+   */
+  nameGridActivate(targetC: number): Promise<void> {
+    const target = Math.floor(targetC);
+    if (!Number.isFinite(target) || target < 0 || target > 91) return Promise.resolve();
+    const enqueueEpoch = this.nameGridQueueEpoch;
+    const run = this.nameGridChain.then(async () => {
+      if (enqueueEpoch !== this.nameGridQueueEpoch) return;
+      await this.runNameGridActivateStep(target);
+    }).catch(() => undefined);
+    this.nameGridChain = run;
+    return run;
+  }
+
+  private async runNameGridActivateStep(target: number): Promise<void> {
+    if (!this.obs || !this.obs.armed || !this.isNameGridOilActive()) return;
+    const token = this.macroToken; // do NOT increment macroToken: later queued clicks must not kill this run
+    const epoch = this.nameGridQueueEpoch;
+    const alive = () => token === this.macroToken && epoch === this.nameGridQueueEpoch && this.isNameGridOilActive();
+    this.nameGridHighlightC = target;
+    try {
+      const tStart = performance.now();
+      for (let step = 0; step < 70 && performance.now() - tStart < 12_000; step++) {
+        if (!alive()) return;
+        const cur = this.readLiveCursor();
+        if (cur === target) break;
+        const path = InputGate.planNameGridPath(cur, target);
+        if (path.length === 0) { await sleep(60); continue; }
+        const key = path[0];
+        const expected = InputGate.nameGridStep(cur, key);
+        await this.tapKey(key, 40);
+        const tK = performance.now();
+        let moved = false;
+        while (performance.now() - tK < 300) {
+          if (!alive()) return;
+          if (this.readLiveCursor() === expected) { moved = true; break; }
+          await sleep(10);
+        }
+        if (!moved) await sleep(45);
+      }
+      if (!alive() || this.readLiveCursor() !== target) return;
+      // Single Enter tap; never retry Enter blindly into follow-up screens.
+      await this.tapKey(Key.ENTER, 50);
+      await sleep(120);
+    } finally {
+      if (epoch === this.nameGridQueueEpoch && this.nameGridHighlightC === target) this.nameGridHighlightC = null;
+    }
+  }
+
+  /** Safe single ESC for oil character_select panels (env settings, ratio sliders, GridPicker). Never double-exits. */
+  async closeCharacterSelectOnce(): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const now = performance.now();
+    if (now - this.lastCsEscAt < 320) return;
+    if (!this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16)) return;
+    this.cancelMacro();
+    this.lastCsEscAt = now;
+    await this.tapKey(Key.ESC, 60);
+  }
+
+  /**
+   * DOS-fallback name grid helper (only reached when oil NameGridPicker is not active, e.g. captureNaming inside
+   * encounter). On cancelable flows drives to 「結束」 (c=0, AL=2). On FORCE flows (AL=2 re-opens forever!), drives
+   * to 「決定」 (c=2) and presses Enter ONLY if draft buffer (u16 0xBB40) is non-empty; if empty, moves cursor to
+   * first available character cell and returns without Enter so the player can pick a character and confirm.
    */
   async completeNameGridKeepOriginal(): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
+    const forceCtx = this.nameGridForceContext();
     const inGrid = () => this.readLiveMenuCount() === 0x75 && this.stackHasRange(0x0fea, 0x3572, 0x35dc, 24);
-    const tStart = performance.now();
-    let misses = 0;
-    for (let step = 0; step < 60 && performance.now() - tStart < 20_000; step++) {
-      if (token !== this.macroToken) return;
-      if (!inGrid()) return;
-      const cur = this.readLiveCursor();
-      if (cur === 0) {
-        // Single real Enter tap at 結束; poll until grid leaves stack, NEVER burst-retry Enter into next screen.
-        await this.tapKey(Key.ENTER, 45);
-        const tWait = performance.now();
-        while (performance.now() - tWait < 1800) {
-          if (token !== this.macroToken || !inGrid()) return;
-          await sleep(30);
+    const firstCharC = (): number => {
+      const cb = this.obs ? this.obs.readDgroup(0xb5da, 120) : new Uint8Array(0);
+      const lastIdx = Math.min(59, Math.max(0, this.readDgU16Safe(0xbb56)));
+      for (let i = 0; i <= lastIdx && i < 60; i++) {
+        const w = cb[i * 2] | (cb[i * 2 + 1] << 8);
+        if (w !== 0 && w !== 0xffff) return 30 + i;
+      }
+      return 30;
+    };
+    const moveTo = async (target: number): Promise<boolean> => {
+      const tStart = performance.now();
+      let misses = 0;
+      for (let step = 0; step < 70 && performance.now() - tStart < 12_000; step++) {
+        if (token !== this.macroToken || !inGrid()) return false;
+        const cur = this.readLiveCursor();
+        if (cur === target) return true;
+        const path = InputGate.planNameGridPath(cur, target);
+        if (path.length === 0) { await sleep(80); continue; }
+        const key = path[0];
+        const expected = InputGate.nameGridStep(cur, key);
+        await this.tapKey(key, 40);
+        const tK = performance.now();
+        let moved = false;
+        while (performance.now() - tK < 320) {
+          if (token !== this.macroToken) return false;
+          if (!inGrid() || this.readLiveCursor() === expected) { moved = true; break; }
+          await sleep(10);
         }
-        if (token !== this.macroToken || !inGrid()) return;
-        await sleep(200);
-        continue;
+        if (moved) { misses = 0; continue; }
+        misses += 1;
+        if (misses >= 3) { await sleep(160); misses = 0; }
       }
-      const path = InputGate.planNameGridPath(cur, 0);
-      if (path.length === 0) { await sleep(80); continue; }
-      const key = path[0];
-      const expected = InputGate.nameGridStep(cur, key);
-      await this.tapKey(key, 40);
-      const tK = performance.now();
-      let moved = false;
-      while (performance.now() - tK < 320) {
-        if (token !== this.macroToken) return;
-        if (!inGrid() || this.readLiveCursor() === expected) { moved = true; break; }
-        await sleep(10);
-      }
-      if (moved) { misses = 0; continue; }
-      misses += 1;
-      if (misses >= 3) { await sleep(160); misses = 0; }
+      return inGrid() && this.readLiveCursor() === target;
+    };
+
+    if (forceCtx && this.readDgU16Safe(0xbb40) === 0) {
+      await moveTo(firstCharC());
+      return; // never press Enter on empty force-name draft (kernel would return AL=3 and reopen forever)
+    }
+    const targetC = forceCtx ? 2 : 0;
+    if (!await moveTo(targetC)) return;
+    if (!inGrid() || token !== this.macroToken) return;
+    if (forceCtx && this.readDgU16Safe(0xbb40) === 0) return;
+    await this.tapKey(Key.ENTER, 45);
+    const tWait = performance.now();
+    while (performance.now() - tWait < 1800) {
+      if (token !== this.macroToken || !inGrid()) return;
+      await sleep(30);
     }
   }
 

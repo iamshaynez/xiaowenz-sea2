@@ -779,6 +779,86 @@ export class Observer {
   }
 
   /**
+   * Read-only `592A` numeric keypad exact `[min, max]` bounds from its LIVE stack frame via EBP chain.
+   * Machine-code verified (`0000:592A`): far `592A(long max)` receives `min` in DX:AX and `max` on stack:
+   * prologue `push bp; mov bp,sp; sub sp,4; push dx; push ax` -> min dword at `[bp_592A - 8]` (AX low at -8, DX high at -6),
+   * max dword stack arg at `[bp_592A + 6]`, mirrored to `u32(DG[0xBAF2/0xBAF4])` by inner `5597` (`55C5/55C8`).
+   * `592A` outer loop rejects any entered value `< min` or `> max` back to input (`jl/jb/jg/ja 0x5946`), and inner
+   * `5597` has NO ESC (`0x1B`) handler -> exit must enter an in-range value (min always works).
+   * Pure MemBase RAM reads; zero writes; never `_dumpMemory`. Returns null if frame not found this microsecond.
+   */
+  readNumberPadRange(): { min: number; max: number } | null {
+    if (!this.exeBase) return null;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return null; // CPU on DOS/BIOS ISR stack: caller retries next poll
+    const rtSeg0 = this.exeBase & 0xffff; // file segment 0000 code segment
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    const dword = (a: number) => (byte(a) | (byte(a + 1) << 8) | (byte(a + 2) << 16) | (byte(a + 3) << 24)) >>> 0;
+    const codeRet = rtSeg0 * 16 + 0x5950;
+    // Verify `592A` inner call site `0x594D push cs` (0E), `0x594E call near 5597` (E8 ..) -> return 0x5950.
+    if (byte(codeRet - 3) !== 0x0e || byte(codeRet - 2) !== 0xe8) return null;
+    const dgMax = dword(top + 0xbaF2);
+    if (dgMax < 1 || dgMax >= 0x40000000) return null;
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      if (word(a + 2) === 0x5950 && word(a + 4) === rtSeg0) {
+        // curBp is inner 5597's bp; its saved caller BP ([curBp]) is bp_592A.
+        const bp592 = word(a);
+        if (bp592 >= 16 && bp592 <= 0xff00 && bp592 > curBp) {
+          const maxVal = dword(top + bp592 + 6);
+          const minVal = dword(top + bp592 - 8);
+          if (maxVal === dgMax && minVal <= maxVal) return { min: minVal, max: maxVal };
+        }
+        return null;
+      }
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return null;
+  }
+
+  /**
+   * Live check that `yes_no_prompt` (0FEA:47FC..0x490B) is on the ACTIVE call stack via CPU EBP chain.
+   * Unlike 24KB linear `stack()` scans (which pick up stale popped '0FEA:48EC' stack words for tens of seconds
+   * and falsely mark unrelated menus/dialogues as yes_no_prompt), walking `[bp]` frame links only visits live
+   * frames. Works during typewriter/draw phases before menu_loop starts and turns false immediately on return.
+   * Pure MemBase RAM reads; zero writes.
+   */
+  isInYesNoPromptLive(): boolean {
+    if (!this.exeBase) return false;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return false; // CPU on DOS/BIOS ISR stack this microsecond: skip (caller polls next tick)
+    const rtSeg = (this.exeBase + 0x0fea) & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      const retOff = word(a + 2);
+      if (word(a + 4) === rtSeg && retOff >= 0x47fc && retOff < 0x490b) return true;
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return false;
+  }
+
+  /**
    * Read-only snapshot of ENDIPC.COM's int 0x65 mailbox (exact KOUKAI2.COM layout, resident at IVT[0x65]).
    * Returns null when ENDIPC is not loaded (e.g. bare /kernel/ boot without endipc.com).
    * Layout (offsets in TSR data): 0x104 'ENDP', 0x10A flags, 0x10C seq, 0x110 slots[0..8], 0x122 21B string.

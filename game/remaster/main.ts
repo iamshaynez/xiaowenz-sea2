@@ -456,7 +456,7 @@ function renderLoop(): void {
   prevDosOverlayVisible = dosOverlayVisible;
   // Immediate UI render on structural menu/panel open-count flips (eliminates the ~50ms gap where model menu
   // is already verified but #facility-menu is not mounted yet). Steady-state stays 20Hz power-saver throttled.
-  const uiMenuSig = `${snap.menu.open}|${snap.menu.count}|${snap.covered}|${!!snap.saveLoad}|${!!snap.listPicker}|${!!snap.gridPicker}|${!!snap.numPad}`;
+  const uiMenuSig = `${snap.menu.open}|${snap.menu.count}|${snap.covered}|${!!snap.saveLoad}|${!!snap.listPicker}|${!!snap.gridPicker}|${!!snap.numPad}|${!!snap.nameGrid}|${!!snap.envSettings}|${!!snap.ratioPanel}`;
   const uiFlip = uiMenuSig !== lastUiMenuSig;
   lastUiMenuSig = uiMenuSig;
   const uiDue = dosChanged || uiFlip || now - lastUiTickAt >= 50;
@@ -468,6 +468,10 @@ function renderLoop(): void {
   if (dosOverlayVisible && dosTagEl && uiDue) {
     dosTagEl.textContent = describeFallback(snap.fallbackReason, snap.scene);
     nameGridFinishBtn.style.display = (snap.fallbackReason === 'name_grid' && !snap.newGame) ? 'block' : 'none';
+    if (nameGridFinishBtn.style.display === 'block') {
+      nameGridFinishBtn.textContent = '名字完成輔助（結束/決定）';
+      nameGridFinishBtn.title = '可取消的字表移至「結束」保留原名；強制命名移至「決定」（空名時先去字格選字，絕不死循環）';
+    }
     if (dosBlurEl) {
       const bgKey = snap.townBackdropKey || 'lisbon';
       if (bgKey !== lastDosBlurKey) {
