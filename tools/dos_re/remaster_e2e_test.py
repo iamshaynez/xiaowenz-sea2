@@ -466,36 +466,58 @@ class PD:
         return False, story_seen, lines
 
     def to_command_system_item(self, item_label: str) -> bool:
-        """From free town, open F4 -> 功能 -> given system_menu item via UI clicks."""
+        """From free town, open F4 -> 功能 -> given system_menu item via UI clicks.
+        Waits on verified menu content/count (never fragile 3-frame-debounced `scene` string equality during
+        rapid submenu replacement) and logs exact step + live state on failure."""
         if not self.ensure_free_town(20):
+            print(f"   to_command_system_item({item_label}): ensure_free_town failed sc={self.snap()['scene']}", flush=True)
             return False
-        # Wait until town UI rail is actually mounted (after DOS fade-out / drawer close transitions),
-        # never do a single instantaneous querySelector that can miss the brief unmounted window.
-        if not self.wait_js("() => { const b = document.getElementById('town-save-btn'); return !!(b && b.offsetParent !== null) && !window.__REMASTER__.isFallbackVisible(); }", 10):
+        if not self.wait_js("() => { const b = document.getElementById('town-save-btn'); return !!(b && b.getBoundingClientRect().width > 0) && !window.__REMASTER__.isFallbackVisible(); }", 10):
+            print(f"   to_command_system_item({item_label}): town-save-btn not clickable fvis={self.eval('() => window.__REMASTER__.isFallbackVisible()')}", flush=True)
             return False
-        self.eval("() => { const b = document.getElementById('town-save-btn'); if (b) b.click(); }")
-        if not self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'command_menu' && s.menu.open && s.menu.verified && s.menu.items.length === 6; }", 15):
+        try:
+            self.page.locator("#town-save-btn").click(timeout=3000)
+        except Exception:
+            self.eval("() => { const b = document.getElementById('town-save-btn'); if (b) b.click(); }")
+        cm_ok = self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.menu.open && s.menu.verified && s.menu.count === 6 && s.menu.items.some(t => t.replace(/\\s+/g,'') === '功能'); }", 12)
+        if not cm_ok:
+            s = self.snap()
+            print(f"   to_command_system_item({item_label}): F4 menu not ready sc={s['scene']} mo={s['menu']['open']} mver={s['menu']['verified']} mc={s['menu']['count']} items={s['menu']['items']} st={self.eval('() => window.__DOS__.observer.stack().slice(0,6)')}", flush=True)
             return False
-        if not self.click_menu_label("功能", "#facility-menu"):
+        try:
+            self.page.locator('#facility-menu .menu-item[data-menu-index="5"]').first.click(timeout=3500)
+        except Exception:
+            self.click_menu_label("功能", "#facility-menu")
+        sm_ok = self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); const c = s.menu.items.map(t => t.replace(/\\s+/g,'')); return s.menu.open && s.menu.verified && s.menu.count === 4 && c.includes('儲存檔案') && c.includes('環境設定'); }", 12)
+        if not sm_ok:
+            s = self.snap()
+            print(f"   to_command_system_item({item_label}): 功能 sub-menu not ready sc={s['scene']} mo={s['menu']['open']} mver={s['menu']['verified']} mc={s['menu']['count']} items={s['menu']['items']} macro={self.eval('() => window.__REMASTER__.isMenuMacroActive()')}", flush=True)
             return False
-        if not self.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'system_menu' && s.menu.open && s.menu.verified && s.menu.items.length === 4; }", 15):
-            return False
-        return self.click_menu_label(item_label, "#facility-menu")
+        sv_idx = self.eval("() => window.__REMASTER__.getSnapshot().menu.items.findIndex(t => t.replace(/\\s+/g,'') === " + json.dumps(item_label.replace(" ", "")) + ")")
+        if sv_idx is None or sv_idx < 0:
+            sv_idx = self.eval("() => window.__REMASTER__.getSnapshot().menu.items.findIndex(t => t.includes(" + json.dumps(item_label[:2]) + "))")
+        try:
+            self.page.locator(f'#facility-menu .menu-item[data-menu-index="{sv_idx}"]').first.click(timeout=3500)
+            return True
+        except Exception:
+            return bool(self.click_menu_label(item_label, "#facility-menu"))
 
 
 # ----------------------------------------------------------------------------------------------
 # Group 1: New Game Catalina + facilities + save persistence across reload
 # ----------------------------------------------------------------------------------------------
 def harbor_depart_to_sea(pd: PD, timeout: float = 60.0, tag: str = "") -> bool:
-        # Harbor 出航 in kernel 1FD9:7CE1 draws the fleet status table (DOS facility subscreen) and
-        # then opens yes_no_prompt '能航行N天，出發嗎？' (0x48EC, 2 items 是/否). While on that DOS
-        # facility subscreen #btn-yesno-yes is intentionally absent; answer with a real confirmed
-        # Enter ONLY after menu_loop is active and the prompt has settled, and if a prompt was
-        # dismissed/cancelled back to the harbor top 3-item menu, click 出航 again (never loop idle).
+        # Harbor 出航 -> oil/DOS '能航行N天，出發嗎？' yes/no -> sea. Never interleave competing input streams
+        # on the same prompt: each button gets its own generous cooldown (selectMenuItem itself dedups in-flight
+        # same-item macros so clicks never cancel each other, but independent cooldowns avoid extra state churn).
         last_click_out = 0.0
-        first_seen_yesno = 0.0
+        last_yes_click = 0.0
         last_key = 0.0
         last_detail = ""
+        last_mr_change = time.time()
+        last_mr_seen = 0
+        h0 = pd.eval("() => { const o = window.__DOS__.observer; return [o.hookHits('key_raw'), o.hookHits('menu_result'), o.hookHits('menu_open')]; }")
+        last_mr_seen = h0[1]
         pd.click_menu_label("出航", "#facility-menu")
         last_click_out = time.time()
         t0 = time.time()
@@ -504,45 +526,64 @@ def harbor_depart_to_sea(pd: PD, timeout: float = 60.0, tag: str = "") -> bool:
             if s["scene"] == "sea" and s["hud"]["portIndex"] == 0xFF and s["covered"]:
                 return True
             now = time.time()
-            last_detail = f"sc={s['scene']} mc={s['menu']['count']} mi={s['menu']['cursor']} open={s['menu']['open']} kind={s['menu']['kind']} cov={s['covered']} st={s['waitState']}"
+            b0dis = pd.eval("() => { const b = document.querySelector('#facility-menu .menu-item[data-menu-index=\"0\"]'); return b ? { dis: b.disabled, txt: b.textContent } : null; }")
+            hooks = pd.eval("() => { const o = window.__DOS__.observer; return [o.hookHits('key_raw'), o.hookHits('menu_result'), o.hookHits('menu_open'), o.stack().slice(0, 10)]; }")
+            macro_act = pd.eval("() => window.__REMASTER__.isMenuMacroActive()")
+            if hooks[1] != last_mr_seen:
+                last_mr_seen = hooks[1]
+                last_mr_change = now
+            last_detail = f"sc={s['scene']} mc={s['menu']['count']} mi={s['menu']['cursor']} open={s['menu']['open']} kind={s['menu']['kind']} mver={s['menu']['verified']} dm={s['menu']['disabledMask']} b0={b0dis} yno={s.get('yesNoPrompt')} cov={s['covered']} fb={s['fallbackKind']}/{s['fallbackReason']} dkr={hooks[0]-h0[0]} dmr={hooks[1]-h0[1]} macro={macro_act} stack={hooks[3]}"
+            if (s["scene"] == "harbor" and s["menu"]["open"] and s["menu"]["count"] == 3
+                    and not s.get("yesNoPrompt") and not s["waitState"]["boxWaiting"]):
+                if now - last_mr_change > 8.0 and not macro_act and s["menu"]["cursor"] == 0:
+                    last_mr_change = now
+                    pd.tap(ENTER, 85)
+                    time.sleep(1.2)
+                    continue
 
-            # Harbor top 3-item menu still showing -> click 出航 again after a quiet gap
-            if s["scene"] == "harbor" and s["menu"]["open"] and s["menu"]["count"] == 3 and not s["waitState"]["boxWaiting"]:
-                first_seen_yesno = 0.0
-                if now - last_click_out > 3.2:
-                    pd.click_menu_label("出航", "#facility-menu")
+            # Harbor top 3-item menu showing AND not in yes/no prompt -> click 出航 again after a quiet gap
+            if (s["scene"] == "harbor" and s["menu"]["open"] and s["menu"]["count"] == 3
+                    and not s.get("yesNoPrompt") and not s["waitState"]["boxWaiting"]):
+                if now - last_click_out > 5.0:
                     last_click_out = now
-                    time.sleep(0.8)
+                    try:
+                        pd.page.locator('#facility-menu .menu-item[data-menu-index="0"]').first.click(timeout=1800)
+                    except Exception:
+                        pd.click_menu_label("出航", "#facility-menu")
+                    time.sleep(1.0)
                 else:
                     time.sleep(0.35)
                 continue
 
+            # Oil yes/no buttons (mounted on oil-covered prompt): single Playwright click per cooldown, never raw ENTER
             if pd.page.query_selector("#btn-yesno-yes") and pd.page.is_visible("#btn-yesno-yes"):
-                try:
-                    pd.page.click("#btn-yesno-yes", timeout=1500)
+                if now - last_yes_click > 4.0 and not s["waitState"]["boxWaiting"]:
+                    last_yes_click = now
+                    try:
+                        pd.page.click("#btn-yesno-yes", timeout=1500)
+                    except Exception:
+                        pass
                     time.sleep(1.2)
-                    continue
-                except Exception:
-                    pass
+                else:
+                    time.sleep(0.35)
+                continue
 
+            # DOS-context yes/no (no oil #btn-yesno-yes mounted): answer with confirmed Enter only when menu_loop live
             if s["menu"]["open"] and s["menu"]["count"] == 2 and s["menu"]["kind"] == "yesno":
-                if first_seen_yesno == 0.0:
-                    first_seen_yesno = now
-                # menu_loop (0FEA:3F50..0x3F6F) active on stack means cursor handler entered its key loop
                 in_menu_loop = pd.eval("() => window.__OBS__.stack().slice(0, 24).some(f => f.startsWith('0FEA:3F') && parseInt(f.split(':')[1], 16) >= 0x3f50 && parseInt(f.split(':')[1], 16) < 0x3f70)")
-                if in_menu_loop and now - first_seen_yesno >= 0.45 and now - last_key > 2.0:
+                if in_menu_loop and now - last_key > 3.0:
                     last_key = now
                     pd.press_confirmed(ENTER, 0.8)
                 else:
                     time.sleep(0.3)
                 continue
 
-            first_seen_yesno = 0.0
             # story / text page before departure
             if s["scene"] == "story" or s["waitState"]["boxWaiting"]:
-                if now - last_key > 1.2:
+                if now - last_key > 1.8:
                     last_key = now
                     pd.advance_once()
+                time.sleep(0.3)
                 continue
             time.sleep(0.4)
         print(f"   depart_harbor_to_sea({tag}) timeout detail: {last_detail}", flush=True)
@@ -645,17 +686,26 @@ def group_newgame(env: Env):
         st_untouched_ok = False
         st_early_detail = ""
         t_st0 = time.time()
-        while time.time() - t_st0 < 8.0:
+        # Door story box can display kernel story lines while `scene` is still 'port' (before scene label switches to
+        # 'story' or on hint-only branch). Both count as authentic story trigger as long as instantTo cleared route
+        # and left the text box untouched for 1.6s with zero keys sent from the player/test.
+        while time.time() - t_st0 < 12.0:
             ss = pd.snap()
-            if ss["scene"] == "story":
+            on_story_box = ss["scene"] == "story" or (
+                ss["scene"] == "port" and ss["waitState"]["boxWaiting"] and not ss["waitState"]["townFree"] and not ss["menu"]["open"]
+            )
+            if on_story_box:
                 st_seen_early = True
                 route_cleared = not pd.eval("() => !!window.__REMASTER__.getAutoWalkRoute()")
                 l_before = list(ss["dialogue"]["lines"])
                 time.sleep(1.6)  # send zero keys: player must be the one to advance story
                 ss2 = pd.snap()
                 l_after = list(ss2["dialogue"]["lines"])
-                st_untouched_ok = (route_cleared and ss2["scene"] == "story" and l_before == l_after and len(l_after) > 0)
-                st_early_detail = f"routeCleared={route_cleared} stillStory={ss2['scene'] == 'story'} unchanged={l_before == l_after} sample={l_after[:2]}"
+                still_open = ss2["scene"] == "story" or (
+                    ss2["scene"] == "port" and ss2["waitState"]["boxWaiting"] and not ss2["waitState"]["townFree"]
+                )
+                st_untouched_ok = (route_cleared and still_open and l_before == l_after and len(l_after) > 0)
+                st_early_detail = f"routeCleared={route_cleared} stillOpen={still_open} unchanged={l_before == l_after} sc={ss2['scene']} sample={l_after[:3]}"
                 break
             if ss["scene"] == "market":
                 st_early_detail = "entered market directly without story"
@@ -735,14 +785,21 @@ def group_newgame(env: Env):
         sv_ready = False
         for _sv_try in range(3):
             if _sv_try > 0:
-                # Player-like recovery from a transient dropped UI macro click: close menus back to townFree first
-                for _esc in range(5):
+                # Player-like recovery: click oil ESC/menu close via real ESC keys until back to clean townFree
+                for _esc in range(6):
                     st = pd.snap()
-                    if st["scene"] == "port" and st["waitState"]["townFree"] and not st["menu"]["open"] and not st["waitState"]["boxWaiting"]:
+                    if st["scene"] == "port" and st["waitState"]["townFree"] and not st["menu"]["open"] and not st["waitState"]["boxWaiting"] and not st.get("saveLoad"):
                         break
-                    pd.page.keyboard.press("Escape")
-                    time.sleep(0.7)
-                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.waitState.townFree && s.covered; }", 15)
+                    if st.get("saveLoad"):
+                        if pd.page.query_selector(".setup-back-btn"):
+                            try: pd.page.click(".setup-back-btn", timeout=1000)
+                            except Exception: pd.tap(ESC, 80)
+                        else:
+                            pd.tap(ESC, 80)
+                    else:
+                        pd.tap(ESC, 80)
+                    time.sleep(0.9)
+                pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'port' && s.waitState.townFree && s.covered && !s.saveLoad; }", 15)
             sv_open = pd.to_command_system_item("儲存檔案")
             sv_ready = bool(sv_open and pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.saveLoad && s.saveLoad.mode === 'save' && s.saveLoad.stage === 'list' && s.saveLoad.ready; }", 20))
             if sv_ready:
@@ -757,13 +814,15 @@ def group_newgame(env: Env):
         modal_txt = pd.eval("() => (document.getElementById('saveload-confirm-modal')||{}).textContent || ''") if has_modal else ""
         env.check(g, "save slot #10 confirm modal names #10 and Catalina", bool(has_modal) and "#10" in modal_txt and "卡特琳娜" in modal_txt, modal_txt[:90])
         pre_day, pre_money = pd.snap()["hud"]["day"], pd.snap()["hud"]["money"]
+        clicked_save_confirm = False
         try:
             if has_modal:
                 pd.page.click("#saveload-confirm-yes", timeout=8000)
+                clicked_save_confirm = True
         except Exception as _e:
             print(f"   confirm save click err: {str(_e)[:100]}", flush=True)
-        saved_ok = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.covered && (s.scene === 'system_menu' || s.scene === 'command_menu' || s.scene === 'port'); }", 45)
-        env.check(g, "save writes complete back to game UI", saved_ok)
+        saved_ok = clicked_save_confirm and pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.saveLoad && s.covered && (s.scene === 'system_menu' || s.scene === 'command_menu' || s.scene === 'port'); }", 45)
+        env.check(g, "save writes complete back to game UI", bool(saved_ok))
 
         # Wait until emulator file's slot 9 header differs from factory and IndexedDB copy matches emulator file byte-for-byte
         idb_synced = pd.eval("""async () => {
@@ -1531,9 +1590,38 @@ def group_sea_battle(env: Env):
                   f"{duel_last_state} outcome={outcome} cardClicks={clicks} sceneNow={pd.snap()['scene']}")
         pd.shot("sb_10_after_duel")
 
-        # Spoils walkthrough: exact port of battle_test.py's proven state machine + DOS visibility invariant
+        # Spoils walkthrough: exact port of battle_test.py's proven state machine + oil coverage invariant
         fallback_violations = []
         seen_fallback_screens = set()
+        seen_oil_covered_screens = set()
+        # High-frequency visible-DOS run monitor (distinguishes real sustained DOS screens from the deliberate
+        # <=500ms exit-from-DOS anti-strobe fade tail in main.ts after model already says covered=true/fbKind='none').
+        pd.eval("""() => {
+            if (window.__spoilDosT) clearInterval(window.__spoilDosT);
+            window.__spoilDos = { n: 0, dosTicks: 0, runMs: 0, maxRunMs: 0, runStart: 0, modelIntDos: 0, reasons: {}, runSample: null };
+            window.__spoilDosT = setInterval(() => {
+                const z = window.__spoilDos;
+                if (!z) return;
+                try {
+                    const s = window.__REMASTER__.getSnapshot();
+                    const fv = window.__REMASTER__.isFallbackVisible();
+                    z.n++;
+                    if (fv) {
+                        z.dosTicks++;
+                        if (!z.runStart) z.runStart = performance.now();
+                        z.runMs = performance.now() - z.runStart;
+                        if (z.runMs > z.maxRunMs) z.maxRunMs = z.runMs;
+                        const rk = s.scene + '|' + s.covered + '|' + s.fallbackKind + '|' + s.fallbackReason;
+                        z.reasons[rk] = (z.reasons[rk] || 0) + 1;
+                        if (z.runMs > 600 && !z.curRunSampled) {
+                            z.curRunSampled = true;
+                            z.runSample = { rk, st: window.__DOS__.observer.stack().slice(0, 10), sc: s.scene, fk: s.fallbackKind, fr: s.fallbackReason, cov: s.covered, mo: s.menu.open, mc: s.menu.count };
+                        }
+                    } else { z.runStart = 0; z.runMs = 0; z.curRunSampled = false; }
+                    if (s.fallbackKind === 'interactive_dos') z.modelIntDos++;
+                } catch (e) {}
+            }, 16);
+        }""")
         named = False
         ship_name = ""
         pad = None  # [tries, last_seen]
@@ -1568,39 +1656,78 @@ def group_sea_battle(env: Env):
                     nameLen: o.readDgroup(0xbb40, 2)[0] | (o.readDgroup(0xbb40, 2)[1] << 8),
                 };
             }""")
-            # Require DOS fallback visible on complex interactive screens
+            # Spoils complex interactive screens are now covered by oil panels (NameGridPicker force 0x0289,
+            # NumberPadDialog, ListPicker, GridPicker) — assert 0 DOS exposure instead of requiring DOS.
             complex_screen = (info["naming"] and info["mc"] == 0x75) or info["number"] or info["listW"] or info["charSel"]
             if complex_screen:
                 kind = f"{'name' if (info['naming'] and info['mc'] == 0x75) else ''}{'num' if info['number'] else ''}{'list' if info['listW'] else ''}{'cs' if info['charSel'] else ''}"
                 seen_fallback_screens.add(kind)
-                t_check = time.time()
-                while time.time() - t_check < 2.2:
-                    if pd.eval("() => window.__REMASTER__.isFallbackVisible()"):
-                        break
-                    time.sleep(0.2)
-                if not pd.eval("() => window.__REMASTER__.isFallbackVisible()"):
-                    fallback_violations.append({"kind": kind, "scene": s["scene"], "mc": info["mc"], "covered": s["covered"]})
+                time.sleep(0.18)
+                s_chk = pd.snap()
+                # Model-level oil coverage contract (never ask DOS while on spoils widgets):
+                if s_chk.get("covered") and s_chk.get("fallbackKind") != "interactive_dos":
+                    seen_oil_covered_screens.add(kind)
+                else:
+                    fallback_violations.append({"kind": kind, "scene": s_chk["scene"], "covered": s_chk.get("covered"), "fbKind": s_chk.get("fallbackKind"), "fbReason": s_chk.get("fallbackReason"), "modelInteractiveDos": True})
 
             now = time.time()
             if info["naming"] and not named and (info["atMenu"] or info["mc"] == 0x75):
-                pd.eval("() => {}")
-                time.sleep(0.6)
-                pd.shot("sb_10b_name_grid_dos")
-                # Proven sequence: 1畫 -> 英數? ESC into candidate -> pick first -> ESC back -> 決定 (index 2)
-                for k in (ENTER, ESC, ENTER, ESC, LEFT, LEFT, DOWN, DOWN):
-                    pd.press_confirmed(k, 0.38)
-                ln = pd.eval("() => window.__DOS__.observer.readDgroup(0xbb40, 2)[0] | (window.__DOS__.observer.readDgroup(0xbb40, 2)[1] << 8)")
-                nm = pd.eval("""() => {
-                    const o = window.__DOS__.observer;
-                    const n = o.readDgroup(0xbb40, 2)[0] | (o.readDgroup(0xbb40, 2)[1] << 8);
-                    let out = '';
-                    for (let i = 0; i < Math.min(n, 7); i++) out += o.decodeKoeiTw(o.readDgroup(0xbb44 + 2*i, 2));
-                    return out;
-                }""")
-                ship_name = nm
-                pd.press_confirmed(ENTER, 1.0)
-                named = bool(ln and ln > 0)
-                print(f"   ship name entered: {nm!r} len={ln}", flush=True)
+                time.sleep(0.4)
+                pd.shot("sb_10b_name_grid_oil")
+                if pd.page.query_selector("#name-grid-panel .ng-ok-btn"):
+                    # Oil NameGridPicker on captureNaming force loop: pick one non-empty char cell then 決定 (c=2) once.
+                    pd.page.locator("#name-grid-panel .ng-char-btn:not([disabled])").first.click(timeout=3000)
+                    pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !s.nameGrid || s.nameGrid.charCount >= 1; }", 8)
+                    ln = pd.eval("() => window.__DOS__.observer.readDgroup(0xbb40, 2)[0] | (window.__DOS__.observer.readDgroup(0xbb40, 2)[1] << 8)")
+                    nm = pd.eval("""() => {
+                        const o = window.__DOS__.observer;
+                        const n = o.readDgroup(0xbb40, 2)[0] | (o.readDgroup(0xbb40, 2)[1] << 8);
+                        let out = '';
+                        for (let i = 0; i < Math.min(n, 7); i++) out += o.decodeKoeiTw(o.readDgroup(0xbb44 + 2*i, 2));
+                        return out;
+                    }""")
+                    ship_name = nm
+                    if pd.page.query_selector("#name-grid-panel .ng-ok-btn:not([disabled])"):
+                        pd.page.click("#name-grid-panel .ng-ok-btn:not([disabled])", timeout=3000)
+                        pd.wait_js("() => !window.__REMASTER__.getSnapshot().nameGrid", 8)
+                    named = bool(ln and ln > 0)
+                else:
+                    # Fallback on DOS name grid (unexpected): use direct single real taps (never press_confirmed in name_grid!)
+                    pd.eval("() => window.__REMASTER__.tapKey(256, 40)")  # ESC -> c=10 or 30
+                    time.sleep(0.2)
+                    c_now = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0]")
+                    if c_now >= 30:
+                        pd.eval("() => window.__REMASTER__.tapKey(256, 40)")  # ESC -> 10
+                        time.sleep(0.2)
+                    # from c<30 move LEFT until c==0? Use direct known path to first char cell c=30: if c<30 ESC->30
+                    c_now = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0]")
+                    if c_now < 30:
+                        pd.eval("() => window.__REMASTER__.tapKey(256, 40)")
+                        time.sleep(0.2)
+                    pd.eval("() => window.__REMASTER__.tapKey(257, 45)")  # Enter picks char at cell
+                    time.sleep(0.4)
+                    ln = pd.eval("() => window.__DOS__.observer.readDgroup(0xbb40, 2)[0] | (window.__DOS__.observer.readDgroup(0xbb40, 2)[1] << 8)")
+                    nm = pd.eval("""() => {
+                        const o = window.__DOS__.observer;
+                        const n = o.readDgroup(0xbb40, 2)[0] | (o.readDgroup(0xbb40, 2)[1] << 8);
+                        let out = '';
+                        for (let i = 0; i < Math.min(n, 7); i++) out += o.decodeKoeiTw(o.readDgroup(0xbb44 + 2*i, 2));
+                        return out;
+                    }""")
+                    ship_name = nm
+                    named = bool(ln and ln > 0)
+                    if named:
+                        # move to c=2 via BFS-less safe path using inputGate not exposed -> use __REMASTER__.tapKey with readback
+                        for _ in range(12):
+                            cur_c = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0]")
+                            if cur_c == 2: break
+                            # exact transition helper via page eval unavailable -> use nameGrid oil not present; choose key reducing |c-2| via direct known neighbors
+                            nxt_key = 263 if cur_c in (5, 10) or (cur_c < 30 and cur_c > 2) else 262
+                            pd.eval(f"() => window.__REMASTER__.tapKey({nxt_key}, 40)")
+                            time.sleep(0.2)
+                        pd.eval("() => window.__REMASTER__.tapKey(257, 45)")
+                        time.sleep(0.8)
+                print(f"   ship name entered via oil flow: {ship_name!r} len={ln}", flush=True)
                 continue
             if info["number"]:
                 if pad is None or now - pad[1] >= 0.8:
@@ -1631,13 +1758,20 @@ def group_sea_battle(env: Env):
                 time.sleep(0.3)
 
         s_end = pd.snap()
+        pd.eval("() => { if (window.__spoilDosT) clearInterval(window.__spoilDosT); }")
+        spoil_dos_z = pd.eval("() => window.__spoilDos")
         back_sea = s_end["scene"] == "sea" and s_end["hud"]["portIndex"] == 0xFF and s_end["covered"]
+        fvis_end = pd.eval("() => window.__REMASTER__.isFallbackVisible()")
         env.check(g, "spoils (loot list, ship card, name grid, cargo/numpad) -> back at sea covered",
-                  back_sea, f"scene={s_end['scene']} frames={s_end['frames'][:4]} named={named} ship={ship_name!r} seenFallbackScreens={sorted(seen_fallback_screens)}")
-        env.check(g, "every name grid / numpad / list / allocation screen was visible on DOS (zero hidden soft-locks)",
-                  len(fallback_violations) == 0 and len(seen_fallback_screens) >= 2,
-                  f"violations={fallback_violations[:5]} seenKinds={sorted(seen_fallback_screens)}")
-        env.check(g, "captured ship named through visible DOS name grid", named is True and bool(ship_name),
+                  back_sea and not fvis_end, f"scene={s_end['scene']} frames={s_end['frames'][:4]} named={named} ship={ship_name!r} seenKinds={sorted(seen_fallback_screens)} fvisEnd={fvis_end}")
+        # Require: every complex spoils kind seen oil-covered, zero model-level interactive_dos samples on complex screens,
+        # and NO sustained visible DOS run (>800ms continuous visible DOS frame run; excludes <=500ms anti-strobe fade tail).
+        max_spoil_run_ms = round(float((spoil_dos_z or {}).get("maxRunMs", 0)), 1)
+        env.check(g, "every spoils name grid / numpad / list / allocation screen stayed oil-covered (0 sustained DOS screens & all kinds oil-covered)",
+                  len(fallback_violations) == 0 and len(seen_fallback_screens) >= 2 and seen_fallback_screens.issubset(seen_oil_covered_screens)
+                  and max_spoil_run_ms < 800 and not fvis_end,
+                  f"modelDosViolations={fallback_violations[:5]} oilCoveredKinds={sorted(seen_oil_covered_screens)} seenKinds={sorted(seen_fallback_screens)} maxDosRunMs={max_spoil_run_ms} dosTicks={(spoil_dos_z or {}).get('dosTicks')}/{(spoil_dos_z or {}).get('n')} dosReasons={(spoil_dos_z or {}).get('reasons')} runSample={(spoil_dos_z or {}).get('runSample')}")
+        env.check(g, "captured ship named through oil NameGridPicker flow", named is True and bool(ship_name),
                   f"name={ship_name!r}")
         pd.shot("sb_11_back_at_sea")
         env.report_extra["sea_battle_injections"] = injected
@@ -1839,8 +1973,11 @@ def group_mobile(env: Env):
         env.check(g, "touch loads Kochi into mobile portrait town layout", ok_port and s["hud"]["portIndex"] == 82, f"scene={s['scene']} layout={pd.eval('() => window.__REMASTER__.getLayoutMode()')}")
         pd.shot("mob_portrait_02_town")
 
-        # Keep DOS character_select fallback verified on phone via Harbor -> 補給 grid (物價 is now oil ListPicker):
-        # D-pad tap on auto-shown virtual gamepad must move the real DOS cursor DG[0xA160].
+        # Harbor 補給 on phone is now FULL OIL (SupplyPanel, zero DOS). Verify:
+        #  (a) supply panel opens in oil on mobile portrait with isFallbackVisible()==false;
+        #  (b) manual virtual gamepad via real #btn-toggle-pad button still works on oil screens:
+        #      tapping D-pad DOWN delivers a real key to the kernel (key_raw increases, cursor moves),
+        #      and toggling #btn-toggle-pad again cleanly hides the pad — all with zero DOS shown.
         pd.eval("() => window.__REMASTER__.navigateToDoor(3)")
         t0 = time.time()
         while time.time() - t0 < 75:
@@ -1852,25 +1989,43 @@ def group_mobile(env: Env):
             time.sleep(0.6)
         if pd.snap()["scene"] == "harbor":
             pd.click_menu_label("補給", "#facility-menu")
-            pd.wait_js("() => window.__REMASTER__.isFallbackVisible()", 20)
-            pd.wait_js("() => document.getElementById('touch-gamepad').classList.contains('visible')", 10)
-            mi0 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
-            # tap virtual gamepad DOWN direction button
-            pd.page.locator("#touch-gamepad .pad-dir.down").tap()
-            time.sleep(0.7)
-            mi1 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
-            fb_on = pd.eval("() => window.__REMASTER__.isFallbackVisible()")
-            pd_vis = pd.eval("() => document.getElementById('touch-gamepad').classList.contains('visible')")
-            env.check(g, "DOS grid fallback on phone shows virtual gamepad over visible DOS screen", fb_on and pd_vis, f"fb={fb_on} pad={pd_vis}")
-            mc = pd.eval("() => window.__DOS__.observer.readDgroup(0xa158, 2)[0] | (window.__DOS__.observer.readDgroup(0xa158, 2)[1] << 8)")
-            if mc > 1 and mi0 == mi1:
+            sp_oil_ok = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); const sp = document.getElementById('supply-panel'); return !!(s.supply && sp && getComputedStyle(sp).display !== 'none') && !window.__REMASTER__.isFallbackVisible(); }", 20)
+            env.check(g, "phone Harbor 補給 opens full oil SupplyPanel (zero DOS fallback)", bool(sp_oil_ok), f"supply={pd.snap().get('supply') is not None} fvis={pd.eval('() => window.__REMASTER__.isFallbackVisible()')}")
+            pad_shown = False
+            pad_hidden = False
+            key_moved = False
+            zero_dos_with_pad = False
+            try:
+                pd.page.locator("#btn-toggle-pad").tap()
+                pad_shown = pd.wait_js("() => document.getElementById('touch-gamepad').classList.contains('visible')", 5)
+                time.sleep(0.5)
+                cur_read = "() => window.__DOS__.observer.readDgroupU16(0xa160)"
+                mi0 = pd.eval(cur_read)
+                kr0 = pd.eval("() => window.__DOS__.observer.hookHits('key_raw')")
+                mc = pd.eval("() => window.__DOS__.observer.readDgroupU16(0xa158)")
                 pd.page.locator("#touch-gamepad .pad-dir.down").tap()
-                time.sleep(0.7)
-                mi1 = pd.eval("() => window.__DOS__.observer.readDgroup(0xa160, 2)[0] | (window.__DOS__.observer.readDgroup(0xa160, 2)[1] << 8)")
-            env.check(g, "virtual D-pad down tap changes cursor on multi-item DOS grid", (mc <= 1) or (mi1 != mi0), f"count={mc} cursor {mi0}->{mi1}")
-            pd.shot("mob_portrait_03_dos_pad")
+                time.sleep(1.0)
+                mi1 = pd.eval(cur_read)
+                kr1 = pd.eval("() => window.__DOS__.observer.hookHits('key_raw')")
+                key_moved = (kr1 > kr0) and (mc <= 1 or mi1 != mi0)
+                zero_dos_with_pad = not pd.eval("() => window.__REMASTER__.isFallbackVisible()")
+                pd.shot("mob_portrait_03_oil_pad")
+                pd.page.locator("#btn-toggle-pad").tap()
+                pad_hidden = pd.wait_js("() => !document.getElementById('touch-gamepad').classList.contains('visible')", 5)
+            except Exception as _pe:
+                print("   mobile oil pad exc:", repr(_pe)[:120], flush=True)
+            env.check(g, "manual virtual gamepad on oil SupplyPanel drives kernel cursor via real keys with 0 DOS & hides cleanly",
+                      bool(sp_oil_ok and pad_shown and key_moved and zero_dos_with_pad and pad_hidden),
+                      f"spOil={sp_oil_ok} shown={pad_shown} keyMoved={key_moved} noDos={zero_dos_with_pad} hidden={pad_hidden}")
+            # Leave supply back to harbor top menu via oil button
+            if pd.page.query_selector("#sp-close-btn"):
+                try:
+                    pd.page.locator("#sp-close-btn").click(timeout=3000)
+                    time.sleep(1.5)
+                except Exception:
+                    pass
         else:
-            env.check(g, "phone DOS grid fallback test (harbor reached)", False, f"scene={pd.snap()['scene']}")
+            env.check(g, "phone Harbor oil panel test (harbor reached)", False, f"scene={pd.snap()['scene']}")
         env.check(g, "mobile portrait zero console/page errors", len(pd.errors) == 0, str(pd.errors[:3]))
     finally:
         pd.close()

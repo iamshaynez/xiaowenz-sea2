@@ -16,7 +16,7 @@
 import type { KernelEvent, Observer } from '../kernel/observe';
 import {
   resolveTownBackdropKey, EVENT_CG_MAP, GRAPH_EVENT_CG_KEYS, itemIconImageUrl, END_THEATER_SLIDES,
-  shipCardImageUrl, goodsIconImageUrl, figureheadImageUrl, skillIconImageUrl, discoveryInfo,
+  shipCardImageUrl, goodsIconImageUrl, supplyIconImageUrl, figureheadImageUrl, skillIconImageUrl, discoveryInfo,
   GOODS_ICON_NAMES, FIGUREHEAD_NAMES, SKILL_ATTR_NAMES, DISCOVERY_ITEMS, resolvePortraitAsset,
 } from './assets';
 
@@ -341,6 +341,8 @@ export interface GridPickerSnapshot {
   cells: GridPickerCell[];
   keeperBlock: number | null;
   escAllowed?: boolean;
+  escLabel?: string;
+  subtitle?: string;
 }
 export interface NameGridSnapshot {
   mode: 'cancelable' | 'force';
@@ -445,6 +447,21 @@ export interface PortMapSnapshot {
   doors: PortMapDoorItem[];
 }
 
+export interface LandSelectSnapshot {
+  count: number;
+  cursor: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface SupplyShipRow {
+  row: number; slot: number; name: string;
+  water: number; food: number; lumber: number; ammo: number;
+  used: number; cap: number; freeCap: number;
+}
+export interface SupplyPanelSnapshot {
+  mode: number; mc: number; cursor: number; money: number; rows: SupplyShipRow[];
+}
+
 export interface ModelSnapshot {
   scene: string;
   scope: string;
@@ -477,6 +494,12 @@ export interface ModelSnapshot {
   nameGrid: NameGridSnapshot | null;     // oil name_grid_init 2E09:26A5 cover (non-newGame, non-captureNaming)
   envSettings: EnvSettingsSnapshot | null; // oil 環境設定 cover (system_menu 1FD9:173F character_select 0x17B3)
   ratioPanel: RatioPanelSnapshot | null; // oil slider panels for 糧食分配 (1FD9:0B1F) / 水手比例 L2 (0FEA:F3BA)
+  supply: SupplyPanelSnapshot | null;   // oil harbor 補給 grid cover (1FD9:80A1, real cell keys + real 592A keys)
+  gambleOil: { money: number } | null;  // full tavern gambling oil context (hall 1FD9:7701..0x7802, games 2E09:085D.. / 2E09:1BD0..)
+  infoScreensOil: boolean;             // 隨身物 info_screens (1FD9:9CBC..0x9D3D) oil context scope
+  infoMenuOil: boolean;                // F1 info_menu (1FD9:0E33..0x0FDC) full oil context scope
+  landSelect: LandSelectSnapshot | null; // sea 登陸 landing-point selector (0FEA:37D1 loop, keys '4'/'6'/Enter/ESC)
+  departOil: { money: number } | null; // harbor 出航确认全上下文 (1FD9:7CD3..0x7CF3) oil scope
   reportLines: string[];                 // full column-preserving lines for land info/report text pages (e.g. 主公情報)
   infoViewer: InfoViewerSnapshot | null;   // F1 人物情報 / 艦船情報: side-by-side detail card + persistent selector list (D81F / D7E8 loops)
   voyageLog: VoyageLogSnapshot | null;     // F1 航海日誌 (0FEA:E47E) oil journal page with real-key prev/next buttons
@@ -762,6 +785,7 @@ export class GameModel {
   private boxWaitingPrev = false;
   private boxEnteredAt = -10000;
   private numpadPrev = false;
+  private lastNumPadLiveAt = -10000;
   private numpadEnteredAt = 0;
   private lastKeeperBlock = 0;
   private lastKeeperAt = 0;
@@ -1994,7 +2018,7 @@ export class GameModel {
     // (or a small menu_handler menu <=20 items) is back open -- never on transient cellFlags redraw gaps,
     // so selectingGrid stays stable for the whole grid-selection phase (no DOM button churn).
     const backAtCommandMenu = this.menu.open && this.menu.count >= 1 && this.menu.count <= 20;
-    if (!this.gridSelStable && isGridSelector && cellFlags.length > 0) {
+    if (!this.gridSelStable && isGridSelector && (cellFlags.length > 0 || this.menu.count > 20)) {
       this.gridSelStable = true;
     } else if (this.gridSelStable && backAtCommandMenu) {
       this.gridSelStable = false;
@@ -2423,6 +2447,141 @@ export class GameModel {
     const cur = curRaw < count ? curRaw : 0;
     const escAllowed = this.dg16(0xa152) !== 0;
 
+    // Market 買進 goods selector (1FD9:4AEA -> lcall character_select at 1FD9:4D2F -> '1FD9:4D34', P=2 cols, ESC allowed).
+    // Label/price text comes ONLY from kernel's own printed screen glyphs (screenGrid clustered to each 0xBDCC item rect
+    // by nearest rect center — never computes or guesses any price in TS). Icon uses goodsType (icon only).
+    if (count >= 1 && count <= 20 && GameModel.inStack(stack, 0x1fd9, 0x4d34, 0x4d35, 24)) {
+      const rb = this.obs.readDgroup(0xbdcc, count * 8);
+      const rs = rb.length >= count * 8
+        ? Array.from({ length: count }, (_, i) => {
+            const b = i * 8;
+            return { x0: rb[b] | (rb[b + 1] << 8), x1: rb[b + 2] | (rb[b + 3] << 8), y0: rb[b + 4] | (rb[b + 5] << 8), y1: rb[b + 6] | (rb[b + 7] << 8) };
+          })
+        : Array.from({ length: count }, (_, i) => ({ x0: 128 + (i & 1) * 176, x1: 256 + (i & 1) * 176, y0: 168 + (i >> 1) * 24, y1: 184 + (i >> 1) * 24 }));
+      const all = Array.from(this.screenGrid.values());
+      const buyRows = this.obs.readMarketBuyGoodsLive?.() ?? null;
+      const disMask = this.dg16(0xa14c);
+      const cells: GridPickerCell[] = [];
+      for (let i = 0; i < count; i++) {
+        const r = rs[i];
+        const x0 = Math.max(0, r.x0 - 8);
+        let x1 = Math.min(640, r.x1 + 8);
+        for (let j = 0; j < count; j++) {
+          if (j === i) continue;
+          const o = rs[j];
+          if (Math.abs((o.y0 + o.y1) - (r.y0 + r.y1)) <= 8 && o.x0 > r.x0) x1 = Math.min(x1, o.x0 - 2);
+        }
+        const myCy = (r.y0 + r.y1) * 0.5;
+        const ents = all.filter((e) => {
+          if (e.x < x0 || e.x >= x1 || Math.abs(e.y - myCy) > 15) return false;
+          for (let j = 0; j < count; j++) {
+            if (j === i) continue;
+            const oCy = (rs[j].y0 + rs[j].y1) * 0.5;
+            if (Math.abs(e.y - oCy) < Math.abs(e.y - myCy)) return false;
+          }
+          return true;
+        });
+        let txt = ents.length ? this.formatEntriesOnRow(ents, 3).replace(/\s+/g, ' ').trim() : '';
+        if (txt.length >= 2) this.marketBuyTextCache.set(i, { text: txt, at: now });
+        else {
+          const prev = this.marketBuyTextCache.get(i);
+          if (prev && now - prev.at < 4000) txt = prev.text;
+        }
+        const gt = buyRows && buyRows.length === count ? buyRows[i].goodsType : -1;
+        let iconUrl = txt ? this.matchIconUrlForText(txt, now) : null;
+        if (gt >= 0) {
+          if (gt < 46) iconUrl = goodsIconImageUrl(gt);
+          else if (gt === 0x80) iconUrl = supplyIconImageUrl('water');
+          else if (gt === 0x81) iconUrl = supplyIconImageUrl('food');
+          else if (gt === 0x82) iconUrl = supplyIconImageUrl('material');
+          else if (gt === 0x83) iconUrl = supplyIconImageUrl('ammo');
+        }
+        cells.push({ index: i, text: txt || `商品 ${i + 1}`, iconUrl, disabled: i < 16 && (disMask & (1 << i)) !== 0 });
+      }
+      return {
+        count, cols: 2, cursor: cur, title: '市集買進 · 選擇商品',
+        cells, keeperBlock, escAllowed: true, escLabel: '返回市集 [ESC]',
+        subtitle: '名稱與價格均直接讀自原版畫面顯示；點擊商品由原版核對金錢並進入報價（可議價）與裝船數量流程。',
+      };
+    }
+
+    // Market 賣出 held-goods list (1FD9:4F5A -> lcall character_select at 1FD9:5024 -> '1FD9:5029', DL=1 P=1, BL=1 ESC):
+    // format '%10s   %5d %5d' = goods name, cargo qty, unit price at rects x=0xB8..0x178, y=0xA0+24*i. Labels via nearest row.
+    if (count >= 1 && count <= 9 && GameModel.inStack(stack, 0x1fd9, 0x5029, 0x502a, 24)) {
+      const rb = this.obs.readDgroup(0xbdcc, count * 8);
+      if (rb.length >= count * 8) {
+        const rs = Array.from({ length: count }, (_, i) => {
+          const b = i * 8;
+          return { x0: rb[b] | (rb[b + 1] << 8), x1: rb[b + 2] | (rb[b + 3] << 8), y0: rb[b + 4] | (rb[b + 5] << 8), y1: rb[b + 6] | (rb[b + 7] << 8) };
+        });
+        const all = Array.from(this.screenGrid.values());
+        const cells: GridPickerCell[] = [];
+        for (let i = 0; i < count; i++) {
+          const r = rs[i];
+          const x0 = r.x0 >= 0 && r.x0 < r.x1 ? Math.max(0, r.x0 - 6) : 170;
+          const x1 = r.x1 <= 640 && r.x1 > r.x0 ? Math.min(640, r.x1 + 16) : 392;
+          const ents = all.filter((e) => {
+            if (e.x < x0 || e.x >= x1 || e.y < r.y0 - 14 || e.y >= r.y1 + 14) return false;
+            const myDist = Math.abs(e.y - (r.y0 + 4));
+            for (let j = 0; j < count; j++) {
+              if (j === i) continue;
+              if (Math.abs(e.y - (rs[j].y0 + 4)) < myDist) return false;
+            }
+            return true;
+          });
+          const raw = ents.length ? this.formatEntriesOnRow(ents, 2).trim() : '';
+          const clean = raw.replace(/\u001b/g, '').replace(/C[0-9A-F]/g, '').replace(/\s{2,}/g, '  ').trim();
+          const txt = clean || `船上商品 ${i + 1}`;
+          cells.push({ index: i, text: txt, iconUrl: this.matchIconUrlForText(txt, now), disabled: false });
+        }
+        return {
+          count, cols: 1, cursor: cur, title: '市集賣出 · 選擇船上商品',
+          cells, keeperBlock, escAllowed: true, escLabel: '返回市集 [ESC]',
+          subtitle: '每行顯示原版「商品名 · 積載量 · 價格」；點擊商品由原版進入出售數量與金幣結算。',
+        };
+      }
+    }
+
+    // Naval battle 信號 formation/tactic toggle grid (0000:B30F -> lcall character_select at 0000:B400 -> '0000:B405'):
+    // AL=3, DL=3 (P=3 single row), BL=1 (ESC allowed). Toggles 3 signal bits on flagship struct (ptr DG[0x9BC2] near offset):
+    //   idx0 bit 0x08 ('撤離' vs '----'), idx1 bit 0x04 ('集結' vs '分散'), idx2 bit 0x01 ('攻勢' vs '守勢').
+    // Enter toggles bit and re-opens character_select; ESC propagates signals to fleet sub-ships and returns to battle menu.
+    if (count === 3 && GameModel.inStack(stack, 0x0000, 0xb405, 0xb406, 24)) {
+      const curShipOff = this.dg16(0x9bc2);
+      const f = curShipOff > 0 && curShipOff < 0xfff0 ? this.dgU8At(curShipOff + 0x0c) : 0;
+      const labels = [
+        `撤退旗號：${(f & 8) ? '撤離' : '----（未下達）'}`,
+        `隊形旗號：${(f & 4) ? '集結' : '分散'}`,
+        `戰法旗號：${(f & 1) ? '攻勢' : '守勢'}`,
+      ];
+      const cells: GridPickerCell[] = labels.map((t, i) => ({ index: i, text: t, iconUrl: null, disabled: false }));
+      return {
+        count: 3, cols: 1, cursor: cur,
+        title: '海戰信號 · 艦隊旗號設定',
+        cells, keeperBlock, escAllowed: true,
+        escLabel: '完成信號設定 [ESC]',
+        subtitle: '點擊旗號列切換當前艦隊旗號（由原版內核切換旗號位），調整好後按「完成信號設定 [ESC]」下達全隊並返回海戰指令。',
+      };
+    }
+
+    // Tavern 5-die keep/reroll selector (2E09:13E1 -> lcall character_select at 2E09:1589 -> '2E09:158E', or
+    // inside toggle call 0x0C18 returning '2E09:159B'). Flag[i] u16 = 1 prints '不換' (keep), 0 = blank (reroll).
+    // Enter toggles one die and re-opens character_select; ESC confirms selection and kernel re-rolls unkept dice.
+    if (count === 5 && (GameModel.inStack(stack, 0x2e09, 0x158e, 0x158f, 24) || GameModel.inStack(stack, 0x2e09, 0x159b, 0x159c, 24))) {
+      const keeps = this.obs.readDiceKeepFlagsLive?.() ?? null;
+      const cells: GridPickerCell[] = Array.from({ length: 5 }, (_, i) => {
+        const k = keeps && keeps.length === 5 ? keeps[i] : false;
+        return { index: i, text: `第 ${i + 1} 顆骰 · ${k ? '不換（保留）' : '重擲'}`, iconUrl: null, disabled: false };
+      });
+      return {
+        count: 5, cols: 1, cursor: cur,
+        title: '骰子重擲 · 選擇不換的骰子',
+        cells, keeperBlock, escAllowed: true,
+        escLabel: '完成選擇並重擲 [ESC]',
+        subtitle: '點骰子列切換「不換／重擲」（每次點擊由原版切換一顆骰子）；保留的骰子會標示「不換」。選好後按上方「完成選擇並重擲」開始重擲。',
+      };
+    }
+
     // Fleet 人事變更 (loop 0FEA:EE8D calls character_select at 0xEED9 -> return address '0FEA:EEDC' on stack,
     // count fixed to 3, roles 助手/會計/水手長 from DG[0xA87E..0xA880] + char_record).
     if (count === 3 && GameModel.inStack(stack, 0x0fea, 0xeedc, 0xeedd, 24)) {
@@ -2433,6 +2592,112 @@ export class GameModel {
         return { index: i, text: `${role}：${nm || '空缺'}`, iconUrl: null, disabled: false };
       });
       return { count: 3, cols: 1, cursor: cur, title: '人事變更 · 職務指派', cells, keeperBlock, escAllowed };
+    }
+
+    // Fleet ship single-column selector (0FEA:EA15 writes rects and 0xA158 = list_fleet_ships count; caller uses
+    // character_select P=1 and maps selected index i -> ship slot u16(DG[0x538 + 2*i]), verified at 0xF0DC and 0xFE33):
+    //  - 水手編組 L1 caller return '0FEA:F0D2' (0xF0A5 loop)
+    //  - 積載分配 L1 caller return '0FEA:FE1D' (0xFDA3 loop)
+    // Labels come 1:1 from the exact 0x538 slot table (never from pixel glyph y positions).
+    if (count >= 1 && count <= 10 && (GameModel.inStack(stack, 0x0fea, 0xf0d2, 0xf0d3, 24) || GameModel.inStack(stack, 0x0fea, 0xfe1d, 0xfe1e, 24) || GameModel.inStack(stack, 0x0fea, 0xfec7, 0xfec8, 24))) {
+      const fpB = this.obs.readDgroup(0xc2d4, 2);
+      const fleetPtr = fpB.length === 2 ? (fpB[0] | (fpB[1] << 8)) : 0x2e76;
+      const isSpoilsCargo = GameModel.inStack(stack, 0x0fea, 0xfec7, 0xfec8, 24);
+      const isCargo = isSpoilsCargo || GameModel.inStack(stack, 0x0fea, 0xfe1d, 0xfe1e, 24);
+      const cells: GridPickerCell[] = [];
+      for (let i = 0; i < count; i++) {
+        const slotB = this.obs.readDgroup(0x538 + i * 2, 2);
+        const slot = slotB.length === 2 ? slotB[0] : i;
+        const sr = this.obs.readDgroup(fleetPtr + 0x2b + 9 * slot, 9);
+        const crew = sr.length >= 2 ? (sr[0] | (sr[1] << 8)) : 0;
+        const modelIdx = sr.length === 9 ? sr[7] : 0;
+        const mRec = this.obs.readDgroup(0x5892 + modelIdx * 22, 22);
+        const nm = mRec.length >= 13 ? this.obs.decodeKoeiTw(mRec.subarray(0, 15)).replace(/\s+/g, '') : '';
+        cells.push({ index: i, text: `${nm || `船位${slot}`}（水手 ${crew}人）`, iconUrl: null, disabled: false });
+      }
+      const titleL1 = isSpoilsCargo ? '貨物裝載 · 選擇船隻' : (isCargo ? '積載分配 · 選擇船隻' : '水手編組 · 選擇船隻');
+      return { count, cols: 1, cursor: cur, title: titleL1, cells, keeperBlock, escAllowed };
+    }
+
+    // Spoils per-ship supply allocation rows (0FEA:FCCE caller return '0FEA:FD64'; rects at x=192..320, y=112+16i):
+    // nearest-rect row assignment so all glyphs of a row cluster to exactly one row regardless of baseline offset.
+    if (count >= 1 && count <= 9 && GameModel.inStack(stack, 0x0fea, 0xfd64, 0xfd65, 24)) {
+      const rb = this.obs.readDgroup(0xbdcc, count * 8);
+      if (rb.length >= count * 8) {
+        const rs = Array.from({ length: count }, (_, i) => {
+          const b = i * 8;
+          return { x0: rb[b] | (rb[b + 1] << 8), x1: rb[b + 2] | (rb[b + 3] << 8), y0: rb[b + 4] | (rb[b + 5] << 8), y1: rb[b + 6] | (rb[b + 7] << 8) };
+        });
+        let geomOk = rs.every((r) => r.x0 >= 0 && r.x0 < r.x1 && r.x1 <= 640 && r.y0 >= 0 && r.y0 < r.y1 && r.y1 <= 480);
+        for (let i = 0; i < count && geomOk; i++) {
+          for (let j = i + 1; j < count; j++) {
+            const oy = Math.min(rs[i].y1, rs[j].y1) - Math.max(rs[i].y0, rs[j].y0);
+            const ox = Math.min(rs[i].x1, rs[j].x1) - Math.max(rs[i].x0, rs[j].x0);
+            if (ox > 8 && oy > 8) { geomOk = false; break; }
+          }
+        }
+        if (geomOk) {
+          const all = Array.from(this.screenGrid.values());
+          const fallbackCols = ['水', '糧食', '資材', '彈藥'];
+          const cells: GridPickerCell[] = [];
+          for (let i = 0; i < count; i++) {
+            const r = rs[i];
+            const ents = all.filter((e) => {
+              if (e.x < r.x0 - 4 || e.x >= r.x1 + 12 || e.y < r.y0 - 14 || e.y >= r.y1 + 14) return false;
+              const myDist = Math.abs(e.y - (r.y0 + 4));
+              for (let j = 0; j < count; j++) {
+                if (j === i) continue;
+                if (Math.abs(e.y - (rs[j].y0 + 4)) < myDist) return false;
+              }
+              return true;
+            });
+            const txt = (ents.length ? this.formatEntriesOnRow(ents, 2).trim() : '') || fallbackCols[i] || '';
+            if (!txt) continue;
+            cells.push({ index: i, text: txt, iconUrl: this.matchIconUrlForText(txt, now), disabled: false });
+          }
+          if (cells.length >= Math.max(1, count - 2)) {
+            return { count, cols: 1, cursor: cur, title: '貨物裝載 · 補給分配', cells, keeperBlock, escAllowed };
+          }
+        }
+      }
+    }
+
+    // Spoils per-item allocation column selector inside 0FEA:FA9D (called by FCCE at 0xFD7B after picking a cargo group;
+    // FA9D `push cs; call near 4684` at 0xFB8C -> return address '0FEA:FB8F'; AL=count 1..9, DL=1 (P=1), BL=1 ESC-allowed).
+    // Kernel writes `count` rects at 0xBDCC + 8*i: x0=0x1E0 (480), x1=0x260 (608), y0=(i+7)*16 (112+16i), y1=y0+16.
+    // Selecting a row opens original 592A quantity numpad (covered by oil NumberPadDialog); ESC returns to outer FCCE list.
+    if (count >= 1 && count <= 9 && GameModel.inStack(stack, 0x0fea, 0xfb8f, 0xfb90, 24)) {
+      const rb = this.obs.readDgroup(0xbdcc, count * 8);
+      if (rb.length >= count * 8) {
+        const rs = Array.from({ length: count }, (_, i) => {
+          const b = i * 8;
+          return { x0: rb[b] | (rb[b + 1] << 8), x1: rb[b + 2] | (rb[b + 3] << 8), y0: rb[b + 4] | (rb[b + 5] << 8), y1: rb[b + 6] | (rb[b + 7] << 8) };
+        });
+        const all = Array.from(this.screenGrid.values());
+        const cells: GridPickerCell[] = [];
+        for (let i = 0; i < count; i++) {
+          const r = rs[i];
+          const x0 = Math.min(r.x0, 480) > 0 && r.x0 >= 420 ? r.x0 - 6 : 464;
+          const x1 = r.x1 <= 640 && r.x1 > x0 ? r.x1 + 12 : 620;
+          const ents = all.filter((e) => {
+            if (e.x < x0 || e.x >= x1 || e.y < r.y0 - 14 || e.y >= r.y1 + 14) return false;
+            const myDist = Math.abs(e.y - (r.y0 + 4));
+            for (let j = 0; j < count; j++) {
+              if (j === i) continue;
+              if (Math.abs(e.y - (rs[j].y0 + 4)) < myDist) return false;
+            }
+            return true;
+          });
+          const txt = (ents.length ? this.formatEntriesOnRow(ents, 2).trim() : '') || `分配列 ${i + 1}`;
+          cells.push({ index: i, text: txt, iconUrl: this.matchIconUrlForText(txt, now), disabled: false });
+        }
+        return {
+          count, cols: 1, cursor: cur, title: '貨物裝載 · 選擇要分配數量的項目',
+          cells, keeperBlock, escAllowed,
+          escLabel: '返回上一層 [ESC]',
+          subtitle: '點擊項目由原版打開數量鍵盤輸入分配量；完成或按「返回上一層」退出本列。',
+        };
+      }
     }
 
     // Primary label source: kernel's own per-item highlight / mouse-hit rectangle table DG[0xBDCC + 8*i]
@@ -2593,7 +2858,8 @@ export class GameModel {
     //  - port naming (港 MENU R57 命名) 1FD9:8884 -> '1FD9:8889' (cancelable: AL=2 restores port name)
     //  - ship build delivery 1FD9:B117 -> '1FD9:B11C' (FORCE loop while AL!=1)
     //  - palace 船舶援助 gift 1FD9:AB21 -> '1FD9:AB26' (FORCE loop while AL!=1)
-    // captureNaming ('0FEA:0289') and hero naming stay on their existing dedicated flows for Phase 1+2.
+    // captureNaming ('0FEA:0289') handled below as FORCE loop ('dec al; jne 0x026f' exits only on AL==1 non-empty);
+    // hero naming stays on its dedicated startNewGameDirect flow.
     let mode: 'cancelable' | 'force' | null = null;
     let title = '名字輸入';
     let subtitle = '';
@@ -2613,6 +2879,10 @@ export class GameModel {
       mode = 'force';
       title = '皇宮贈船 · 命名';
       subtitle = '陛下賜予的新船需要名字：請選字輸入名字（至少 1 字）後按「決定」。';
+    } else if (GameModel.inStack(stack, 0x0fea, 0x0289, 0x028a, 24)) {
+      mode = 'force';
+      title = '俘獲船 · 命名';
+      subtitle = '新俘獲的船需要名字：請選字輸入船名（至少 1 字）後按「決定」。';
     }
     if (!mode) return null;
     if (this.dg16(0xa158) !== 0x75 || !GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 24)) return null;
@@ -2653,6 +2923,8 @@ export class GameModel {
     };
   }
 
+  private static readonly TITLE_RECORD56_FOUR = ['繼  續  航  海  進  度', '\u3000開    始    新    航    海', '環    境    設    定', '結    束    遊    戲'];
+
   private static readonly NAME_GRID_CATEGORIES = [
     '1畫', '2畫', '3畫', '4畫', '5畫', '6畫', '7畫', '8畫', '9畫', '10畫',
     '11畫', '12畫', '13畫', '14畫', '15畫', '16畫', '17畫', '18畫', '19畫', '其他',
@@ -2660,6 +2932,52 @@ export class GameModel {
 
   private lastGoodRatioRows = new Map<'sailor', RatioPanelRow[]>();
   private lastGoodRatioAt = 0;
+  private supplyModeCache = 0;
+  private supplyFnPrev = false;
+  private lastSupplyRowsCache: SupplyShipRow[] = [];
+  private marketBuyTextCache = new Map<number, { text: string; at: number }>();
+  private gambleOilPrev = false;
+  private departOilPrev = false;
+
+  /** Read-only harbor 補給 snapshot (1FD9:80A1). Display-only fields mirror fleet_record / ship name model cap;
+   *  all load/unload mutations happen inside unmodified MAIN.EXE 7CF3 / 7E86 via real keys. */
+  private buildSupplyPanelSnapshot(mc: number, cursor: number, now: number): SupplyPanelSnapshot {
+    const obs = this.obs;
+    const mb = obs ? obs.readDgroup(0x12ae, 4) : new Uint8Array(4);
+    const money = mb.length === 4 ? ((mb[0] | (mb[1] << 8) | (mb[2] << 16) | (mb[3] << 24)) >>> 0) : 0;
+    let rows: SupplyShipRow[] = [];
+    if (mc >= 8 && mc <= 48 && mc % 4 === 0 && obs) {
+      const shipCount = Math.max(0, Math.min(10, (mc - 4) / 4));
+      const fpB = obs.readDgroup(0xc2d4, 2);
+      const fleetPtr = fpB.length === 2 ? (fpB[0] | (fpB[1] << 8)) : 0x2e76;
+      for (let r = 0; r < shipCount; r++) {
+        const slotB = obs.readDgroup(0x538 + r * 2, 2);
+        const slot = slotB.length === 2 ? slotB[0] : r;
+        const sr = obs.readDgroup(fleetPtr + 0x2b + 9 * slot, 9);
+        const modelIdx = sr.length === 9 ? sr[7] : 0;
+        const mRec = obs.readDgroup(0x5892 + modelIdx * 22, 22);
+        const cap = mRec.length === 22 ? (mRec[0x14] | (mRec[0x15] << 8)) : 0;
+        const rawName = mRec.length >= 13 ? obs.decodeKoeiTw(mRec.subarray(0, 15)).replace(/\s+/g, '') : '';
+        const name = rawName || `船位${slot}`;
+        const fr = obs.readDgroup(0x52d4 + slot * 30, 30);
+        const u16b = (o: number) => (fr.length >= o + 2 ? (fr[o] | (fr[o + 1] << 8)) : 0);
+        const water = Math.floor(u16b(0) / 10);
+        const food = Math.floor(u16b(2) / 10);
+        const lumber = u16b(4);
+        const ammo = u16b(6);
+        let goods = 0;
+        for (let i = 0; i < 5; i++) {
+          if (fr.length >= 0x1c && fr[0x16 + i] !== 0xff) goods += u16b(0x0c + 2 * i);
+        }
+        // 0000:5D36 hold usage formula (display only; kernel enforces limits itself)
+        const used = water + food + lumber + ammo + goods;
+        rows.push({ row: r, slot, name, water, food, lumber, ammo, used, cap, freeCap: Math.max(0, cap - used) });
+      }
+      if (rows.length > 0) this.lastSupplyRowsCache = rows;
+    }
+    if (rows.length === 0 && this.lastSupplyRowsCache.length > 0) rows = this.lastSupplyRowsCache;
+    return { mode: this.supplyModeCache, mc: mc >= 8 ? mc : rows.length * 4 + 4, cursor, money, rows };
+  }
 
   private buildRatioPanelSnapshot(kind: 'food' | 'sailor', now: number): RatioPanelSnapshot | null {
     const cursor = this.dg16(0xa160);
@@ -3099,6 +3417,10 @@ export class GameModel {
 
   private resolveBackdropKey(hud: HudSnapshot, lines: string[], subActive = false): string {
     if (this.scene === 'title') return 'title';
+    if (this.gambleOilPrev && hud.portIndex < 130) {
+      if (!this.backdropProbe || this.backdropProbe('gamble_hall')) return 'gamble_hall';
+    }
+    if (this.departOilPrev && hud.portIndex < 130) return 'harbor';
     // Tavern gambling full-screen painted hall (GRAPH block 27) drives the oil backdrop while its context is active.
     if (hud.portIndex < 130 && (this.scene === 'tavern' || this.scene === '?')
         && this.lastGambleBgAt > 0 && performance.now() - this.lastGambleBgAt < 30000 && !(this.menu.open && this.isFacilityTopMenuStack())) {
@@ -3112,6 +3434,9 @@ export class GameModel {
         return this.lastFacility;
       }
       return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
+    }
+    if (this.scene === 'info') {
+      return hud.portIndex < 130 ? resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId) : 'event_ocean';
     }
     if (this.scene === 'port' || ((this.scene === 'command_menu' || this.scene === 'system_menu' || this.scene === 'info_menu' || this.scene === 'fleet_menu') && hud.portIndex < 130)) {
       return resolveTownBackdropKey(hud.portIndex, hud.cultureRegion, hud.areaId);
@@ -3174,6 +3499,12 @@ export class GameModel {
         nameGrid: null,
         envSettings: null,
         ratioPanel: null,
+        supply: null,
+        gambleOil: null,
+        infoScreensOil: false,
+        infoMenuOil: false,
+        landSelect: null,
+        departOil: null,
         reportLines: [],
         infoViewer: null,
         voyageLog: null,
@@ -3248,14 +3579,16 @@ export class GameModel {
     // BEFORE menu_loop starts, not only after 0x48EC menu_handler call frame appears.
     const inYesNoPromptFn = !!(this.obs && this.obs.isInYesNoPromptLive?.());
     const yesNoPrompt = (inYesNoPromptFn
-        && this.scene !== 'duel' && this.scene !== 'encounter' && this.scene !== 'game_over' && this.scene !== 'story')
+        && this.scene !== 'duel' && this.scene !== 'game_over' && this.scene !== 'story')
       || (this.menu.open && liveMenuCount === 2 && (
         (this.menu.kind === 'yesno' && GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40))
         || isTwoYesNoItems
       ))
       || (GameModel.inStack(stack, 0x0fea, 0x48ec, 0x490b, 40) && menuHandlerOnStack && liveMenuCount === 2)
       || (inYesNoPromptFn && menuHandlerOnStack);
-    const numericPad = GameModel.inStack(stack, 0x0000, 0x5597, 0x5950, 10) || GameModel.inStack(stack, 0x0000, 0x5443, 0x55e0, 6);
+    const npLiveNow = this.obs && typeof this.obs.isInNumberPadLive === 'function' ? this.obs.isInNumberPadLive() : false;
+    if (npLiveNow) this.lastNumPadLiveAt = now;
+    const numericPad = npLiveNow || (now - this.lastNumPadLiveAt < 120);
     const nameGridOnStack = GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 16)
       || GameModel.inStack(stack, 0x0fea, 0x0121, 0x0298, 18)
       || liveMenuCount === 0x75;
@@ -3437,7 +3770,10 @@ export class GameModel {
     const isSeaScene = hud.portIndex === 0xff
       && (this.scene === 'sea' || this.scene === 'command_menu' || this.scene === 'system_menu'
         || this.scene === 'fleet_menu' || this.scene === 'info_menu' || isSeaBoxPage || seaNonInteractiveBlip);
-    const sea = isSeaScene ? this.readSea(hud.heroIndex, fleet) : null;
+    // F1 info_menu outer function scope (1FD9:0E33..0x0FDC): runs sub_menu_run 10-item menu plus sea/port_scene_enter &
+    // scene_redraw after reports; keeping it covered avoids the >2s transition DOS valve on F1 report->menu redraws.
+    const inInfoMenuFn = !saveLoad && !newGame && GameModel.inStack(stack, 0x1fd9, 0x0e33, 0x0fdc, 44);
+    const sea = (isSeaScene || (inInfoMenuFn && hud.portIndex === 0xff)) ? this.readSea(hud.heroIndex, fleet) : null;
     const isBattleScene = this.scene === 'battle' && !this.frames.includes('duel');
     if (!isBattleScene) { this.gridSelStable = false; this.gridSelOffSince = -1; }
     const battle = isBattleScene ? this.readBattle(dialogueCopy) : null;
@@ -3479,6 +3815,21 @@ export class GameModel {
       }
     }
 
+    // Blackjack round menu (2E09:0695 -> lcall facility_menu_handler at 2E09:0739 -> return '2E09:073E'):
+    // fixed DGROUP labels 0xB534='發牌' (idx 0 -> kernel deals card and loops) and 0xB539='停牌' (idx 1 -> kernel settles).
+    // ESC (0xFF) is deliberately ignored by caller (`073E dec al; jne loop`) and redraws WITHOUT fresh 0x3A6E print_str
+    // labels, which otherwise leaves items=[] and verified=false forever on a kernel-waiting menu. Exact return-IP pin.
+    if (menuHandlerOnStack && liveMenuCount === 2 && !yesNoPrompt
+        && GameModel.inStack(stack, 0x2e09, 0x073e, 0x073f, 40)) {
+      menuView.items = ['發牌', '停牌'];
+      menuView.count = 2;
+      menuView.kind = 'standard';
+      menuView.verified = true;
+      menuView.disabledMask = 0;
+      this.menu.items = menuView.items.slice();
+      this.menu.verified = true;
+    }
+
     const topMenuStack = this.isFacilityTopMenuStack(stack);
     // Track facility subscreens (entered when leaving top menu inside a facility scene)
     if (COVERED_FACILITIES.has(this.scene)) {
@@ -3489,7 +3840,11 @@ export class GameModel {
     }
 
     const menuVerifiedOk = menuView.open && menuView.verified && menuView.count >= 1 && menuView.count <= 20;
-    const complexBlocker = numericPad || nameGridOnStack || listMenuActive || charSelectActive;
+    // Naval battle hex-grid cursor selection (`character_select` mc=156, 13x12) belongs on the Three.js
+    // battleIso sand table with real-key cursor stepping / canvas hex picking, never on DOS.
+    const battleHexSelectIn = isBattleScene && this.scene === 'battle' && charSelectActive
+      && (liveMenuCount > 20 || !!battle?.selectingGrid);
+    const complexBlocker = numericPad || nameGridOnStack || listMenuActive || (charSelectActive && !battleHexSelectIn);
 
     // Sub-screen oil widgets (all read-only; excluded scopes fall straight through to original fallback rules below):
     // Excluded scopes: saveLoad/newGame (handled above), duel/encounter/game_over/story/title, captureNaming, nameGridOnStack.
@@ -3523,12 +3878,26 @@ export class GameModel {
     this.boxWaitingPrev = waitState.boxWaiting;
     if (numericPad && !this.numpadPrev) { this.numpadEnteredAt = now; this.numPadMinCache.at = -1; }
     this.numpadPrev = numericPad;
+    // Post-battle spoils (encounter) now also use verified oil sub-widgets (list_menu with real rows,
+    // 0xBDCC character_select rects, verified menus, 592A numpad, 0FEA:0289 capture naming, yes_no).
     const subOverlayScopeOk = !saveLoad && !newGame && !captureNaming && !nameGridOnStack
-      && this.scene !== 'duel' && this.scene !== 'encounter' && this.scene !== 'game_over'
+      && this.scene !== 'duel' && this.scene !== 'game_over'
       && this.scene !== 'title' && this.scene !== 'story';
     const inSupplyGridStack = GameModel.inStack(stack, 0x1fd9, 0x80a1, 0x81a0, 32);
+    const inSupplyFnFull = GameModel.inStack(stack, 0x1fd9, 0x80a1, 0x81a4, 32);
+    if (inSupplyFnFull && !this.supplyFnPrev) this.supplyModeCache = 0;
+    this.supplyFnPrev = inSupplyFnFull;
+    if (inSupplyFnFull) {
+      // Mode label is printed by kernel at set_cursor(0x10, 0x30) inside toggle rect (128..192, 48..64):
+      // '裝  上' (0xB024) = mode 0 裝上, '卸  下' (0xB02D) = mode 1 卸下.
+      const mt = this.readGridRowsInBand(40, 70, 118, 198, now - 5000, 2).join('');
+      if (mt.includes('卸')) this.supplyModeCache = 1;
+      else if (mt.includes('裝')) this.supplyModeCache = 0;
+    }
     const keeperGuess = (this.lastKeeperBlock >= 6 && this.lastKeeperAt > 0 && now - this.lastKeeperAt < 60000) ? this.lastKeeperBlock : null;
-    const numPadSnap: NumPadSnapshot | null = (numericPad && subOverlayScopeOk && this.scene !== 'battle'
+    // 592A/5597 numeric keypad is the exact same kernel routine in town, sea, battle, encounter and story:
+    // oil NumberPadDialog covers all of them (except saveLoad/newGame custom scopes and active quickSupply macro).
+    const numPadSnap: NumPadSnapshot | null = (numericPad && !saveLoad && !newGame
       && (!this.numpadOverlayProbe || this.numpadOverlayProbe()))
       ? this.buildNumPadSnapshot(now, keeperGuess) : null;
 
@@ -3537,11 +3906,14 @@ export class GameModel {
     // - envSettings: system_menu 環境設定 character_select (stack return '1FD9:17B3', count 10).
     // - ratioPanel: 糧食分配 4-button water/food slider (stack return '1FD9:0B93', count 4) and
     //   水手比例 L2 6-button 3-job ratio slider (stack return '0FEA:F3EB', count 6).
-    const nameGridSnap: NameGridSnapshot | null = (!saveLoad && !newGame && !captureNaming && !numericPad
+    const nameGridSnap: NameGridSnapshot | null = (!saveLoad && !newGame && (!captureNaming || GameModel.inStack(stack, 0x0fea, 0x0289, 0x028a, 24)) && !numericPad
       && liveMenuCount === 0x75 && GameModel.inStack(stack, 0x2e09, 0x26a5, 0x2aa0, 24) && !waitState.boxWaiting)
       ? this.buildNameGridSnapshot(stack) : null;
+    // 環境設定 1FD9:173F (demo_or_option) fixed 10-index panel (0..1 表示效果, 2..3 BGM, 4/5 滑鼠, 6/7 海上移動, 8/9 海上速度).
+    // Cover the whole function stack range so initial ems_image_to_screen / row draw (0x1773..0x17A3, before charSelectActive)
+    // and slider redraw windows also stay on oil EnvSettings (including when opened from title main menu).
     const envSettingsSnap: EnvSettingsSnapshot | null = (!nameGridSnap && !saveLoad && !newGame && !numericPad && !listLoopStable && !waitState.boxWaiting
-      && charSelectActive && liveMenuCount === 10 && GameModel.inStack(stack, 0x1fd9, 0x17b3, 0x17b4, 30))
+      && GameModel.inStack(stack, 0x1fd9, 0x173f, 0x17ef, 40) && (charSelectActive || !this.menu.open || liveMenuCount === 10))
       ? this.buildEnvSettingsSnapshot() : null;
     const ratioFoodIn = charSelectActive && liveMenuCount === 4 && GameModel.inStack(stack, 0x1fd9, 0x0b93, 0x0b94, 30);
     const ratioSailorIn = charSelectActive && liveMenuCount === 6 && GameModel.inStack(stack, 0x0fea, 0xf3eb, 0xf3ec, 30);
@@ -3602,10 +3974,50 @@ export class GameModel {
       }
       // Else: genuinely empty list for >2s with no valid rows -> listSnap stays null -> complexBlocker shows DOS safely.
     }
-    const gridSnap: GridPickerSnapshot | null = (!numPadSnap && !listSnap && !infoViewerSnap && charSelectActive && subOverlayScopeOk
+    const diceKeepLoopIn = !saveLoad && !newGame && this.scene !== 'story' && !waitState.boxWaiting && !numericPad
+      && GameModel.inStack(stack, 0x2e09, 0x1589, 0x15a0, 24);
+    const signalToggleLoopIn = isBattleScene && !waitState.boxWaiting && !numericPad
+      && GameModel.inStack(stack, 0x0000, 0xb400, 0xb406, 24);
+    const gridSnap: GridPickerSnapshot | null = (!numPadSnap && !listSnap && !infoViewerSnap && (charSelectActive || diceKeepLoopIn || signalToggleLoopIn) && subOverlayScopeOk
       && !nameGridSnap && !envSettingsSnap && !ratioPanelSnap
-      && this.scene !== 'battle' && this.scene !== 'system_menu' && !inSupplyGridStack)
+      && (this.scene !== 'battle' || signalToggleLoopIn) && this.scene !== 'system_menu' && !inSupplyGridStack && !inSupplyFnFull)
       ? this.buildGridPickerSnapshot(now, keeperGuess, stack) : null;
+    const supplySnap: SupplyPanelSnapshot | null = (inSupplyFnFull && hud.portIndex < 0xff && !saveLoad && !newGame
+      && !captureNaming && this.scene !== 'story' && !waitState.boxWaiting
+      && (liveMenuCount >= 8 || this.lastSupplyRowsCache.length > 0))
+      ? this.buildSupplyPanelSnapshot(liveMenuCount, menuCursor, now) : null;
+    // Initial session scene_dispatch (callers: game_start 0x76C1->0x76C4 and quit-to-title return 0x770E->0x7713):
+    // pure initial port_scene_enter / sea_scene_enter draw after title_flow. Never let its 2s uncovered window
+    // trip the never-dead DOS valve (new game first town used to flash DOS for ~2.7s).
+    const inMainMenuHandler = GameModel.inStack(stack, 0x0fea, 0x465e, 0x465f, 30) && GameModel.inStack(stack, 0x0fea, 0x72d2, 0x72d3, 30) && liveMenuCount === 4 && !yesNoPrompt;
+    const sessionSceneEnterIn = !saveLoad && !newGame && !listMenuActive && !numericPad
+      && (GameModel.inStack(stack, 0x0fea, 0x76c4, 0x76c5, 40) || GameModel.inStack(stack, 0x0fea, 0x7713, 0x7714, 40));
+    // Post-battle / encounter return-to-sea pure scene redraw (0FEA:1181 wrapper calls encounter at 0x1206 -> ret '0FEA:1209';
+    // encounter calls sea_scene_enter at 0x1175 -> ret '0FEA:117A' and play_music). Non-interactive draw+music lasting ~2.9s
+    // previously fell into encounter_transition and tripped the 2s DOS safety valve -> 3s DOS flash at spoils exit.
+    const postBattleSeaEnterIn = !saveLoad && !newGame && hud.portIndex === 0xff && !listMenuActive && !numericPad
+      && GameModel.inStack(stack, 0x0fea, 0x1209, 0x120a, 44);
+    // Tavern gambling hall & both games (verified stack function ranges from exe_map):
+    // hall 1FD9:7701..0x7802 (257B), dice 2E09:085D..0x09C7 (362B), cards 2E09:1BD0..0x1D2C (348B).
+    const gambleOilIn = !saveLoad && !newGame && hud.portIndex < 0xff && this.scene !== 'story'
+      && (GameModel.inStack(stack, 0x1fd9, 0x7701, 0x7802, 44)
+        || GameModel.inStack(stack, 0x2e09, 0x085d, 0x09c7, 44)
+        || GameModel.inStack(stack, 0x2e09, 0x1bd0, 0x1d2c, 44));
+    this.gambleOilPrev = gambleOilIn;
+    const landCount = liveMenuCount;
+    const landSelectSnap: LandSelectSnapshot | null = (GameModel.inStack(stack, 0x0fea, 0x37d1, 0x382b, 24) && landCount >= 1 && landCount <= 8 && !waitState.boxWaiting && !numericPad && hud.portIndex === 0xff)
+      ? (() => {
+          const pts: Array<{ x: number; y: number }> = [];
+          for (let i = 0; i < landCount; i++) pts.push({ x: this.dg16(0x538 + 2 * i), y: this.dg16(0x53a + 2 * i) });
+          const cur = menuCursor < landCount ? menuCursor : 0;
+          return { count: landCount, cursor: cur, points: pts };
+        })()
+      : null;
+    const infoScreensIn = !saveLoad && !newGame && this.scene !== 'story'
+      && GameModel.inStack(stack, 0x1fd9, 0x9cbc, 0x9d3d, 44);
+    const departOilIn = !saveLoad && !newGame && this.scene !== 'story' && this.scene !== 'title'
+      && GameModel.inStack(stack, 0x1fd9, 0x7a72, 0x7cf3, 44);
+    this.departOilPrev = departOilIn;
 
     // F1 航海日誌 (0FEA:E47E)
     const voyageLogIn = subOverlayScopeOk && !waitState.boxWaiting && !this.menu.open
@@ -3705,6 +4117,39 @@ export class GameModel {
       covered = true;
       fallbackKind = 'none';
       fallbackReason = '';
+    } else if ((sessionSceneEnterIn || postBattleSeaEnterIn) && !this.menu.open && !menuHandlerOnStack && !waitState.boxWaiting && !yesNoPrompt) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (supplySnap) {
+      // Harbor 補給 entire 1FD9:80A1 function scope stays on oil SupplyPanel (and oil NumberPad when manual):
+      // grid redraws and 裝上/卸下 sub-calls never fall into complexBlocker / facilitySubscreen DOS.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (inSupplyFnFull) {
+      // Brief 80A1 entry window before kernel populates supply grid item count (mc still old top-menu value):
+      // stay oil-covered without mounting an empty 0-row panel; SupplyPanel mounts next tick with real rows.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (gambleOilIn) {
+      // Gambling hall + game animation/transition gaps stay on oil gamble_hall + oil prompt/menu/numpad/status UI.
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (landSelectSnap) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (infoScreensIn || inInfoMenuFn) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
+    } else if (departOilIn) {
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
     } else if (complexBlocker) {
       // Universal hard rule: name grid (outside NG), numeric pad, list_menu, character_select -> show DOS
       covered = false;
@@ -3730,6 +4175,16 @@ export class GameModel {
       fallbackKind = 'none';
       fallbackReason = '';
       landReportCovered = true;
+    } else if (inMainMenuHandler) {
+      menuView.open = true;
+      menuView.kind = 'standard';
+      menuView.items = GameModel.TITLE_RECORD56_FOUR.slice();
+      menuView.count = 4;
+      menuView.verified = true;
+      menuView.disabledMask = menuDisabled;
+      covered = true;
+      fallbackKind = 'none';
+      fallbackReason = '';
     } else if (this.scene === 'title') {
       const hasMainMenu = menuVerifiedOk && menuView.count === 4
         && menuView.items.length >= 4 && compactMenuLabel(menuView.items[0]).includes('繼續');
@@ -3845,7 +4300,7 @@ export class GameModel {
         fallbackReason = '';
       }
     } else if (isBattleScene && battle && battle.fleets.length > 0) {
-      if (battle.selectingGrid || (this.scene === 'battle' && !this.menu.open && menuView.count > 20 && menuHandlerOnStack)) {
+      if (battleHexSelectIn || battle.selectingGrid || (this.scene === 'battle' && !this.menu.open && menuView.count > 20 && menuHandlerOnStack)) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
@@ -3861,16 +4316,20 @@ export class GameModel {
         fallbackKind = 'interactive_dos';
       }
     } else if (this.scene === 'encounter' || this.scene === 'game_over') {
-      // Once inside an interactive spoils/game-over sequence that isn't a plain text box, stay on DOS
-      // until a pure boxWaiting text page or scene exit. Plain text boxes render nicely in oil dialogue UI.
-      const plainTextPage = waitState.boxWaiting && !menuHandlerOnStack && !this.menu.open;
-      if (this.encounterDosFlow && this.scene === 'encounter') {
-        fallbackReason = 'encounter_subscreen';
-        fallbackKind = 'interactive_dos';
-      } else if (plainTextPage) {
-        covered = true;
-        fallbackKind = 'none';
-        fallbackReason = '';
+      const plainTextPage = waitState.boxWaiting && !this.menu.open && !menuHandlerOnStack;
+      if (this.scene === 'encounter') {
+        // Post-battle spoils widgets (nameGrid/listPicker/gridPicker/numPad/yesNo/verified menus) were already
+        // handled by branches above. Between them keep a clean oil transition (2000ms never-dead valve intact)
+        // instead of sticky encounterDosFlow interactive_dos DOS flashes between steps.
+        if (plainTextPage) {
+          covered = true;
+          fallbackKind = 'none';
+          fallbackReason = '';
+        } else {
+          covered = false;
+          fallbackKind = 'transition';
+          fallbackReason = 'encounter_transition';
+        }
       } else if (menuVerifiedOk && this.scene === 'game_over') {
         covered = true;
         fallbackKind = 'none';
@@ -3879,9 +4338,8 @@ export class GameModel {
         fallbackReason = 'encounter_transition';
         fallbackKind = 'transition';
       } else {
-        this.encounterDosFlow = true;
-        fallbackReason = 'encounter_subscreen';
-        fallbackKind = 'interactive_dos';
+        fallbackReason = 'game_over_subscreen';
+        fallbackKind = 'transition';
       }
     } else if (this.scene === 'story') {
       if (menuVerifiedOk || yesNoPrompt || !this.menu.open) {
@@ -3896,6 +4354,21 @@ export class GameModel {
       if (this.backdropProbe && !this.backdropProbe(this.scene)) {
         fallbackReason = 'missing_backdrop';
         fallbackKind = 'interactive_dos';
+      } else if (GameModel.inStack(stack, 0x0fea, 0xb5ce, 0xb5f4, 40) && !this.menu.open && !waitState.boxWaiting
+          && !numericPad && !nameGridOnStack && !listMenuActive && !charSelectActive) {
+        // Back on the facility_menu top wrapper (0FEA:B5CE..B5F4) mid-redraw before menu.open fires:
+        // never emit 200ms interactive_dos 'facility_subscreen' / 'facility_transition' here.
+        this.facilitySubscreen = false;
+        covered = false;
+        fallbackKind = 'transition';
+        fallbackReason = 'top_menu_redraw';
+      } else if (GameModel.inStack(stack, 0x0fea, 0xb6e0, 0xb6ed, 32) && !this.menu.open && !waitState.boxWaiting
+          && !numericPad && !nameGridOnStack && !listMenuActive && !charSelectActive) {
+        // facility_menu_redraw between sub-item return and facility_menu re-open: stay off 200ms DOS valve.
+        this.facilitySubscreen = false;
+        covered = false;
+        fallbackKind = 'transition';
+        fallbackReason = 'top_menu_redraw';
       } else if (this.facilitySubscreen || (!topMenuStack && (this.menu.open || this.inSubWindow))) {
         // Inside a facility sub-screen (buy/sell/shipyard/inn sleep prompt etc.): keep DOS until back at top menu
         if (yesNoPrompt && !topMenuStack) {
@@ -3925,7 +4398,7 @@ export class GameModel {
         fallbackKind = 'interactive_dos';
       }
     } else if (this.scene === 'info' || this.scene === 'info_menu' || this.scene === 'fleet_menu') {
-      if (menuVerifiedOk && this.scene !== 'info') {
+      if (menuVerifiedOk) {
         covered = true;
         fallbackKind = 'none';
         fallbackReason = '';
@@ -3983,7 +4456,7 @@ export class GameModel {
     if (nameGridSnap) nameGridSnap.keeperBlock = keeperBlockOut;
     if (envSettingsSnap) envSettingsSnap.keeperBlock = keeperBlockOut;
     if (ratioPanelSnap) ratioPanelSnap.keeperBlock = keeperBlockOut;
-    const backdropKey = this.resolveBackdropKey(hud, dialogueCopy.lines, subWidgetActive || landReportCovered);
+    const backdropKey = this.resolveBackdropKey(hud, dialogueCopy.lines, subWidgetActive || landReportCovered || (sessionSceneEnterIn && hud.portIndex < 130));
 
     const result: ModelSnapshot = {
       scene: this.scene,
@@ -4020,6 +4493,12 @@ export class GameModel {
       nameGrid: covered ? nameGridSnap : null,
       envSettings: (covered && !nameGridSnap) ? envSettingsSnap : null,
       ratioPanel: (covered && !nameGridSnap && !envSettingsSnap) ? ratioPanelSnap : null,
+      supply: (covered && !nameGridSnap && !envSettingsSnap && !ratioPanelSnap && !infoViewerSnap && !listSnap) ? supplySnap : null,
+      gambleOil: (covered && gambleOilIn) ? { money: (this.obs ? ((b => (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0)(this.obs.readDgroup(0x12ae, 4))) : 0) } : null,
+      infoScreensOil: (covered && infoScreensIn && !nameGridSnap && !listSnap && !gridSnap && !numPadSnap && !ratioPanelSnap),
+      landSelect: (covered && landSelectSnap && !numPadSnap) ? landSelectSnap : null,
+      infoMenuOil: (covered && inInfoMenuFn && !infoViewerSnap && !voyageLogSnap && !seaChartSnap && !portMapSnap && !nameGridSnap && !listSnap && !gridSnap && !numPadSnap && !ratioPanelSnap),
+      departOil: (covered && departOilIn && this.scene !== 'sea') ? { money: (this.obs ? ((b => (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0)(this.obs.readDgroup(0x12ae, 4))) : 0) } : null,
       reportLines,
       infoViewer: covered ? infoViewerSnap : null,
       voyageLog: covered ? voyageLogSnap : null,

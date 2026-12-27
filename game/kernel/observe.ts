@@ -801,10 +801,11 @@ export class Observer {
     const word = (a: number) => byte(a) | (byte(a + 1) << 8);
     const dword = (a: number) => (byte(a) | (byte(a + 1) << 8) | (byte(a + 2) << 16) | (byte(a + 3) << 24)) >>> 0;
     const codeRet = rtSeg0 * 16 + 0x5950;
-    // Verify `592A` inner call site `0x594D push cs` (0E), `0x594E call near 5597` (E8 ..) -> return 0x5950.
-    if (byte(codeRet - 3) !== 0x0e || byte(codeRet - 2) !== 0xe8) return null;
+    // Machine-code verified (`0000:592A`): `0x594C: 0E push cs`, `0x594D: E8 47 FC call near 5597` -> return IP `0x5950`.
+    // At bp_5597: [bp]=bp_592A, [bp+2]=0x5950, [bp+4]=pushed CS (rtSeg0).
+    if (byte(codeRet - 4) !== 0x0e || byte(codeRet - 3) !== 0xe8) return null;
     const dgMax = dword(top + 0xbaF2);
-    if (dgMax < 1 || dgMax >= 0x40000000) return null;
+    if (dgMax >= 0x80000000) return null;
     let curBp = bp;
     for (let depth = 0; depth < 40; depth++) {
       if (curBp < 16 || curBp > 0xff00) break;
@@ -818,6 +819,138 @@ export class Observer {
           if (maxVal === dgMax && minVal <= maxVal) return { min: minVal, max: maxVal };
         }
         return null;
+      }
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return null;
+  }
+
+  /**
+   * Exact live check that the original numeric keypad (`0000:592A` outer loop / `0000:5597` inner editor)
+   * is currently executing, by walking the LIVE CPU EBP frame chain (never the 24KB linear stack scan which
+   * retains popped `0x5597` / `0x5453` return words for tens of seconds and causes false-positive numpad states).
+   * Any live direct child frame of `592A` (`push cs; call near ...` at 0x5932/0x5942/0x594C/0x5974/0x5979/0x597D)
+   * — including `5597` itself (retIP 0x5950) — has `[bp+2]` in `[0x592A, 0x5995)` and `[bp+4] === rtSeg0`, and when
+   * `5597` calls helpers (`542E`/`read_key`/`54D2`) the `bp_5597` frame itself stays on the chain and matches.
+   * Pure MemBase RAM reads, zero allocation, zero writes.
+   */
+  isInNumberPadLive(): boolean {
+    if (!this.exeBase) return false;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return false; // CPU on DOS/BIOS ISR stack this microsecond: caller has short sticky TTL
+    const rtSeg0 = this.exeBase & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    const codeRet = rtSeg0 * 16 + 0x5950;
+    if (byte(codeRet - 4) !== 0x0e || byte(codeRet - 3) !== 0xe8) return false;
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      const retOff = word(a + 2);
+      if (word(a + 4) === rtSeg0 && retOff >= 0x592a && retOff < 0x5995) return true;
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return false;
+  }
+
+  /**
+   * Read-only live keep flags (5 dice) for the tavern 5-die keep/reroll selector in `13E1`
+   * (`lcall character_select` at `2E09:1589` -> return `'2E09:158E'`; per-toggle helper `0x0C18` called at `0x1598`
+   * -> return `'2E09:159B'`). Flags are 5 u16 words at `[bp_13E1 - 0x10 + 2*i]` (`0` = blank = reroll, `1` = '不換' keep).
+   * Found by locating live EBP child frames returning to `2E09:158E` or `2E09:159B` (their saved BP `[a]` is bp_13E1).
+   * Pure MemBase RAM reads, zero allocation beyond the 5-element result array, zero writes.
+   */
+  readDiceKeepFlagsLive(): boolean[] | null {
+    if (!this.exeBase) return null;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return null;
+    const rtSeg2e = (this.exeBase + 0x2e09) & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      const retOff = word(a + 2);
+      if (word(a + 4) === rtSeg2e && (retOff === 0x158e || retOff === 0x159b)) {
+        const bp13 = word(a);
+        if (bp13 > curBp && bp13 <= 0xff00) {
+          const out: boolean[] = [];
+          for (let i = 0; i < 5; i++) {
+            const v = word(top + bp13 - 0x10 + i * 2);
+            if (v > 2) return null;
+            out.push(v !== 0);
+          }
+          return out;
+        }
+        return null;
+      }
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return null;
+  }
+
+  /**
+   * Read-only live market 買進 item rows from original builder `1FD9:4AEA`:
+   * `4D2F lcall character_select` (return `'1FD9:4D34'`, `P=DL=2`, `BL=1` ESC-allowed).
+   * Per row `i` (`i < DG[0xA158]` count): slot index `slotIdx` is byte at `[bp_4AEA - 0x12 + i]`;
+   * kernel label `'%10s %5d'` reads goods type `u8(portGoodsBase + slotIdx + 0x6E)` (`u16` ptr `portGoodsBase` at `DG[0xC2CC]`)
+   * and unit price `u16(DG[0x728 + goodsType*2])`. All pointers/offsets machine-code verified at 4B39/4B4C/4C34.
+   * Pure MemBase RAM reads; returns null if live EBP frame/values not sane this microsecond.
+   */
+  readMarketBuyGoodsLive(): Array<{ slotIdx: number; goodsType: number; price: number }> | null {
+    if (!this.exeBase) return null;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return null;
+    const rtSeg1f = (this.exeBase + 0x1fd9) & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    const codeLcall = rtSeg1f * 16 + 0x4d2f;
+    if (byte(codeLcall) !== 0x9a || byte(codeLcall + 1) !== 0x84 || byte(codeLcall + 2) !== 0x46) return null;
+    const dgPhys = ((this.exeBase + DGROUP_SEG) & 0xffff) << 4;
+    const count = word(dgPhys + 0xa158);
+    if (count < 1 || count > 20) return null;
+    const portGoods = word(dgPhys + 0xc2cc);
+    if (portGoods < 0x100 || portGoods > 0x8000) return null;
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      if (word(a + 2) === 0x4d34 && word(a + 4) === rtSeg1f) {
+        const bp4a = word(a);
+        if (bp4a <= curBp || bp4a > 0xff00) return null;
+        const out: Array<{ slotIdx: number; goodsType: number; price: number }> = [];
+        for (let i = 0; i < count; i++) {
+          const slotIdx = byte(top + bp4a - 0x12 + i);
+          if (slotIdx >= 12) return null;
+          const goodsType = byte(dgPhys + portGoods + slotIdx + 0x6e);
+          if (goodsType > 0xa0 || goodsType === 0xff) return null;
+          const price = word(dgPhys + 0x728 + goodsType * 2);
+          out.push({ slotIdx, goodsType, price });
+        }
+        return out;
       }
       const nextBp = word(a);
       if (nextBp <= curBp) break;

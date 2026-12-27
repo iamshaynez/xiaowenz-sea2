@@ -35,6 +35,8 @@ export interface OverlayCallbacks {
   onQuickSupplyCancel?: () => void;
   onInfoViewerRowSelect?: (absIndex: number) => void;
   onSupplyEsc?: () => void;
+  onSupplyCell?: (cellIdx: number) => void;
+  onSupplyMode?: (mode: number) => void;
   onCancelAutoWalk: () => void;
   onUseDosNameGrid?: (allow: boolean) => void;
   onToggleTouchPad?: () => void;
@@ -293,6 +295,7 @@ export class UIOverlay {
   private ngDetailIdx = 0;
   private currentCruise: SeaCruiseState | null = null;
   private quickSupplyState: QuickSupplySnapshot | null = null;
+  private supplyOilActive = false;
   private qsScopeAll = true;
   private drawerTab: DrawerTab = 'fleet';
   private drawerEl: HTMLElement | null = null;
@@ -506,6 +509,7 @@ export class UIOverlay {
     const scLabel = snap.scene || 'boot';
     const healthLabel = lostErr ? `${scLabel} lost:${snap.lost}` : `${scLabel}${snap.fallbackReason && snap.fallbackKind !== 'none' ? ' · ' + snap.fallbackReason : ''}`;
     if (this.healthText.textContent !== healthLabel) this.healthText.textContent = healthLabel;
+    this.supplyOilActive = !!snap.supply;
 
     this.root.style.setProperty('--azulejo', cultureAccentColor(snap.hud.cultureRegion));
 
@@ -526,6 +530,7 @@ export class UIOverlay {
     }
 
     if (dosVisible || !snap.covered) {
+      this.supplyOilActive = false;
       const qsNodes = this.quickSupplyState?.contextOpen ? [this.buildQuickSupplyBar(this.quickSupplyState)] : [];
       this.mountChildren(qsNodes);
       // Clear persistent town refs when hidden so next show rebuilds cleanly
@@ -558,13 +563,25 @@ export class UIOverlay {
       this.mountChildren(nodes);
       return;
     }
-    if (snap.scene === 'title') {
+    if (snap.scene === 'title' && !snap.envSettings && !snap.ratioPanel && !snap.nameGrid && !snap.landSelect && !snap.listPicker && !snap.gridPicker && !snap.numPad) {
       nodes.push(this.buildTitleScreen(snap));
       this.mountChildren(nodes);
       return;
     }
 
-    if (snap.hud.initialized) nodes.push(this.buildTopHud(snap));
+    if (snap.supply) {
+      // Full-oil harbor 補給: dedicated oil supply grid + optional modal oil numeric keypad on top,
+      // plus the existing quick-supply bar (all nodes are section-cached references).
+      // Omit TopHUD in this branch so portrait HUD (fixed below canvas at y~261) never overlaps the panel.
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildSupplyPanel(snap));
+      if (snap.numPad) nodes.push(this.buildNumPadDialog(snap));
+      if (this.quickSupplyState?.contextOpen) nodes.push(this.buildQuickSupplyBar(this.quickSupplyState));
+      this.mountChildren(nodes);
+      return;
+    }
+
+    if (snap.hud.initialized && snap.scene !== 'title') nodes.push(this.buildTopHud(snap));
 
     // Dedicated F1 oil sub-screen panels (each owns its full panel layout; no overlapping rails/compass/dialogue).
     if (snap.infoViewer) {
@@ -607,6 +624,62 @@ export class UIOverlay {
                 ? this.buildListPicker(snap)
                 : this.buildGridPicker(snap);
       if (w) nodes.push(w);
+      this.mountChildren(nodes);
+      return;
+    }
+
+    if (snap.gambleOil) {
+      // Gambling oil fallback branch (only reached when no higher-priority subpanel widget is mounted above).
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      if (snap.yesNoPrompt) {
+        nodes.push(this.buildYesNoBar(snap));
+      } else if (snap.numPad) {
+        nodes.push(this.buildNumPadDialog(snap));
+      } else if (snap.menu.open && snap.menu.verified && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno' && !snap.waitState.boxWaiting) {
+        nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.waitState.boxWaiting) {
+        this.pushDialogueWithCg(nodes, snap);
+      } else {
+        nodes.push(this.buildGambleStatusCard(snap));
+      }
+      this.mountChildren(nodes);
+      return;
+    }
+
+    if (snap.landSelect) {
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      nodes.push(this.buildLandSelectPanel(snap));
+      this.mountChildren(nodes);
+      return;
+    }
+
+    if (snap.infoScreensOil || snap.infoMenuOil) {
+      // 隨身物 info_screens scope: verified sub-menus, prompts and text boxes in oil; item card redraw gaps show
+      // clean town/ocean oil backdrop only (a few hundred ms until sub_menu_run/list_menu opens), never DOS.
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      if (snap.yesNoPrompt) {
+        nodes.push(this.buildYesNoBar(snap));
+      } else if (snap.menu.open && snap.menu.verified && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno' && !snap.waitState.boxWaiting) {
+        nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.waitState.boxWaiting) {
+        this.pushDialogueWithCg(nodes, snap);
+      }
+      this.mountChildren(nodes);
+      return;
+    }
+
+    if (snap.departOil) {
+      // Harbor 出航 flow: yes/no prompt, verified menu, text box, or oil status card on harbor backdrop.
+      this.minimapCanvas = null; this.minimapCtx = null; this.playerMarkerEl = null;
+      if (snap.yesNoPrompt) {
+        nodes.push(this.buildYesNoBar(snap));
+      } else if (snap.menu.open && snap.menu.verified && this.isRenderableMenu(snap) && snap.menu.kind !== 'yesno' && !snap.waitState.boxWaiting) {
+        nodes.push(this.buildFacilityMenu(snap));
+      } else if (snap.waitState.boxWaiting) {
+        this.pushDialogueWithCg(nodes, snap);
+      } else {
+        nodes.push(this.buildDepartStatusCard(snap));
+      }
       this.mountChildren(nodes);
       return;
     }
@@ -724,6 +797,259 @@ export class UIOverlay {
     this.mountChildren(nodes);
   }
 
+  private buildLandSelectPanel(snap: ModelSnapshot): HTMLElement {
+    const ls = snap.landSelect!;
+    const el = this.section('landSelectPanel', 'landSelectFixedV1', () => {
+      const box = document.createElement('div');
+      box.id = 'land-select-panel';
+      box.dataset.secId = 'landSelectPanel';
+      box.className = 'brass-panel ls-panel';
+      box.style.pointerEvents = 'auto';
+      const h = document.createElement('div');
+      h.className = 'ls-head';
+      const title = document.createElement('div');
+      title.className = 'ls-title';
+      title.textContent = '登陸 · 選擇登陸點';
+      const closeB = document.createElement('button');
+      closeB.type = 'button';
+      closeB.className = 'ls-close-btn menu-esc-btn';
+      closeB.textContent = '取消登陸 [ESC]';
+      closeB.onclick = () => this.input.closeLandSelector();
+      h.append(title, closeB);
+      const hint = document.createElement('div');
+      hint.className = 'ls-hint';
+      hint.dataset.lsHint = '1';
+      const grid = document.createElement('div');
+      grid.className = 'ls-grid';
+      grid.dataset.lsGrid = '1';
+      box.append(h, hint, grid);
+      return box;
+    });
+    const hintEl = el.querySelector<HTMLElement>('[data-ls-hint]');
+    if (hintEl) hintEl.textContent = `附近海域偵測到 ${ls.count} 個可登陸點（內核機器碼候選）：點選後由原創判斷登陸與是否發現補給村`;
+    const grid = el.querySelector<HTMLElement>('[data-ls-grid]')!;
+    if (grid.childElementCount !== ls.count) {
+      grid.replaceChildren();
+      for (let i = 0; i < ls.count; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ls-card';
+        b.dataset.landIdx = String(i);
+        const nm = document.createElement('div');
+        nm.className = 'ls-card-title';
+        nm.textContent = `登陸點 ${i + 1}`;
+        const xy = document.createElement('div');
+        xy.className = 'ls-card-xy';
+        xy.dataset.lsXy = '1';
+        b.append(nm, xy);
+        b.onclick = () => { void this.input.selectLandCandidate(i); };
+        grid.appendChild(b);
+      }
+    }
+    const cards = grid.querySelectorAll<HTMLButtonElement>('.ls-card');
+    cards.forEach((b, i) => {
+      const p = ls.points[i];
+      const xy = b.querySelector<HTMLElement>('[data-ls-xy]');
+      const t = p ? `局部圖座標 (${p.x}, ${p.y})` : '';
+      if (xy && xy.textContent !== t) xy.textContent = t;
+      b.classList.toggle('selected', i === ls.cursor);
+    });
+    return el;
+  }
+
+  private buildDepartStatusCard(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('departStatusCard', 'departStatusCardFixedV1', () => {
+      const box = document.createElement('div');
+      box.id = 'depart-oil-card';
+      box.dataset.secId = 'departStatusCard';
+      box.className = 'brass-panel gamble-status-card';
+      box.style.pointerEvents = 'auto';
+      const t = document.createElement('div');
+      t.className = 'gs-title';
+      t.textContent = '港 · 出航準備';
+      const n = document.createElement('div');
+      n.className = 'gs-note';
+      n.textContent = '正在由原版核對艦隊水糧、船員與可航行天數…';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'depart-continue-btn';
+      b.textContent = '繼續 [Enter]';
+      b.onclick = () => { void this.input.advanceDialogue(); };
+      box.append(t, n, b);
+      return box;
+    });
+    return el;
+  }
+
+  private buildGambleStatusCard(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('gambleStatusCard', 'gambleStatusCardFixedV1', () => {
+      const box = document.createElement('div');
+      box.id = 'gamble-status-card';
+      box.dataset.secId = 'gambleStatusCard';
+      box.className = 'brass-panel gamble-status-card';
+      box.style.pointerEvents = 'auto';
+      const t = document.createElement('div');
+      t.className = 'gs-title';
+      t.textContent = '酒館賭局 · 動畫與結算中';
+      const n = document.createElement('div');
+      n.className = 'gs-note';
+      n.textContent = '正在執行原版骰子 / 牌局與結算流程…若停在此畫面請點下方按鈕繼續。';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'gs-continue-btn';
+      b.textContent = '繼續 [Enter]';
+      b.onclick = () => { void this.input.advanceDialogue(); };
+      box.append(t, n, b);
+      return box;
+    });
+    return el;
+  }
+
+  private buildSupplyPanel(snap: ModelSnapshot): HTMLElement {
+    const sp = snap.supply!;
+    const el = this.section('supplyPanel', 'supplyPanelFixedOuterV1', () => {
+      const panel = document.createElement('div');
+      panel.id = 'supply-panel';
+      panel.dataset.secId = 'supplyPanel';
+      panel.className = 'brass-panel sp-panel';
+      panel.style.pointerEvents = 'auto';
+
+      const head = document.createElement('div');
+      head.className = 'sp-head';
+      const title = document.createElement('div');
+      title.className = 'sp-title';
+      title.textContent = '港口補給 · 水糧資材裝卸';
+      const money = document.createElement('span');
+      money.className = 'sp-money';
+      money.dataset.spMoney = '1';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.id = 'sp-close-btn';
+      closeBtn.textContent = '返回港菜單 [ESC]';
+      closeBtn.onclick = () => this.cb.onSupplyEsc?.();
+      head.append(title, money, closeBtn);
+
+      const modeBar = document.createElement('div');
+      modeBar.className = 'sp-mode-bar';
+      const mLoad = document.createElement('button');
+      mLoad.type = 'button';
+      mLoad.id = 'sp-mode-load';
+      mLoad.textContent = '裝上（補充上船）';
+      mLoad.onclick = () => { if (!this.currentQsActive()) this.cb.onSupplyMode?.(0); };
+      const mUnload = document.createElement('button');
+      mUnload.type = 'button';
+      mUnload.id = 'sp-mode-unload';
+      mUnload.textContent = '卸下（從船取出）';
+      mUnload.onclick = () => { if (!this.currentQsActive()) this.cb.onSupplyMode?.(1); };
+      const mHint = document.createElement('span');
+      mHint.className = 'sp-mode-hint';
+      mHint.dataset.spModeHint = '1';
+      modeBar.append(mLoad, mUnload, mHint);
+
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'sp-table-wrap';
+      const thead = document.createElement('div');
+      thead.className = 'sp-row sp-thead';
+      for (const t of ['船名', '艙位(用/容)', '水(桶)', '食物(桶)', '資材', '砲彈']) {
+        const c = document.createElement('span');
+        c.textContent = t;
+        thead.appendChild(c);
+      }
+      const body = document.createElement('div');
+      body.className = 'sp-body';
+      body.dataset.spBody = '1';
+      tableWrap.append(thead, body);
+
+      const foot = document.createElement('div');
+      foot.className = 'sp-foot';
+      foot.textContent = '點數量格由原版開數量鍵盤：水免費，食物與資材/砲彈由原版按港價計費。「卸下」請先切到卸下模式再點格（取消輸入最小允許值安全無變動）。';
+
+      panel.append(head, modeBar, tableWrap, foot);
+      return panel;
+    });
+
+    const qa = this.currentQsActive();
+    const moneyEl = el.querySelector<HTMLElement>('[data-sp-money]');
+    if (moneyEl) {
+      const mt = `持有金幣 ${sp.money}`;
+      if (moneyEl.textContent !== mt) moneyEl.textContent = mt;
+    }
+    const mLoad = el.querySelector<HTMLButtonElement>('#sp-mode-load');
+    const mUnload = el.querySelector<HTMLButtonElement>('#sp-mode-unload');
+    if (mLoad) {
+      mLoad.classList.toggle('active', sp.mode === 0);
+      if (mLoad.disabled !== qa) mLoad.disabled = qa;
+    }
+    if (mUnload) {
+      mUnload.classList.toggle('active', sp.mode === 1);
+      if (mUnload.disabled !== qa) mUnload.disabled = qa;
+    }
+    const mHint = el.querySelector<HTMLElement>('[data-sp-mode-hint]');
+    if (mHint) {
+      const ht = qa ? '快速補給執行中（手動格已暫時鎖定）' : (sp.mode === 0 ? '目前內核模式：裝上（追加裝船）' : '目前內核模式：卸下（從船艙取出）');
+      if (mHint.textContent !== ht) mHint.textContent = ht;
+    }
+
+    const body = el.querySelector<HTMLElement>('[data-sp-body]')!;
+    if (body.childElementCount !== sp.rows.length) {
+      body.replaceChildren();
+      for (let r = 0; r < sp.rows.length; r++) {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'sp-row sp-item-row';
+        rowEl.dataset.row = String(r);
+        const nm = document.createElement('span');
+        nm.className = 'sp-name';
+        nm.dataset.spName = '1';
+        const cap = document.createElement('span');
+        cap.className = 'sp-cap';
+        cap.dataset.spCap = '1';
+        rowEl.append(nm, cap);
+        for (let c = 0; c < 4; c++) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'sp-cell';
+          b.dataset.cellIdx = String(r * 4 + c);
+          b.dataset.col = String(c);
+          const v = document.createElement('span');
+          v.className = 'sp-cell-val';
+          v.dataset.spVal = '1';
+          b.appendChild(v);
+          b.onclick = () => {
+            if (b.disabled) return;
+            const idx = Number(b.dataset.cellIdx);
+            if (Number.isFinite(idx)) this.cb.onSupplyCell?.(idx);
+          };
+          rowEl.appendChild(b);
+        }
+        body.appendChild(rowEl);
+      }
+    }
+    const cols = ['water', 'food', 'lumber', 'ammo'] as const;
+    const rowEls = Array.from(body.children) as HTMLElement[];
+    sp.rows.forEach((row, r) => {
+      const rowEl = rowEls[r];
+      if (!rowEl) return;
+      const nm = rowEl.querySelector<HTMLElement>('[data-sp-name]');
+      if (nm && nm.textContent !== row.name) nm.textContent = row.name;
+      const cap = rowEl.querySelector<HTMLElement>('[data-sp-cap]');
+      const capTxt = `${row.used}/${row.cap}`;
+      if (cap && cap.textContent !== capTxt) cap.textContent = capTxt;
+      const btns = rowEl.querySelectorAll<HTMLButtonElement>('.sp-cell');
+      btns.forEach((b, c) => {
+        const idx = row.row * 4 + c;
+        b.dataset.cellIdx = String(idx);
+        const val = row[cols[c]];
+        const vs = String(val);
+        const vEl = b.querySelector<HTMLElement>('[data-sp-val]');
+        if (vEl && vEl.textContent !== vs) vEl.textContent = vs;
+        const dis = qa || row.cap <= 0;
+        if (b.disabled !== dis) b.disabled = dis;
+        b.classList.toggle('selected', !qa && idx === sp.cursor);
+      });
+    });
+    return el;
+  }
+
   private buildQuickSupplyBar(qs: QuickSupplySnapshot): HTMLElement {
     const el = this.section('quickSupply', 'quickSupplyBar', () => {
       const wrap = document.createElement('div');
@@ -784,8 +1110,9 @@ export class UIOverlay {
       return wrap;
     });
 
-    el.classList.toggle('in-dos', qs.contextInDos);
-    el.classList.toggle('in-covered', !qs.contextInDos);
+    el.classList.toggle('in-dos', qs.contextInDos && !this.supplyOilActive);
+    el.classList.toggle('in-covered', !qs.contextInDos && !this.supplyOilActive);
+    el.classList.toggle('in-supply-oil', this.supplyOilActive);
 
     el.querySelectorAll<HTMLButtonElement>('.qs-pct-btn').forEach((b) => {
       if (b.disabled !== qs.active) b.disabled = qs.active;
@@ -2288,13 +2615,22 @@ export class UIOverlay {
 
       const grid = document.createElement('div');
       grid.className = 'np-grid';
+      const runKeyBusy = (btn: HTMLButtonElement, p: Promise<void>) => {
+        btn.disabled = true;
+        p.catch(() => undefined).finally(() => { btn.disabled = false; });
+      };
+      const runConfirmBusy = (p: Promise<void>) => {
+        const all = Array.from(box.querySelectorAll<HTMLButtonElement>('button'));
+        all.forEach((b) => { b.disabled = true; });
+        p.catch(() => undefined).finally(() => { all.forEach((b) => { b.disabled = false; }); });
+      };
       for (const d of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'np-key np-digit';
         b.dataset.digit = String(d);
         b.textContent = String(d);
-        b.onclick = () => { void this.input.numpadDigit(d); };
+        b.onclick = () => { runKeyBusy(b, this.input.numpadDigit(d)); };
         grid.appendChild(b);
       }
       const clearBtn = document.createElement('button');
@@ -2302,19 +2638,19 @@ export class UIOverlay {
       clearBtn.id = 'np-clear-btn';
       clearBtn.className = 'np-key np-clear';
       clearBtn.textContent = '清零';
-      clearBtn.onclick = () => { void this.input.numpadClear(); };
+      clearBtn.onclick = () => { runKeyBusy(clearBtn, this.input.numpadClear()); };
       const zeroBtn = document.createElement('button');
       zeroBtn.type = 'button';
       zeroBtn.className = 'np-key np-digit';
       zeroBtn.dataset.digit = '0';
       zeroBtn.textContent = '0';
-      zeroBtn.onclick = () => { void this.input.numpadDigit(0); };
+      zeroBtn.onclick = () => { runKeyBusy(zeroBtn, this.input.numpadDigit(0)); };
       const okBtn = document.createElement('button');
       okBtn.type = 'button';
       okBtn.id = 'np-confirm-btn';
       okBtn.className = 'np-key np-ok';
       okBtn.textContent = '確定';
-      okBtn.onclick = () => { void this.input.numpadConfirm(); };
+      okBtn.onclick = () => { runConfirmBusy(this.input.numpadConfirm()); };
       grid.append(clearBtn, zeroBtn, okBtn);
       box.appendChild(grid);
 
@@ -2323,7 +2659,11 @@ export class UIOverlay {
       cancelBtn.id = 'np-cancel-btn';
       cancelBtn.className = 'np-cancel';
       cancelBtn.textContent = '取消本次輸入（輸入 0 退出，不改變數值）';
-      cancelBtn.onclick = () => { void this.input.numpadZeroExit(); };
+      cancelBtn.onclick = () => {
+        const all = Array.from(box.querySelectorAll<HTMLButtonElement>('button'));
+        all.forEach((b) => { b.disabled = true; });
+        this.input.numpadZeroExit().catch(() => undefined).finally(() => { all.forEach((b) => { b.disabled = false; }); });
+      };
       box.appendChild(cancelBtn);
       return box;
     });
@@ -2368,6 +2708,12 @@ export class UIOverlay {
       const { head } = this.buildSubHeader('lp-title', gp.title, () => { void this.input.closeCharacterSelectOnce(); }, 'ESC');
       box.appendChild(head);
 
+      const sub = document.createElement('div');
+      sub.className = 'gp-sub';
+      sub.dataset.gpSub = '1';
+      sub.style.display = 'none';
+      box.appendChild(sub);
+
       const grid = document.createElement('div');
       grid.className = 'gp-grid';
       box.appendChild(grid);
@@ -2404,7 +2750,18 @@ export class UIOverlay {
     const titleEl = el.querySelector<HTMLElement>('.lp-title');
     if (titleEl && titleEl.textContent !== gp.title) titleEl.textContent = gp.title;
     const escBtn = el.querySelector<HTMLButtonElement>('.lp-head .menu-esc-btn');
-    if (escBtn) escBtn.style.display = gp.escAllowed === false ? 'none' : '';
+    if (escBtn) {
+      escBtn.style.display = gp.escAllowed === false ? 'none' : '';
+      const et = gp.escLabel || 'ESC';
+      if (escBtn.textContent !== et) escBtn.textContent = et;
+    }
+    const subEl = el.querySelector<HTMLElement>('[data-gp-sub]');
+    if (subEl) {
+      const st = gp.subtitle || '';
+      if (subEl.textContent !== st) subEl.textContent = st;
+      const sd = st ? '' : 'none';
+      if (subEl.style.display !== sd) subEl.style.display = sd;
+    }
     const grid = el.querySelector<HTMLElement>('.gp-grid');
     if (!grid) return;
     // Reconcile button children ONLY when item count changes; labels/cursor/disabled always in place.
@@ -2831,8 +3188,13 @@ export class UIOverlay {
       return box;
     });
     const labelEl = el.querySelector<HTMLElement>('.menu-title-label');
-    const wantTitle = snap.scene === 'title' ? '主選單' : facilityLabel(snap.scene);
+    const compactItems = snap.menu.items.map((t) => t.replace(/\s+/g, ''));
+    const isBlackjackRound = compactItems.length === 2 && compactItems[0] === '發牌' && compactItems[1] === '停牌';
+    const wantTitle = isBlackjackRound ? '二十一點 · 發牌 / 停牌（請選項結算）' : (snap.scene === 'title' ? '主選單' : facilityLabel(snap.scene));
     if (labelEl && labelEl.textContent !== wantTitle) labelEl.textContent = wantTitle;
+    const escBtn = el.querySelector<HTMLElement>('.menu-esc-btn');
+    const wantEscDisp = isBlackjackRound ? 'none' : '';
+    if (escBtn && escBtn.style.display !== wantEscDisp) escBtn.style.display = wantEscDisp;
     this.updateMenuButtonStates(el, snap);
     return el;
   }
@@ -3723,6 +4085,22 @@ export class UIOverlay {
       gridActions.className = 'btl-prompt-actions btl-grid-actions';
       const coord = document.createElement('span');
       coord.className = 'btl-prompt-hint btl-prompt-coord';
+      gridActions.appendChild(coord);
+      const dirs: Array<[string, string, number]> = [
+        ['←', 'btl-dir-left', Key.LEFT],
+        ['↑', 'btl-dir-up', Key.UP],
+        ['↓', 'btl-dir-down', Key.DOWN],
+        ['→', 'btl-dir-right', Key.RIGHT],
+      ];
+      for (const [label, cls, keyCode] of dirs) {
+        const db = document.createElement('button');
+        db.type = 'button';
+        db.className = `btl-action-btn btl-dir-btn ${cls}`;
+        db.dataset.dirKey = String(keyCode);
+        db.textContent = label;
+        db.onclick = () => { void this.input.tapKey(keyCode, 65); };
+        gridActions.appendChild(db);
+      }
       const ok = document.createElement('button');
       ok.className = 'btl-action-btn ok';
       ok.id = 'battle-confirm-enter';
@@ -3733,7 +4111,7 @@ export class UIOverlay {
       cancel.id = 'battle-cancel-esc';
       cancel.textContent = '取消 ESC';
       cancel.onclick = () => { void this.input.cancel(); };
-      gridActions.append(coord, ok, cancel);
+      gridActions.append(ok, cancel);
 
       const waitActions = document.createElement('span');
       waitActions.className = 'btl-prompt-actions btl-wait-actions';

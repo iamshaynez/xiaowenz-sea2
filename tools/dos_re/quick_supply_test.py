@@ -192,13 +192,21 @@ def main() -> int:
                     ram_match = (fr0["waterRaw"] // 10 == sums1[0]["waterAfter"] and fr0["foodRaw"] // 10 == sums1[0]["foodAfter"])
                 report["checks"].append({"name": "summary matches live kernel fleet_record RAM", "ok": ram_match, "detail": ""})
 
-                # 2. Inside DOS supply grid now: bar visible above DOS frame without overlap
-                in_supply_dos = pd.wait_js("() => !!document.getElementById('quick-supply-bar') && window.__REMASTER__.isFallbackVisible()", 15)
+                # 2. Supply grid is now full oil (#supply-panel, 0 DOS): bar sits cleanly with zero overlaps
+                in_supply_oil = pd.wait_js("() => !!document.getElementById('supply-panel') && !window.__REMASTER__.isFallbackVisible()", 20)
                 time.sleep(0.6)
-                ov_dos = dom_overlap_report(pd, ["#quick-supply-bar", "#dos-frame-border", ".pad-dpad", "#touch-gamepad button", "#control-strip", ".control-strip"])
-                report["bar_overlap_dos"] = ov_dos
-                report["checks"].append({"name": "quick-supply bar floats above DOS supply screen without overlapping DOS frame or gamepad", "ok": in_supply_dos and ov_dos["barPresent"] and len(ov_dos["overlaps"]) == 0, "detail": json.dumps(ov_dos["overlaps"])})
-                pd.shot("qs_02_quick_bar_over_dos")
+                ov_oil = dom_overlap_report(pd, ["#quick-supply-bar", "#supply-panel", "#top-hud", "#dos-frame-border"])
+                hud_clear = pd.eval("""() => {
+                    const p = document.getElementById('supply-panel');
+                    const h = document.getElementById('top-hud');
+                    if (!p) return false;
+                    const pr = p.getBoundingClientRect();
+                    const hr = h && h.getBoundingClientRect().height > 0 ? h.getBoundingClientRect() : null;
+                    return pr.top >= 0 && pr.bottom <= innerHeight + 1 && (!hr || pr.top >= hr.bottom - 0.5);
+                }""")
+                report["bar_overlap_dos"] = ov_oil
+                report["checks"].append({"name": "supply grid covered by oil SupplyPanel (0 DOS) with quick-supply bar clear of panel and TopHUD", "ok": bool(in_supply_oil and ov_oil["barPresent"] and len(ov_oil["overlaps"]) == 0 and hud_clear and not pd.eval("() => window.__REMASTER__.isFallbackVisible()")), "detail": json.dumps({"overlaps": ov_oil["overlaps"], "hudClear": hud_clear})})
+                pd.shot("qs_02_quick_bar_over_oil_supply")
                 save_dos_png(pd, "qs_dos_flagship_50.png")
 
                 # 3. All-fleet + 100%均衡裝滿
@@ -226,7 +234,7 @@ def main() -> int:
 
                 # 4. Exit to harbor top menu via bar button
                 pd.page.click("#qs-exit-btn", timeout=8000)
-                back_top = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'harbor' && s.menu.open && s.menu.count === 3; }", 20)
+                back_top = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'harbor' && s.menu.open && s.menu.count === 3 && !window.__REMASTER__.isFallbackVisible(); }", 20)
                 report["checks"].append({"name": "返回港菜單 [ESC] button exits cleanly to harbor top menu", "ok": bool(back_top)})
 
                 errs = [e for e in pd.errors if e]

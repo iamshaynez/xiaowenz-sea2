@@ -237,7 +237,7 @@ def probe(pd: PD) -> dict:
             // Count visible actionable controls inside our interactive panels (excluding HUD & top-right control strip)
             const panelSels = ['#facility-menu', '#list-picker', '#grid-picker', '#numpad-dialog', '#info-viewer', '#voyage-log-panel',
                 '#sea-chart-panel', '#port-map-panel', '#saveload-screen', '#yesno-bar', '#ending-theater', '#town-cmd-rail', '#sea-compass-wrap',
-                '#name-grid-panel', '#env-settings-panel', '#ratio-panel'];
+                '#name-grid-panel', '#env-settings-panel', '#ratio-panel', '#supply-panel', '#land-select-panel', '#gamble-status-card', '#depart-oil-card'];
             let actionable = 0;
             for (const ps of panelSels) {
                 const root = document.querySelector(ps);
@@ -276,6 +276,8 @@ def probe(pd: PD) -> dict:
                 ngOil: s.nameGrid ? { mode: s.nameGrid.mode, charCount: s.nameGrid.charCount } : null,
                 es: !!s.envSettings,
                 rp: s.ratioPanel ? { kind: s.ratioPanel.kind } : null,
+                sp: s.supply ? { mode: s.supply.mode, rows: s.supply.rows.length, mc: s.supply.mc, water0: s.supply.rows.length ? s.supply.rows[0].water : -1 } : null,
+                ls: !!s.landSelect,
                 discIdx: s.discoveryIndex,
                 lines: (s.dialogue && s.dialogue.lines) || [],
                 sea: s.sea ? { px: s.sea.playerX, py: s.sea.playerY, heading: s.sea.heading, canDock: s.sea.canDockNow } : null,
@@ -559,6 +561,9 @@ class Audit:
         ng_oil_clicks = 0
         es_clicks = 0
         rp_clicks = 0
+        sp_clicks = 0
+        sp_tries = 0
+        bj_stand_last = 0.0
         same_sig = None
         same_sig_count = 0
         lp_esc_clicks = 0
@@ -579,7 +584,7 @@ class Audit:
                 return {"returned": False, "needsReload": True, "branchNotes": branch_notes, "dos": self.dos_slice_since(t_ms0)}
 
             cur_sig = (p["scene"], p["menu"]["open"], tuple(norm_items(p["menu"]["items"])), p["menu"]["count"])
-            if cur_sig != init_sig or p["lp"] or p["iv"] or p["gp"] or p["np"] is not None or p["box"] or p["ngOil"] or p["es"] or p["rp"]:
+            if cur_sig != init_sig or p["lp"] or p["iv"] or p["gp"] or p["np"] is not None or p["box"] or p["ngOil"] or p["es"] or p["rp"] or p["sp"] or p["ls"]:
                 departed = True
 
             now_ms = time.time() * 1000.0
@@ -700,6 +705,39 @@ class Audit:
                 time.sleep(0.5)
                 continue
 
+            # 3-sp. Oil SupplyPanel (#supply-panel): click first water cell -> oil 592A numpad (owned by #np handler above),
+            # then close supply via #sp-close-btn back to harbor 3-item menu.
+            # Only click once a real enabled .sp-cell exists (80A1 entry has a brief pre-mc frame where panel shell
+            # may mount before rows). Allow 2 genuine attempts before logging medium defect.
+            if p["sp"] is not None and pd.page.query_selector("#supply-panel"):
+                if sp_clicks == 0:
+                    if not pd.page.query_selector("#supply-panel .sp-cell[data-cell-idx='0']:not([disabled])"):
+                        time.sleep(0.3)
+                        continue
+                    sp_tries += 1
+                    w0 = p["sp"]["water0"]
+                    ok_c = safe_click_sel(pd, "#supply-panel .sp-cell[data-cell-idx='0']:not([disabled])")
+                    opened_np = pd.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !!(s.numPad && document.getElementById('numpad-dialog')); }", 7)
+                    branch_notes.append(f"supplyCellClick:ok={ok_c}:npOpened={bool(opened_np)}:w0={w0}:try={sp_tries}")
+                    if not ok_c or not opened_np:
+                        if sp_tries < 2:
+                            time.sleep(0.6)
+                            continue
+                        self.log_defect("supply_oil_cell_numpad_failed", path, {"ok": ok_c, "npOpened": bool(opened_np), "st": probe(pd)["st"][:6]}, "medium")
+                        safe_click_sel(pd, "#sp-close-btn")
+                    sp_clicks += 1
+                    time.sleep(0.5)
+                    continue
+                else:
+                    if p["np"] is not None:
+                        time.sleep(0.4)
+                        continue
+                    ok_x = safe_click_sel(pd, "#sp-close-btn") or safe_click_sel(pd, "#qs-exit-btn")
+                    left_sp = pd.wait_js("() => !window.__REMASTER__.getSnapshot().supply", 10)
+                    branch_notes.append(f"supplyExit:clicked={ok_x},left={left_sp}")
+                    time.sleep(0.6)
+                    continue
+
             # 3a. Oil NameGridPicker (#name-grid-panel): type one real char via cell button, then exit via UI action button
             # (cancel 「保留原名」 for cancelable flows, 「決定」 for force flows — never relies on ESC which only flips pages).
             if p["ngOil"] is not None and pd.page.query_selector("#name-grid-panel"):
@@ -786,6 +824,14 @@ class Audit:
                     time.sleep(0.5)
                     continue
                 real_esc(pd)
+                time.sleep(0.6)
+                continue
+
+            # 3-ls. Sea 登陸 oil LandSelect panel -> cancel cleanly via UI button
+            if p.get("ls") and pd.page.query_selector("#land-select-panel"):
+                ok_ls = safe_click_sel(pd, "#land-select-panel .ls-close-btn")
+                pd.wait_js("() => !window.__REMASTER__.getSnapshot().landSelect", 6)
+                branch_notes.append(f"landSelectClose:ok={ok_ls}")
                 time.sleep(0.6)
                 continue
 
@@ -913,6 +959,20 @@ class Audit:
                     continue
                 real_esc(pd)
                 time.sleep(0.5)
+                continue
+
+            # 7b. Blackjack round menu ['發牌','停牌'] (2E09:073E): ESC is deliberately swallowed by original kernel
+            # (`0x073E dec al; jne loop`), and sub_menu_clicks cap must never apply here. Click oil '停牌' (index 1)
+            # with cooldown to settle the hand -> settlement box -> '再賭一把嗎？' NO (handled above) -> hall -> ESC.
+            if p["menu"]["open"] and p["menu"]["count"] == 2 and norm_items(p["menu"]["items"]) == ["發牌", "停牌"]:
+                now_bj = time.time()
+                if now_bj - bj_stand_last > 1.7:
+                    bj_stand_last = now_bj
+                    ok_stand = safe_click_sel(pd, '#facility-menu .menu-item[data-menu-index="1"]') or safe_menu_click_playwright(pd, 1, "#facility-menu")
+                    branch_notes.append(f"bjRoundStand:clicked={ok_stand}")
+                    time.sleep(1.0)
+                else:
+                    time.sleep(0.35)
                 continue
 
             # 8. Oil verified menu (nested sub-menu) or unverified menu
@@ -1108,7 +1168,7 @@ class Audit:
             parent_items_compact = norm_items(pm["menu"]["items"])
 
             def is_ok_target(p, pc=parent_items_compact, cnt=count):
-                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["iv"] or p["np"] or p["gp"] or p["ngOil"] or p["es"] or p["rp"]):
+                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["iv"] or p["np"] or p["gp"] or p["ngOil"] or p["es"] or p["rp"] or p["sp"] or p["ls"]):
                     return True
                 if p["townFree"] and not p["menu"]["open"] and not p["menuHandlerOnStack"] and not p["atMenu"] and p["covered"] and not (p["lp"] or p["box"]):
                     return True
@@ -1219,7 +1279,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
             continue
 
         def is_sys_ok(p):
-            if p["scene"] == "title" or p["lp"] or p["gp"] or p["np"] or p["iv"] or p["es"] or p["rp"] or p["ngOil"]:
+            if p["scene"] == "title" or p["lp"] or p["gp"] or p["np"] or p["iv"] or p["es"] or p["rp"] or p["ngOil"] or p["sp"] or p["ls"]:
                 return False
             if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == 4 and "環境設定" in norm_items(p["menu"]["items"]) and "儲存檔案" in norm_items(p["menu"]["items"]):
                 return True
@@ -1243,7 +1303,7 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
             time.sleep(0.35)
             p = probe(pd)
             cur_sys = (p["scene"], tuple(norm_items(p["menu"]["items"])))
-            if cur_sys != sys_init or p["sl"] or p["yesNo"] or p["np"] or p["dosVis"] or p["es"] or p["rp"] or p["ngOil"]:
+            if cur_sys != sys_init or p["sl"] or p["yesNo"] or p["np"] or p["dosVis"] or p["es"] or p["rp"] or p["ngOil"] or p["sp"] or p["ls"]:
                 sys_departed = True
             if sys_departed and not p["macroActive"] and is_sys_ok(p):
                 sys_ok_streak += 1
@@ -1656,7 +1716,7 @@ def run_door_items_group(aud: Audit, doors_spec: list[tuple[int, str | None, str
             parent_items_c = norm_items(pm["menu"]["items"])
 
             def is_ok_target(p, pc=parent_items_c, cnt=top_count, dsc=sc_name):
-                if p["scene"] == dsc and p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
+                if p["scene"] == dsc and p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"] or p["sp"] or p["ls"]):
                     return True
                 if p["townFree"] and not p["menu"]["open"] and not p["menuHandlerOnStack"] and not p["atMenu"] and p["covered"] and not p["box"]:
                     return True
@@ -1729,7 +1789,7 @@ def run_shipyard_extra_subitems(pd: PD, aud: Audit, slot_idx: int) -> None:
                 return True
             if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] in (4, 6) and p["scene"] in ("shipyard", "port"):
                 # Must be free of list/grid/numpad sub-widgets (returned to clean menu)
-                if not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
+                if not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"] or p["sp"] or p["ls"]):
                     return True
             return False
         res = aud.drive_until_back(path, is_ok, budget_s=26.0, slot_idx=slot_idx)
@@ -2184,7 +2244,7 @@ def run_sea_part(aud: Audit) -> None:
             def is_ok_sea_target(p, pc=parent_items_c, cnt=expected_count):
                 if p["portIdx"] != 0xFF:
                     return False  # left sea (e.g. docked/battle) -> handled by outer checks
-                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"]):
+                if p["menu"]["open"] and p["menu"]["verified"] and p["menu"]["count"] == cnt and norm_items(p["menu"]["items"]) == pc and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["ngOil"] or p["es"] or p["rp"] or p["sp"] or p["ls"]):
                     return True
                 if p["scene"] == "sea" and p["covered"] and not p["menu"]["open"] and not p["box"] and not (p["lp"] or p["gp"] or p["np"] or p["iv"] or p["sc"] or p["vl"] or p["pm"]):
                     return True

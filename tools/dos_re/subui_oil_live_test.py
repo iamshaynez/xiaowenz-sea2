@@ -117,6 +117,7 @@ const setU16 = (off: number, v: number) => {{ dgMem[off] = v & 0xff; dgMem[off +
 const setU32 = (off: number, v: number) => {{ setU16(off, v & 0xffff); setU16(off + 2, (v >>> 16) & 0xffff); }};
 let mockStack: Array<[number, number]> = [];
 let mockPort = 82;
+let mockNpLive = false;
 const mockObs: any = {{
   armed: true, exeBase: 0x1000, lost: 0,
   readDgroup: (off: number, n: number) => dgMem.slice(off, off + n),
@@ -127,6 +128,10 @@ const mockObs: any = {{
   stackPairs: () => mockStack,
   stack: () => mockStack.map(([s, o]) => s.toString(16).toUpperCase().padStart(4, '0') + ':' + o.toString(16).toUpperCase().padStart(4, '0')),
   menuRecord: () => null,
+  isInNumberPadLive: () => mockNpLive,
+  isInYesNoPromptLive: () => false,
+  readNumberPadRange: () => null,
+  readDiceKeepFlagsLive: () => null,
 }};
 const putRow = (m: any, y: number, x0: number, text: string) => {{
   let x = x0;
@@ -174,21 +179,24 @@ const putRow = (m: any, y: number, x0: number, text: string) => {{
      JSON.stringify(s.listPicker?.rows?.[0]) + ' sel=' + s.listPicker?.selectedAbs);
 }}
 
-// 3. Excluded scope: encounter keeps DOS list_menu (post-battle flow untouched)
+// 3. Encounter/post-battle list_menu with valid labels is covered by oil ListPicker (user: hide DOS pages)
 {{
+  mockNpLive = false;
   mockStack = [[0x0fea, 0x5ac4], [0x0fea, 0x0d60]];
   setU16(0x10b0, 0);
   const m: any = new GameModel();
   m.attach(mockObs);
   m.scene = 'encounter';
   m.setBackdropProbe(() => true);
+  putRow(m, 72, 96, '戰利品');
   const s = m.snapshot();
-  ck('ListPicker does not hijack encounter/post-battle list_menu',
-     s.listPicker === null && s.fallbackKind === 'interactive_dos', `lp=${{s.listPicker}} fb=${{s.fallbackKind}}/${{s.fallbackReason}}`);
+  ck('Encounter post-battle list_menu is covered by oil ListPicker (no DOS)',
+     s.listPicker !== null && s.covered === true && s.fallbackKind === 'none', `lp=${{!!s.listPicker}} fb=${{s.fallbackKind}}/${{s.fallbackReason}}`);
 }}
 
 // 4. Numeric keypad overlay & quickSupply probe fallback
 {{
+  mockNpLive = true;
   mockStack = [[0x0000, 0x55da]];
   setU32(0xbaf2, 6275);
   const m: any = new GameModel();
@@ -201,6 +209,7 @@ const putRow = (m: any, y: number, x0: number, text: string) => {{
   const ok1 = !!s1.numPad && s1.covered && s1.numPad.max === 6275 && s1.numPad.echo === '50';
   m.setNumpadOverlayProbe(() => false);
   const s2 = m.snapshot();
+  mockNpLive = false;
   ck('NumberPadDialog reads u32 max (0xBAF2) & live echo, defers to DOS when probe false (quickSupply)',
      ok1 && s2.numPad === null && s2.fallbackKind === 'interactive_dos' && s2.fallbackReason === 'numeric_pad',
      JSON.stringify({{ echo: s1.numPad?.echo, max: s1.numPad?.max, cov1: s1.covered, fb2: s2.fallbackReason }}));
@@ -249,7 +258,7 @@ process.exit(ok ? 0 : 1);
         cwd=GAME, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     proc = subprocess.run(["node", unit_out, unit_res], cwd=GAME, capture_output=True, text=True)
-    data = json.load(open(unit_res, encoding="utf-8")) if os.path.exists(unit_res) else {"checks": [{"name": "node unit ran", "ok": False, "detail": proc.stderr[-500:]}]}
+    data = json.load(open(unit_res, encoding="utf-8")) if os.path.exists(unit_res) else {"checks": [{"name": "node unit ran", "ok": False, "detail": proc.stderr[:900]}]}
     for c in data["checks"]:
         add_check(report, "node_unit", c["name"], bool(c["ok"]), c.get("detail", ""))
 

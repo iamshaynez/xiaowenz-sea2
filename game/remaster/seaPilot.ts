@@ -90,6 +90,7 @@ export interface SeaCruiseState {
   elapsedSeconds: number;
   note: string;
   arrivedAt: number;
+  steerHeading?: number;
 }
 
 interface GridCell {
@@ -134,6 +135,9 @@ export class SeaPilot {
   private startedAt = 0;
   private distSamples: Array<{ t: number; x: number; y: number }> = [];
   private lastShipPos: { x: number; y: number } | null = null;
+  private lastMoveAt = 0;
+  private lastMoveRefPos: { x: number; y: number } | null = null;
+  private lastSteerHeading = -1;
 
   constructor(input: InputGate, getSnap: () => ModelSnapshot) {
     this.input = input;
@@ -293,6 +297,7 @@ export class SeaPilot {
       elapsedSeconds: this.startedAt ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
       note: this.note,
       arrivedAt: this.arrivedAt,
+      steerHeading: this.lastSteerHeading,
     };
     this.uiStateCache = st;
     this.uiStateCacheAt = now;
@@ -349,6 +354,9 @@ export class SeaPilot {
     this.dockAttempts = 0;
     this.goalCandIdx = 0;
     this.distSamples = [];
+    this.lastMoveAt = Date.now();
+    this.lastMoveRefPos = { x: ship.x, y: ship.y };
+    this.lastSteerHeading = -1;
     this.active = true;
 
     this.goalCandidates = this.buildGoalCandidates(px, py);
@@ -674,6 +682,24 @@ export class SeaPilot {
       }
     }
     return desiredH;
+  }
+
+  /**
+   * Pick a water-clear heading that is DIFFERENT from `currentH` whenever possible, so a ship stuck facing a
+   * blocked heading never gets sent the exact same compass digit again (sending '3' while rawHeading already 3
+   * leaves fleet+0x1A unchanged and never turns away from a wall). Falls back to chooseWaterClearHeading only
+   * if every alternative fails ray checks. Read-only ray checks + one caller-sent real key.
+   */
+  private pickTurnAwayHeading(pos: { x: number; y: number }, desiredH: number, currentH: number, look: number): number {
+    const offsets = [0, 1, -1, 2, -2, 3, -3, 4];
+    for (const lk of [look, Math.max(4, Math.round(look * 0.6)), 4]) {
+      for (const off of offsets) {
+        const h = ((desiredH + off) % 8 + 8) % 8;
+        if (h === currentH) continue;
+        if (this.headingRayClear(pos.x, pos.y, h, lk)) return h;
+      }
+    }
+    return this.chooseWaterClearHeading(pos, desiredH, look);
   }
 
   private localMapCache: { bda6: number; bdaa: number; map: Uint8Array; at: number } | null = null;
@@ -1059,9 +1085,10 @@ export class SeaPilot {
             this.lastApproachChangeAt = now;
           }
           {
-            // Stuck escape: short 10-unit clear ray toward target (local water only, never long-coast rejection)
+            // Stuck escape: short 10-unit clear ray toward target (local water only, never long-coast rejection),
+            // and prefer a heading != current ship heading so pressing key actually turns rudder.
             const tgtBearing = this.headingToward(ship.x, ship.y, this.targetX, this.targetY);
-            const escH = this.chooseWaterClearHeading(ship, tgtBearing, 10);
+            const escH = this.pickTurnAwayHeading(ship, tgtBearing, ship.rawHeading, 10);
             if (escH < 8 && this.isFreeSeaIdleNow() && token === this.runToken) {
               await this.input.tapKey(DIGIT_KEY_BY_HEADING[escH], 80);
               this.lastKeyAt = Date.now();
@@ -1135,9 +1162,22 @@ export class SeaPilot {
       const lookahead = Math.min(8, Math.max(4, wpDist));
       const steerHeading = this.chooseWaterClearHeading(ship, desiredHeading, lookahead);
       const currentHeading = ship.rawHeading; // 0..7 compass, 8 stopped
-      if (steerHeading < 8 && (steerHeading !== currentHeading || currentHeading === 8) && now - this.lastKeyAt >= 950) {
+      // Liveness tracker based on actual world displacement (never based solely on heading-byte equality):
+      // if a ship has heading byte == steerHeading while pressed against a wall, heading-byte comparison alone
+      // would stay silent forever; with no >=1.5 unit progress for 1.6s force a heading change away from wall.
+      if (!this.lastMoveRefPos || distWrap(ship.x, ship.y, this.lastMoveRefPos.x, this.lastMoveRefPos.y) >= 1.5) {
+        this.lastMoveRefPos = { x: ship.x, y: ship.y };
+        this.lastMoveAt = Date.now();
+      }
+      const noProgress = Date.now() - this.lastMoveAt > 1_600;
+      let sendHeading = steerHeading;
+      if (noProgress && (sendHeading === currentHeading || sendHeading >= 8)) {
+        sendHeading = this.pickTurnAwayHeading(ship, desiredHeading, currentHeading, Math.min(10, Math.max(6, lookahead)));
+      }
+      this.lastSteerHeading = sendHeading;
+      if (sendHeading < 8 && (sendHeading !== currentHeading || currentHeading === 8 || noProgress) && now - this.lastKeyAt >= 950) {
         if (this.isFreeSeaIdleNow() && token === this.runToken) {
-          await this.input.tapKey(DIGIT_KEY_BY_HEADING[steerHeading], 80);
+          await this.input.tapKey(DIGIT_KEY_BY_HEADING[sendHeading], 80);
           this.lastKeyAt = Date.now();
         }
       }

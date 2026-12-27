@@ -123,6 +123,14 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   onSupplyEsc: () => {
     void input.tapKey(Key.ESC, 80);
   },
+  onSupplyCell: (cellIdx) => {
+    if (!quickSupply.isRunningNow()) void input.selectSupplyCell(cellIdx);
+  },
+  onSupplyMode: (mode) => {
+    if (quickSupply.isRunningNow()) return;
+    const sp = model.snapshot().supply;
+    if (sp && sp.mode !== mode && sp.mc >= 8) void input.selectSupplyCell(sp.mc - 4);
+  },
   onCancelAutoWalk: () => {
     autoWalk.cancel();
     seaPilot.cancel();
@@ -429,7 +437,7 @@ function renderLoop(): void {
   const seaCanvasHold = !dosOverlayVisible && snap.hud.portIndex === 0xff && !snap.saveLoad && !snap.newGame
     && snap.scene !== 'battle' && snap.scene !== 'duel' && snap.scene !== 'story'
     && (seaSceneOpen || (now - lastSeaCanvasHoldAt < 600));
-  const isTransition = !dosOverlayVisible && !snap.covered && snap.fallbackKind === 'transition' && !seaSceneOpen;
+  const isTransition = !dosOverlayVisible && !snap.covered && snap.fallbackKind === 'transition' && !seaSceneOpen && snap.fallbackReason !== 'top_menu_redraw' && snap.fallbackReason !== 'encounter_transition';
   const showRemasterBg = !dosOverlayVisible;
 
   const isTown = showRemasterBg && !snap.saveLoad && !snap.newGame && snap.covered
@@ -456,7 +464,7 @@ function renderLoop(): void {
   prevDosOverlayVisible = dosOverlayVisible;
   // Immediate UI render on structural menu/panel open-count flips (eliminates the ~50ms gap where model menu
   // is already verified but #facility-menu is not mounted yet). Steady-state stays 20Hz power-saver throttled.
-  const uiMenuSig = `${snap.menu.open}|${snap.menu.count}|${snap.covered}|${!!snap.saveLoad}|${!!snap.listPicker}|${!!snap.gridPicker}|${!!snap.numPad}|${!!snap.nameGrid}|${!!snap.envSettings}|${!!snap.ratioPanel}`;
+  const uiMenuSig = `${snap.menu.open}|${snap.menu.count}|${snap.covered}|${!!snap.saveLoad}|${!!snap.listPicker}|${!!snap.gridPicker}|${!!snap.numPad}|${!!snap.nameGrid}|${!!snap.envSettings}|${!!snap.ratioPanel}|${!!snap.supply}`;
   const uiFlip = uiMenuSig !== lastUiMenuSig;
   lastUiMenuSig = uiMenuSig;
   const uiDue = dosChanged || uiFlip || now - lastUiTickAt >= 50;
@@ -488,6 +496,12 @@ function renderLoop(): void {
     if (snap.sessionEnd) {
       lastBackdropKey = snap.sessionEnd.backdropKey;
       renderer.render(snap.sessionEnd.backdropKey, timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
+    } else if (snap.gambleOil) {
+      lastBackdropKey = 'gamble_hall';
+      renderer.render('gamble_hall', timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
+    } else if (snap.departOil) {
+      lastBackdropKey = 'harbor';
+      renderer.render('harbor', timeSec, snap.hud.mood, snap.hud.cultureRegion, false);
     } else if (isTown) {
       lastBackdropKey = snap.townBackdropKey;
       if (snap.hud.portIndex !== lastPrefetchedPort) {

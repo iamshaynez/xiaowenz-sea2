@@ -142,6 +142,10 @@ const mockObs: any = {{
   armed: true, exeBase: 0x1000, lost: 0,
   readDgroup: (_off: number, n: number) => new Uint8Array(n),
   readDgroupU16: () => 0,
+  isInNumberPadLive: () => false,
+  isInYesNoPromptLive: () => false,
+  readNumberPadRange: () => null,
+  readDiceKeepFlagsLive: () => null,
   readState: () => ({{ year_minus_1501: 21, month_minus_1: 4, day_minus_1: 16, time_slot: 24, port_index: 0xff, hero_index: 0 }}),
   decodeKoeiTw: () => '',
   stackPairs: () => mockStack,
@@ -191,12 +195,12 @@ process.exit(ok ? 0 : 1);
         cwd=GAME, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     proc = subprocess.run(["node", unit_out_js, unit_res_json], cwd=GAME, capture_output=True, text=True)
-    data = json.load(open(unit_res_json, encoding="utf-8")) if os.path.exists(unit_res_json) else {"checks": [{"name": "unit ran", "ok": False, "detail": proc.stderr[-500:]}]}
+    data = json.load(open(unit_res_json, encoding="utf-8")) if os.path.exists(unit_res_json) else {"ok": False, "checks": [{"name": "unit ran", "ok": False, "detail": proc.stderr[:900]}]}
     report["modelUnit"] = data
-    for c in data["checks"]:
+    for c in data.get("checks", []):
         report["checks"].append({"group": "model_unit", "name": c["name"], "ok": bool(c["ok"]), "detail": str(c.get("detail", ""))[:300]})
         print(f"[{'PASS' if c['ok'] else 'FAIL'}] (model_unit) {c['name']} {('— ' + str(c.get('detail',''))[:160]) if not c['ok'] else ''}", flush=True)
-    return bool(data["ok"]) and proc.returncode == 0
+    return bool(data.get("ok")) and proc.returncode == 0
 
 
 def build_webgl_harness(tmpdir) -> str:

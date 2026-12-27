@@ -69,7 +69,7 @@ export class InputGate {
   private obs: Observer | null = null;
   private macroToken = 0;
   /** UI-only highlight pin while a macro converges real kernel cursor (never written to guest RAM). */
-  public activeMacroTarget: { kind: 'menu' | 'list' | 'grid'; index: number; at: number } | null = null;
+  public activeMacroTarget: { kind: 'menu' | 'list' | 'grid' | 'land'; index: number; at: number } | null = null;
   private subCacheClearer: (() => void) | null = null;
   private voyageLogRedrawCb: (() => void) | null = null;
   private numpadChain: Promise<void> = Promise.resolve();
@@ -120,8 +120,11 @@ export class InputGate {
   nameGridHighlightC: number | null = null;
   private lastCsEscAt = 0;
 
+  private macroCancelSeq = 0;
+
   cancelMacro(): void {
     this.macroToken += 1;
+    this.macroCancelSeq += 1;
     this.ngRunToken += 1;
     this.nameGridQueueEpoch += 1;
     this.nameGridHighlightC = null;
@@ -282,9 +285,26 @@ export class InputGate {
     return false;
   }
 
+  private inflightMenuSelect: { key: string; promise: Promise<void> } | null = null;
+
   /** Step menu cursor until live DG[0xA160] == targetIdx, then confirm Enter with menu-loop/result
-   *  verification. Pure real keys confirmed via TSR hook counters; never presses Enter off target. */
-  async selectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
+   *  verification. Pure real keys confirmed via TSR hook counters; never presses Enter off target.
+   *  Idempotent for repeat clicks on the SAME item of the SAME still-unanswered menu (double clicks or script
+   *  retry timers must never cancel/restart an in-flight cursor/Enter macro via ++macroToken). Clicking a
+   *  DIFFERENT item still preempts and switches immediately. */
+  selectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
+    if (!this.dos || !this.obs || !this.obs.armed) return Promise.resolve();
+    const key = `${targetIdx}|${expectedCount ?? ''}|${preferKey ?? ''}|${this.macroCancelSeq}|${this.obs.hookHits('menu_open')}|${this.obs.hookHits('menu_result')}`;
+    if (this.inflightMenuSelect && this.inflightMenuSelect.key === key) return this.inflightMenuSelect.promise;
+    const entry: { key: string; promise: Promise<void> } = { key, promise: Promise.resolve() };
+    entry.promise = this.runSelectMenuItem(targetIdx, expectedCount, preferKey).finally(() => {
+      if (this.inflightMenuSelect === entry) this.inflightMenuSelect = null;
+    });
+    this.inflightMenuSelect = entry;
+    return entry.promise;
+  }
+
+  private async runSelectMenuItem(targetIdx: number, expectedCount?: number, preferKey?: number): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     const token = ++this.macroToken;
 
@@ -585,9 +605,24 @@ export class InputGate {
 
   async advanceDialogue(): Promise<void> {
     const now = performance.now();
-    if (now - this.lastAdvanceAt < 260) return;
+    if (now - this.lastAdvanceAt < 480) return;
     this.lastAdvanceAt = now;
     this.cancelMacro();
+    if (this.menuLoopActive()) {
+      await this.tapKey(Key.ENTER, 85);
+      return;
+    }
+    // Non-menu waits (0FEA:3359 poll_input loops e.g. gambling settle/double prompts, 490B text boxes) spin on
+    // flush_keys() which drains BIOS keyboard ring buffer and swallows 85ms key taps. poll_input_source checks
+    // mouse_input (int 33h level button state) FIRST and flush_keys never touches mouse buttons, so a clean
+    // 150ms left-button press+release is caught on the very next poll and maps to 0x0D Enter in poll_input.
+    if (this.dos && typeof this.dos.ci.sendMouseButton === 'function') {
+      this.dos.ci.sendMouseButton(0, true);
+      await sleep(150);
+      this.dos.ci.sendMouseButton(0, false);
+      await sleep(90);
+      return;
+    }
     await this.tapKey(Key.ENTER, 85);
   }
 
@@ -734,9 +769,16 @@ export class InputGate {
     await this.tapConfirmed(dir > 0 ? Key.RIGHT : Key.LEFT, token, 300);
   }
 
+  private lastNumpadLiveAt = -10000;
+
   private numpadActiveNow(): boolean {
-    // Inner numpad body 0000:5597..0x5950 and its key-reader frames 0000:542E..0x5465.
-    return this.stackHasRange(0x0000, 0x5597, 0x5950, 12) || this.stackHasRange(0x0000, 0x542e, 0x5465, 12);
+    // Live EBP chain only (never linear stack words which keep popped 0x5597/0x5453 residues for tens of seconds).
+    // Short 120ms falling-edge hold covers microsecond 592A outer-loop gaps and transient BIOS ISR SS switches.
+    if (this.obs && this.obs.isInNumberPadLive?.()) {
+      this.lastNumpadLiveAt = performance.now();
+      return true;
+    }
+    return performance.now() - this.lastNumpadLiveAt < 120;
   }
 
   private enqueueNumpad(task: () => Promise<void>): Promise<void> {
@@ -745,20 +787,46 @@ export class InputGate {
     return run;
   }
 
+  /**
+   * Deliver one key to original numpad `542E` reader, which starts each key with `0FEA:3343` (flush BIOS keyboard
+   * buffer until empty) before waiting in `poll_input_source` for a fresh key. A single 85ms press frequently gets
+   * swallowed by that `3343` flush stage, so `tapConfirmed` wastes 800ms per failed attempt and callers race ahead.
+   * Instead pulse short 60ms presses every ~150ms (between pulses BIOS buffer is empty so `3343` exits into the
+   * non-flushing `poll_input_source` wait) and STOP starting new pulses the instant `key_raw` increments — one key
+   * per call, typically <250ms, never double-typing digits. Zero RAM writes.
+   */
+  private async tapNumpadKey(code: number, maxMs = 1800): Promise<boolean> {
+    if (!this.dos || !this.obs) return false;
+    const obs = this.obs;
+    const t0 = performance.now();
+    while (performance.now() - t0 < maxMs) {
+      if (!this.numpadActiveNow()) return false;
+      const before = obs.hookHits('key_raw');
+      await this.tapKey(code, 60);
+      if (obs.hookHits('key_raw') !== before) return true;
+      const pEnd = performance.now() + 90;
+      while (performance.now() < pEnd) {
+        if (obs.hookHits('key_raw') !== before) return true;
+        await sleep(15);
+      }
+    }
+    return false;
+  }
+
   /** Send one digit 0..9 to the active numeric keypad (serialized so rapid taps never interleave). */
   numpadDigit(digit: number): Promise<void> {
     const d = Math.max(0, Math.min(9, Math.floor(digit)));
     return this.enqueueNumpad(async () => {
       if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
-      await this.tapConfirmed(Key['0'] + d, undefined, 130);
+      await this.tapNumpadKey(Key['0'] + d);
     });
   }
 
-  /** Confirm current numeric input with real ENTER (592A itself validates 0..max and re-prompts on out-of-range). */
+  /** Confirm current numeric input with real ENTER (592A itself validates min..max and re-prompts on out-of-range). */
   numpadConfirm(): Promise<void> {
     return this.enqueueNumpad(async () => {
       if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
-      await this.tapConfirmed(Key.ENTER, undefined, 280);
+      await this.tapNumpadKey(Key.ENTER);
     });
   }
 
@@ -767,17 +835,15 @@ export class InputGate {
     return this.enqueueNumpad(async () => {
       if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
       this.subCacheClearer?.();
-      await this.tapConfirmed(Key.PAGEDOWN, undefined, 200);
+      await this.tapNumpadKey(Key.PAGEDOWN);
     });
   }
 
-  /** Safe cancel of numpad without writing non-zero data: clear buffer first, then 0 + ENTER.
-   *  (quickSupply-proven 0+Enter safe exit; pre-clearing prevents already-typed digits becoming X0.) */
   /**
    * Close original numeric keypad 592A safely via real keys. Original 5597/592A has NO ESC handler and outer 592A
    * rejects any value outside [min, max] back to input — so typing hardcoded '0' loops forever whenever min > 0
-   * (e.g. shipyard 積載比例變更). Read live min from 592A's EBP stack frame via obs.readNumberPadRange() and enter
-   * `min` (always accepted by kernel). At most 2 attempts; never loops, zero RAM writes.
+   * (e.g. gambling bet numpad 2E09:17E3/01E8 where min = 10 gold, shipyard sliders). Read live min from 592A's EBP
+   * stack frame via obs.readNumberPadRange() and enter `min` (always accepted by kernel). At most 2 attempts.
    */
   numpadZeroExit(): Promise<void> {
     return this.enqueueNumpad(async () => {
@@ -785,28 +851,119 @@ export class InputGate {
         if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
         const range = this.obs.readNumberPadRange?.() ?? null;
         let exitVal = 0;
-        if (range && Number.isFinite(range.min) && Number.isFinite(range.max)) {
+        if (range && Number.isFinite(range.min) && Number.isFinite(range.max) && range.min <= range.max) {
           exitVal = Math.trunc(range.min);
-          if (exitVal < 0 || exitVal > range.max) exitVal = 0;
+          if (exitVal < 0) exitVal = 0;
+          if (range.max >= 0 && exitVal > range.max) exitVal = Math.trunc(range.max);
         }
         this.subCacheClearer?.();
-        await this.tapConfirmed(Key.PAGEDOWN, undefined, 160);
-        if (!this.numpadActiveNow()) return;
+        await this.tapNumpadKey(Key.PAGEDOWN);
         const digits = String(exitVal);
         for (const ch of digits) {
           if (!this.numpadActiveNow()) break;
-          await this.tapConfirmed(Key['0'] + Number(ch), undefined, 110);
+          await this.tapNumpadKey(Key['0'] + Number(ch));
         }
         if (!this.numpadActiveNow()) return;
-        await this.tapConfirmed(Key.ENTER, undefined, 260);
+        await this.tapNumpadKey(Key.ENTER);
+        await sleep(160);
         if (!this.numpadActiveNow()) return;
-        await sleep(450);
       }
     });
   }
 
   private inSupplyFnStack(): boolean {
-    return this.stackHasRange(0x1fd9, 0x80a1, 0x81a0, 32);
+    return this.stackHasRange(0x1fd9, 0x80a1, 0x81a4, 32);
+  }
+
+  /** Sea 登陸 landing-point selector (0FEA:37D1 loop): linear cursor 0xA160 (0..0xA158-1),
+   *  ASCII '4' (keycode 52) decrements (wrap), ASCII '6' (keycode 54) increments (wrap), Enter 0x0D confirms,
+   *  ESC 0x1B cancels (returns 0xFF). Uses read_key 0x4054 (not translate_key key_raw) -> single tapKey + poll 0xA160. */
+  async selectLandCandidate(targetIdx: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    const target = Math.floor(targetIdx);
+    if (!Number.isFinite(target) || target < 0) return;
+    const token = ++this.macroToken;
+    try {
+      for (let step = 0; step < 32; step++) {
+        if (token !== this.macroToken) return;
+        if (!this.stackHasRange(0x0fea, 0x37d1, 0x382b, 24)) return;
+        const count = this.readDgU16Safe(0xa158);
+        const cur = this.readDgU16Safe(0xa160);
+        if (count < 1 || count > 8 || target >= count) return;
+        if (cur === target) {
+          if (!this.stackHasRange(0x0fea, 0x37d1, 0x382b, 24) || this.readDgU16Safe(0xa160) !== target) continue;
+          await this.tapKey(Key.ENTER, 50);
+          await sleep(150);
+          return;
+        }
+        const fwd = (target - cur + count) % count;
+        const back = (cur - target + count) % count;
+        const key = fwd <= back ? 54 : 52; // '6' (+1) vs '4' (-1)
+        const expected = fwd <= back ? ((cur + 1) % count) : ((cur - 1 + count) % count);
+        await this.tapKey(key, 40);
+        const t0 = performance.now();
+        while (performance.now() - t0 < 320) {
+          if (token !== this.macroToken || !this.stackHasRange(0x0fea, 0x37d1, 0x382b, 24)) return;
+          const nowC = this.readDgU16Safe(0xa160);
+          if (nowC === expected) break;
+          await sleep(25);
+        }
+      }
+    } finally {
+      if (this.activeMacroTarget && this.activeMacroTarget.kind === 'land') this.activeMacroTarget = null;
+    }
+  }
+
+  private lastLandEscAt = 0;
+
+  closeLandSelector(): void {
+    const now = performance.now();
+    if (now - this.lastLandEscAt < 320) return;
+    if (!this.stackHasRange(0x0fea, 0x37d1, 0x382b, 24)) return;
+    this.lastLandEscAt = now;
+    this.macroToken++;
+    void this.tapKey(Key.ESC, 60);
+  }
+
+  /** Move cursor on harbor 補給 supply grid (1FD9:80A1, P=4) and press Enter ONCE. Never types into an open 592A keypad. */
+  async selectSupplyCell(targetIdx: number): Promise<void> {
+    if (!this.obs || !this.obs.armed) return;
+    if (this.obs.readDgroupU8(0xcae) === 0xff) return;
+    const target = Math.floor(targetIdx);
+    if (!Number.isFinite(target) || target < 0) return;
+    const token = ++this.macroToken;
+    const pin = { kind: 'grid' as const, index: target, at: performance.now() };
+    this.activeMacroTarget = pin;
+    try {
+      for (let step = 0; step < 56; step++) {
+        if (token !== this.macroToken) return;
+        if (!this.stackHasRange(0x1fd9, 0x80a1, 0x81a4, 32)) return;
+        if (this.numpadActiveNow()) return;
+        const count = this.readDgU16Safe(0xa158);
+        const cur = this.readDgU16Safe(0xa160);
+        if (count < 8 || count > 48 || count % 4 !== 0 || target >= count) return;
+        if (cur === target) {
+          if (!this.menuLoopActive() && !(await this.menuLoopActiveSoft(3, 45))) return;
+          if (token !== this.macroToken || !this.menuLoopActive() || this.numpadActiveNow()) return;
+          if (!this.stackHasRange(0x1fd9, 0x80a1, 0x81a4, 32) || this.readDgU16Safe(0xa160) !== target) continue;
+          await this.tapConfirmed(Key.ENTER, token, 380);
+          return; // ONE Enter only: next state is either 592A numpad or mode toggle back on supply grid
+        }
+        const mlp = this.obs.readMenuLoopParams();
+        const p = mlp && mlp.p !== 13 ? mlp.p : 4;
+        const hStep = mlp ? mlp.dl : 1;
+        const path = InputGate.planMenuKeyPath(cur, target, p, hStep, count);
+        const key = path.length > 0 ? path[0] : (cur < target ? Key.DOWN : Key.UP);
+        const expected = InputGate.menuCursorAfter(cur, key, p, hStep, count);
+        await this.tapKeyUntil(key, token, () => this.menuLoopActive() && this.readLiveCursor() === expected, 240, 30);
+        if (token !== this.macroToken || this.numpadActiveNow()) return;
+        if (this.readDgU16Safe(0xa160) === cur) {
+          await this.tapConfirmed(key, token, 180);
+        }
+      }
+    } finally {
+      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+    }
   }
 
   /** Select cell `targetIdx` (0-based linear) in a character_select grid via real direction keys + ONE Enter. */
@@ -1042,11 +1199,19 @@ export class InputGate {
   async closeCharacterSelectOnce(): Promise<void> {
     if (!this.obs || !this.obs.armed) return;
     const now = performance.now();
-    if (now - this.lastCsEscAt < 320) return;
-    if (!this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16)) return;
-    this.cancelMacro();
+    if (now - this.lastCsEscAt < 600) return;
     this.lastCsEscAt = now;
-    await this.tapKey(Key.ESC, 60);
+    this.cancelMacro();
+    // Multi-toggle grids (e.g. dice keep loop 13E1) briefly leave character_select between toggles; wait up to
+    // 1.4s for its live menu_loop before delivering ONE confirmed ESC so clicks right after a toggle still land.
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1400) {
+      if (this.stackHasRange(0x0fea, 0x46c7, 0x46d0, 16) && this.menuLoopActive()) {
+        await this.tapConfirmed(Key.ESC, undefined, 220);
+        return;
+      }
+      await sleep(70);
+    }
   }
 
   /**
