@@ -17,6 +17,11 @@ import { Key, bootKernel, type KernelHandle } from '../kernel/boot';
 import { AutoWalkController } from './autoWalk';
 import { SeaPilot } from './seaPilot';
 import { QuickSupply } from './quickSupply';
+import { TradeRunner } from './tradeRunner';
+import { SaveRunner } from './saveRunner';
+import { SaveBackups } from './saveBackups';
+import { DialogueHistory } from './dialogueHistory';
+import { SeaMapView } from './seaMapView';
 import { BattleIsoRenderer } from './battleIsoRenderer';
 import { DuelRenderer } from './duelRenderer';
 import { InputGate } from './inputGate';
@@ -87,13 +92,30 @@ if (dosTagEl && dosTagEl.parentElement) dosTagEl.parentElement.insertBefore(name
 const autoWalk = new AutoWalkController(input, () => model.snapshot());
 const seaPilot = new SeaPilot(input, () => model.snapshot());
 const quickSupply = new QuickSupply(input, () => model.snapshot());
+const tradeRunner = new TradeRunner(input, model);
+const saveRunner = new SaveRunner(input, model, () => ((window as unknown as { __DOS__?: { ci?: unknown } }).__DOS__?.ci || null));
+const saveBackups = new SaveBackups();
+const dialogueHistory = new DialogueHistory();
+function qsScopeFromOverlay(): 'all' | 'flagship' {
+  return overlay.getQuickSupplyScopePref ? overlay.getQuickSupplyScopePref() : 'all';
+}
+const initialNoSave = query.get('nosave') === '1';
+saveRunner.setNoSave(initialNoSave);
+saveBackups.setContext({
+  getObs: () => ((window as unknown as { __DOS__?: { observer?: { armed?: boolean; hookHits?: (n: string) => number } } }).__DOS__?.observer || null),
+  getCi: () => ((window as unknown as { __DOS__?: { ci?: { fsReadFile: (p: string) => Promise<Uint8Array>; fsWriteFile: (p: string, b: Uint8Array) => Promise<void> } } }).__DOS__?.ci || null),
+  noSave: initialNoSave,
+  allowBackupTest: query.get('backuptest') === '1',
+});
 input.setMenuOpenProbe(() => model.snapshot().menu.open);
-input.setUserKeyCallback(() => { autoWalk.cancel(); seaPilot.cancel(); quickSupply.cancel(); });
+input.setUserKeyCallback(() => { autoWalk.cancel(); seaPilot.cancel(); quickSupply.cancel(); tradeRunner.cancel(); saveRunner.cancel(); });
 
 const renderer = new SceneRenderer(glCanvas, fxCanvas);
 model.setBackdropProbe((key) => renderer.hasScene(key));
 // Oil NumberPadDialog stays hidden while quickSupply macro actively types on its own (quickSupply keeps DOS + bar UX).
-model.setNumpadOverlayProbe(() => !quickSupply.isRunningNow());
+model.setNumpadOverlayProbe(() => !quickSupply.isRunningNow() && !tradeRunner.isRunningNow());
+
+
 input.setSubscreenCacheClearer(() => model.clearSubscreenTextCache());
 input.setVoyageLogRedrawCallback(() => model.noteVoyageLogRedraw());
 const seaRen = new SeaRenaissanceRenderer();
@@ -116,6 +138,16 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   },
   onQuickSupplyCancel: () => {
     quickSupply.cancel();
+  },
+  onOpenSeaMap: () => {
+    if (!overlay.isAnyQoLModalOpen()) seaMapView.open();
+  },
+  onToggleCruiseWeatherSkip: () => {
+    seaPilot.setCruiseAutoSkip(!seaPilot.isCruiseAutoSkipOn());
+  },
+  onSupplyColumnFill: (kind) => {
+    if (quickSupply.isRunningNow()) return;
+    void quickSupply.runSupplyColumn(kind, qsScopeFromOverlay(), 100);
   },
   onInfoViewerRowSelect: (absIndex: number) => {
     model.noteInfoViewerRowSelected(absIndex);
@@ -167,6 +199,61 @@ const overlay = new UIOverlay(uiLayer, controlStrip, input, {
   sampleWind: (wx, wy) => seaRen.sampleWind(wx, wy),
 });
 
+seaRen.setLiveWindSampler(() => model.readLiveWind());
+seaRen.setMonthMinus1Provider(() => model.readMonthMinus1());
+
+overlay.setBatch2Controllers({ saveRunner, saveBackups, dialogueHistory });
+overlay.knownPortNamesFn = () => model.getKnownPortNames();
+const seaMapView = new SeaMapView({
+  getSea: () => model.snapshot(60).sea,
+  getDiscoveredPorts: () => seaPilot.getDiscoveredPorts(),
+  getCruise: () => seaPilot.getState(),
+  getRemainingWaypoints: () => seaPilot.getRemainingWaypoints(),
+  startCruise: (pid) => seaPilot.startCruiseToPort(pid),
+  cancelCruise: () => seaPilot.cancel(),
+  isMenuBusy: () => { const s = model.snapshot(60); return !!(s.menu.open || s.waitState.boxWaiting); },
+});
+input.setModalKeyGuard(() => overlay.isAnyQoLModalOpen() || seaMapView.isOpen(), () => {
+  if (seaMapView.isOpen()) seaMapView.close();
+  overlay.closeAnyQoLModal();
+});
+setInterval(() => {
+  try {
+    seaPilot.tickCruiseAutoSkip();
+    overlay.setCruiseSkipState(seaPilot.isCruiseAutoSkipOn(), seaPilot.getSkippedWeatherNotes());
+    if (seaMapView.isOpen()) seaMapView.refresh();
+  } catch { /* ignore */ }
+}, 220);
+input.setDuelMoveProbe(() => {
+  const s = model.snapshot(50);
+  return s.scene === 'duel' && s.menu.open && s.menu.verified && s.menu.count === 3 && s.menu.kind !== 'yesno';
+});
+setInterval(() => {
+  try {
+    saveBackups.tick();
+    const s = model.snapshot(120);
+    const dt = s.hud.initialized ? `${s.hud.year}/${s.hud.month}/${s.hud.day}` : '';
+    dialogueHistory.feed(s, s.hud.heroIndex, s.hud.portName || '', dt);
+  } catch { /* ignore */ }
+}, 500);
+overlay.setTradeController(tradeRunner);
+tradeRunner.setModalOpenProbe(() => overlay.isMarketIntelOpen());
+overlay.crossPortProvider = (cat: number) => {
+  const rows = model.readDiscoveredCrossCategory(cat).sort((a, b) => a.level - b.level || a.portId - b.portId);
+  if (!rows.length) return '<div class="mi-empty">尚無已發現港記錄（先探索或航行到更多港口後，這裡只會列出已發現港）。</div>';
+  const atSea = model.snapshot(100).hud.portIndex === 0xff;
+  const rowsHtml = rows.map((r) => {
+    const cls = r.level <= 95 ? 'low' : r.level >= 106 ? 'high' : '';
+    return `<tr${r.pnFlag & 1 ? ' class="cur-port"' : ''}><td>${r.name}${r.pnFlag & 1 ? '（本港）' : ''}</td><td class="num"><span class="mi-lv ${cls}">${r.level}</span></td><td>${r.specGoodsId !== null ? (r.specInCat ? '✓ 本類名產港' : '名產：其他類') : '—'}</td><td class="num">${r.pnFlag & 2 ? '會計推薦參考港' : '已發現港'}</td>${atSea ? `<td class="num"><button type="button" class="mbs-mini-btn" data-sail-port="${r.portId}">直航前往</button></td>` : '<td></td>'}</tr>`;
+  }).join('');
+  return `<div class="mi-cross-note">以下按該類行情係數由低到高排列（低係數港一般買入便宜、高係數港賣出價高；僅為內核分類行情指數對照）。${atSea ? '海上點「直航前往」使用真開船直航前往該已發現港。' : '靠港後賣貨請到市集查看即時單價。'}</div><div class="mi-table-wrap small"><table class="mi-table"><thead><tr><th>已發現港</th><th>該類行情係數</th><th>名產屬性</th><th>港口標記</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+};
+window.addEventListener('remaster:sail-to-port', (ev) => {
+  const pid = Number((ev as CustomEvent).detail?.portId);
+  if (Number.isFinite(pid)) void seaPilot.startCruiseToPort(pid);
+});
+setInterval(() => { try { tradeRunner.tickAutoFold(); } catch { /* ignore */ } }, 150);
+
 function applyPowerMode(): void {
   const saver = powerMode === 'saver';
   renderer.setPowerSaver(saver);
@@ -206,10 +293,18 @@ glCanvas.addEventListener('pointerdown', (e) => {
   const picked = battleIso.pickHexAt(cx, cy);
   if (picked) {
     e.preventDefault();
+    const pend = overlay.battlePendingHex;
+    // Second click on the SAME hex confirms with ONE real Enter; first click moves highlight only + shows preview card
+    if (pend && pend.col === picked.col && pend.row === picked.row) {
+      overlay.battlePendingHex = null;
+      void input.tapKey(Key.ENTER, 80);
+      return;
+    }
+    overlay.battlePendingHex = { col: picked.col, row: picked.row };
     void input.stepBattleCursorTo(picked.col, picked.row, () => {
       const b = model.snapshot().battle;
       return b ? { cursorCol: b.cursorCol, cursorRow: b.cursorRow, selectingGrid: b.selectingGrid } : null;
-    });
+    }, false);
   }
 });
 
@@ -248,10 +343,18 @@ function updateSeaLabels(labels: PortScreenLabel[], show: boolean): void {
       el.className = 'sea-port-banner';
       el.textContent = lb.name;
       el.style.borderColor = CULTURE_COLORS[lb.culture] ?? '#d4ae66';
+      el.title = '點擊在海圖直航中查看並直航前往此港（僅已發現港）';
+      el.onclick = () => {
+        const pid = Number(el!.dataset.pid);
+        const s = model.snapshot(60);
+        if (s.menu.open || s.waitState.boxWaiting || dosOverlayVisible || !seaMapView) return;
+        if (Number.isFinite(pid)) seaMapView.open(pid);
+      };
       seaLabelsEl.appendChild(el);
       seaLabelPool.set(lb.name, el);
     }
     el.style.display = 'block';
+    el.dataset.pid = String(lb.id ?? '');
     el.style.transform = `translate(${Math.round(lb.x * sxScale)}px, ${Math.round(lb.y * syScale - 16)}px) translate(-50%, -100%)`;
   }
   for (const [name, el] of seaLabelPool) {
@@ -644,6 +747,44 @@ async function runAutoBootToTitle(): Promise<void> {
   isBootCompleted: () => bootCompleted,
   tapKey: (code: number, holdMs = 80) => input.tapKey(code, holdMs),
   cancelNewGameMacro: () => { input.cancelMacro(); },
+  openMarketIntel: (tab?: 'port' | 'ledger' | 'tips' | 'cross') => { overlay.setMarketIntelOpen(true, tab); },
+  closeMarketIntel: () => { overlay.setMarketIntelOpen(false); },
+  isMarketIntelOpen: () => overlay.isMarketIntelOpen(),
+  syncMarketPrices: () => tradeRunner.syncMarketPrices(),
+  getTradeRunnerState: () => tradeRunner.getState(),
+  cancelTradeRunner: () => tradeRunner.cancel(),
+  setAutoFoldMarketBoxes: (on: boolean) => tradeRunner.setAutoFoldInfoBoxes(!!on),
+  buyCart: (items: Array<{ goodsId: number; qty: number }>) => tradeRunner.buyCart(items),
+  sellGoodsPlan: (plan: Array<{ goodsId: number; qty?: number }>) => tradeRunner.sellGoodsPlan(plan),
+  switchMarketMode: (t: 'buy' | 'sell') => tradeRunner.switchMarketMode(t),
+  declineQuoteSafely: () => tradeRunner.declineQuoteSafely(),
+  quickSaveToSlot: (slot: number) => saveRunner.quickSaveToSlot(slot),
+  quickLoadFromSlot: (slot: number) => saveRunner.quickLoadFromSlot(slot),
+  cancelSaveRunner: () => saveRunner.cancel(),
+  getSaveRunnerState: () => saveRunner.getState(),
+  setQuickSaveSlot: (slot: number) => saveRunner.setQuickSlot(slot),
+  getQuickSaveSlot: () => saveRunner.getQuickSlot(),
+  openSaveBackups: (open = true) => overlay.setSaveBackupsOpen(!!open),
+  isSaveBackupsOpen: () => overlay.isSaveBackupsOpen(),
+  getSaveBackupsList: () => saveBackups.listItems().map(({ id, createdAt, reason, label, byteLength }) => ({ id, createdAt, reason, label, byteLength })),
+  captureSaveBackupNow: () => saveBackups.capture('manual'),
+  restoreSaveBackupFile: (id: string) => saveBackups.restoreFileToEmulator(id),
+  getSaveBackupNote: () => saveBackups.note,
+  openBacklog: (open = true) => overlay.setBacklogOpen(!!open),
+  isBacklogOpen: () => overlay.isBacklogOpen(),
+  getDialogueBacklog: () => dialogueHistory.getBacklog(),
+  getJournalEntries: () => dialogueHistory.getJournal(),
+  openSeaMap: (portId?: number) => seaMapView.open(portId),
+  closeSeaMap: () => seaMapView.close(),
+  isSeaMapOpen: () => seaMapView.isOpen(),
+  setCruiseAutoSkipWeather: (on: boolean) => seaPilot.setCruiseAutoSkip(!!on),
+  stepBattleCursorTo: (col: number, row: number, pressEnter = false) => input.stepBattleCursorTo(col, row, () => {
+    const b = model.snapshot().battle;
+    return b ? { cursorCol: b.cursorCol, cursorRow: b.cursorRow, selectingGrid: b.selectingGrid } : null;
+  }, !!pressEnter),
+  setBattlePendingHex: (h: { col: number; row: number } | null) => { overlay.battlePendingHex = h; },
+  projectBattleHex: (col: number, row: number) => battleIso.screenPosOfHex(col, row),
+  quickSupplyColumnFill: (kind: 'ammo' | 'lumber', scope?: 'all' | 'flagship') => quickSupply.runSupplyColumn(kind, scope || 'all', 100),
   ingestTestEvents: (events: any[]) => { model.ingest(events); },
   setTouchPadVisible: (v: boolean | null) => {
     touchPad.setUserOverride(v);
@@ -703,6 +844,8 @@ async function start(): Promise<void> {
       autoWalk.attachObserver(obs);
       seaPilot.attachObserver(obs);
       quickSupply.attachObserver(obs);
+      tradeRunner.attachObserver(obs);
+      saveRunner.attachObserver(obs);
     },
     onTick: (events) => {
       if (events.length > 0) model.ingest(events);

@@ -379,19 +379,12 @@ export class QuickSupply {
     }
 
     const finalQty = Math.max(0, maxAllowed !== null ? Math.min(qty, maxAllowed) : qty);
-    const digits = String(finalQty).split('').map((ch) => Key['0'] + (ch.charCodeAt(0) - 48));
-    for (const code of digits) {
-      if (token !== this.runToken || !this.isNumpadOpen()) return 'fail';
-      await this.input.tapConfirmed(code, undefined, 110);
-    }
-    if (token !== this.runToken || !this.isNumpadOpen()) return 'fail';
-    await this.input.tapConfirmed(Key.ENTER, undefined, 300);
-
+    const ok = await this.input.numpadFillAndConfirm(finalQty, () => token === this.runToken && this.isNumpadOpen());
+    if (token !== this.runToken) return 'fail';
     const closed = await this.waitUntil(() => !this.isNumpadOpen(), 6000, token);
-    if (!closed) {
-      // Kernel range check rejected input: safely submit 0 so we never hang in numpad loop
-      await this.typeZeroAndExitNumpad(token);
-      this.note = '輸入超出內核上限被拒絕，已以 0 桶安全退出該格';
+    if (!closed || !ok) {
+      if (this.isNumpadOpen()) await this.typeZeroAndExitNumpad(token);
+      this.note = '輸入超出內核上限被拒絕，已以安全值退出該格';
       return 'fail';
     }
     await this.waitUntil(() => this.isSupplyGridNow(), 8000, token);
@@ -400,8 +393,7 @@ export class QuickSupply {
 
   private async typeZeroAndExitNumpad(token: number): Promise<void> {
     if (token !== this.runToken || !this.isNumpadOpen()) return;
-    await this.input.tapConfirmed(Key['0'], undefined, 110);
-    await this.input.tapConfirmed(Key.ENTER, undefined, 250);
+    await this.input.numpadZeroExit();
     await this.waitUntil(() => !this.isNumpadOpen(), 5000, token);
   }
 
@@ -535,5 +527,122 @@ export class QuickSupply {
     this.finishedAt = Date.now();
     this.note = `完成：${alignedCount}/${this.summaries.length} 艘達到水食 1:1 拉齊，本次共花費 ${this.lastMoneyDelta} 金（水免費）。可核對表格後返回港菜單。`;
     return true;
+  }
+
+  /**
+   * Fill 資材 (col 2) or 砲彈 (col 3) up to kernel buy limit (or given pct of kernel limit), INCREASE-ONLY.
+   * Uses the exact same hard guards as water/food run: buy numpad stack return '1FD9:7E25' only, live max from
+   * kernel 0xBAF2/prompt, non-buy keypad => type 0 & abort. Uses dual-hook numpadFillAndConfirm for exact digits.
+   */
+  async runSupplyColumn(kind: 'ammo' | 'lumber', scope: 'all' | 'flagship' = 'all', pct = 100): Promise<boolean> {
+    this.cancel();
+    const token = this.runToken;
+    const colIdx = kind === 'ammo' ? 3 : 2;
+    const kindName = kind === 'ammo' ? '砲彈' : '資材';
+    this.pct = pct;
+    this.scope = scope;
+    this.summaries = [];
+    this.lastMoneyDelta = null;
+    this.currentIdx = 0;
+    this.totalCount = 0;
+
+    const obs = this.obs;
+    if (!obs || !obs.armed || obs.exeBase <= 0) {
+      this.phase = 'error';
+      this.note = '觀測橋尚未就緒';
+      return false;
+    }
+    this.active = true;
+    this.phase = 'running';
+    this.note = `正在準備補充${kindName}（只增不減，全走「裝上」購買頁）…`;
+
+    if (!this.isSupplyGridNow()) {
+      if (this.menuCount() === 3 && this.menuOnStack() && this.getSnap().scene === 'harbor') {
+        await this.input.selectMenuItem(1, 3);
+        if (token !== this.runToken) return false;
+      }
+      const okOpen = await this.waitUntil(() => this.isSupplyGridNow(), 12_000, token);
+      if (!okOpen || token !== this.runToken) {
+        if (token === this.runToken) {
+          this.active = false;
+          this.phase = 'error';
+          this.note = `未能進入補給格窗，${kindName}補充未開始`;
+        }
+        return false;
+      }
+    }
+
+    const mc = this.menuCount();
+    const nRows = (mc - 4) >> 2;
+    if (nRows < 1 || nRows > 10) {
+      this.active = false;
+      this.phase = 'error';
+      this.note = `補給格數異常（mc=${mc}）`;
+      return false;
+    }
+    const rows: number[] = [];
+    if (scope === 'flagship') rows.push(0); else for (let r = 0; r < nRows; r++) rows.push(r);
+    this.totalCount = rows.length;
+    const moneyBefore = this.readMoney();
+    let okCells = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      if (token !== this.runToken) return false;
+      this.currentIdx = i + 1;
+      const row = rows[i];
+      this.note = `正在補充第 ${i + 1}/${rows.length} 艘船的${kindName}（列 ${colIdx}）…`;
+      const r = await this.execColumnCellFast(row, colIdx, pct, mc, token);
+      if (token !== this.runToken) return false;
+      if (r === 'safety_abort') {
+        this.active = false;
+        this.phase = 'error';
+        this.lastMoneyDelta = Math.max(0, moneyBefore - this.readMoney());
+        return false;
+      }
+      if (r === 'ok') okCells++;
+    }
+
+    this.lastMoneyDelta = Math.max(0, moneyBefore - this.readMoney());
+    this.active = false;
+    this.phase = 'done';
+    this.finishedAt = Date.now();
+    this.note = `完成${kindName}補充（${okCells}/${rows.length} 格已處理），共花費 ${this.lastMoneyDelta} 金（由內核計價與扣款）。`;
+    return true;
+  }
+
+  private async execColumnCellFast(row: number, col: number, pct: number, mc: number, token: number): Promise<'ok' | 'safety_abort' | 'fail'> {
+    if (token !== this.runToken || !this.isSupplyGridNow()) return 'fail';
+    const cell = row * 4 + col;
+    const moved = await this.moveGridCursor(cell, mc, token);
+    if (!moved || token !== this.runToken || !this.isSupplyGridNow() || this.cursorLive() !== cell) return 'fail';
+
+    await this.input.tapConfirmed(Key.ENTER, undefined, 260);
+    const opened = await this.waitUntil(() => this.isNumpadOpen(), 8000, token);
+    if (!opened || token !== this.runToken) return 'fail';
+    await sleep(240);
+
+    if (!this.hasStackReturn(0x1fd9, 0x7e25)) {
+      this.note = '偵測到非「裝上」購買鍵盤，已輸入 0 安全退出，未做任何裝卸';
+      await this.typeZeroAndExitNumpad(token);
+      return 'safety_abort';
+    }
+
+    const maxRam = this.readNumpadMax() ?? 0;
+    const finalQty = pct >= 100 ? maxRam : Math.max(0, Math.min(maxRam, Math.floor((maxRam * pct) / 100)));
+    if (finalQty <= 0) {
+      await this.input.numpadZeroExit();
+      await this.waitUntil(() => !this.isNumpadOpen(), 6000, token);
+      await this.waitUntil(() => this.isSupplyGridNow(), 6000, token);
+      return (token === this.runToken && this.isSupplyGridNow()) ? 'ok' : 'fail';
+    }
+    const ok = await this.input.numpadFillAndConfirm(finalQty, () => token === this.runToken && this.isNumpadOpen());
+    if (token !== this.runToken) return 'fail';
+    const closed = await this.waitUntil(() => !this.isNumpadOpen(), 6000, token);
+    if (!closed || !ok) {
+      if (this.isNumpadOpen()) await this.typeZeroAndExitNumpad(token);
+      return 'fail';
+    }
+    await this.waitUntil(() => this.isSupplyGridNow(), 8000, token);
+    return (token === this.runToken && this.isSupplyGridNow()) ? 'ok' : 'fail';
   }
 }

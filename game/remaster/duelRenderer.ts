@@ -63,7 +63,7 @@ export class DuelRenderer {
         return 'duel_e_slash';
       }
       // Enemy defending against player's attack
-      return duel.playerMove === 2 ? 'duel_e_dodge' : 'duel_e_parry';
+      return duel.enemyMove === 2 ? 'duel_e_dodge' : 'duel_e_parry';
     }
     return duel.isPlayerAttacking ? 'duel_e_parry' : 'duel_e_idle';
   }

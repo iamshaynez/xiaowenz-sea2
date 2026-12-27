@@ -7,17 +7,25 @@
  * movement). We never wipe innerHTML on timer/blink ticks.
  */
 import { Key } from '../kernel/boot';
-import { resolvePortraitAsset, OIL_CATALOG, sceneColorUrl, shipCardImageUrl, discoveryInfo, END_THEATER_SLIDES, doorIconImageUrl, keeperImageUrlForBlock, supplyIconImageUrl } from './assets';
+import { resolvePortraitAsset, OIL_CATALOG, sceneColorUrl, shipCardImageUrl, discoveryInfo, END_THEATER_SLIDES, doorIconImageUrl, keeperImageUrlForBlock, supplyIconImageUrl, goodsIconImageUrl, GOODS_ICON_NAMES } from './assets';
 import type { ActiveRoute } from './autoWalk';
 import type { InputGate } from './inputGate';
 import type { SeaCruiseState } from './seaPilot';
 import type { QuickSupplySnapshot } from './quickSupply';
 import type { WindSample } from './seaRenaissanceRenderer';
+import type { TradeRunner } from './tradeRunner';
+import { MARKET_CAT_NAMES } from './marketIntel';
+import type { SaveRunner } from './saveRunner';
+import type { SaveBackups, BackupListItem } from './saveBackups';
+import type { DialogueHistory } from './dialogueHistory';
+import { formatJournalTextHtml } from './dialogueHistory';
 import {
   CULTURE_NAMES,
   NATIONALITIES,
   SKILL_LABELS,
+  SKILL_TITLES,
   STAT_LABELS,
+  doorHoursText,
   compactMenuLabel,
   cultureAccentColor,
   facilityLabel,
@@ -28,11 +36,23 @@ import {
 
 export type DrawerTab = 'fleet' | 'party' | 'port';
 
+/** Write HUD row innerHTML only when its markup actually changed (no interactive buttons inside HUD text rows). */
+function updateHudRowHtml(el: HTMLElement, parts: string[]): void {
+  const html = parts.filter(Boolean).join('<span class="sea-dot">·</span>');
+  if (el.dataset.hudHtml !== html) {
+    el.dataset.hudHtml = html;
+    el.innerHTML = html;
+  }
+}
+
 export interface OverlayCallbacks {
   onQuickNavDoor: (door: TownDoor) => void;
   onStartHeroDirect?: (heroIndex: number) => void;
   onQuickSupplyRun?: (pct: number, scope: 'all' | 'flagship') => void;
   onQuickSupplyCancel?: () => void;
+  onOpenSeaMap?: () => void;
+  onToggleCruiseWeatherSkip?: () => void;
+  onSupplyColumnFill?: (kind: 'ammo' | 'lumber') => void;
   onInfoViewerRowSelect?: (absIndex: number) => void;
   onSupplyEsc?: () => void;
   onSupplyCell?: (cellIdx: number) => void;
@@ -387,6 +407,14 @@ export class UIOverlay {
     this.powerBtn.onclick = () => this.cb.onTogglePowerMode?.();
     this.controlStrip.appendChild(this.powerBtn);
 
+    const blTopBtn = document.createElement('button');
+    blTopBtn.className = 'ctrl-btn';
+    blTopBtn.id = 'ctrl-backlog-btn';
+    blTopBtn.textContent = '記錄';
+    blTopBtn.title = '查看對話記錄與航海見聞錄（重看剛才看過的原文）';
+    blTopBtn.onclick = () => this.setBacklogOpen(true);
+    this.controlStrip.appendChild(blTopBtn);
+
     const health = document.createElement('div');
     health.className = 'health-badge';
     this.healthDot = document.createElement('span');
@@ -435,7 +463,7 @@ export class UIOverlay {
 
   isDrawerAllowed(snap: ModelSnapshot): boolean {
     return this.bootCompleted && snap.armed && !snap.newGame && !snap.saveLoad && !snap.sessionEnd
-      && snap.scene !== 'title' && snap.scene !== 'story' && snap.scene !== 'duel'
+      && snap.scene !== 'title' && snap.scene !== 'story' && snap.scene !== 'duel' && snap.scene !== 'battle'
       && snap.scene !== 'new_game' && snap.hud.initialized;
   }
 
@@ -506,8 +534,10 @@ export class UIOverlay {
 
     const lostErr = snap.lost > 0;
     this.healthDot.className = 'health-dot' + (lostErr ? ' err' : !snap.armed ? ' warn' : '');
+    // Hide internal debug scene/fallback tags from normal players (keep health dot); show text only with ?debug=1
+    const debugOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('debug') === '1';
     const scLabel = snap.scene || 'boot';
-    const healthLabel = lostErr ? `${scLabel} lost:${snap.lost}` : `${scLabel}${snap.fallbackReason && snap.fallbackKind !== 'none' ? ' · ' + snap.fallbackReason : ''}`;
+    const healthLabel = !debugOn ? '' : (lostErr ? `${scLabel} lost:${snap.lost}` : `${scLabel}${snap.fallbackReason && snap.fallbackKind !== 'none' ? ' · ' + snap.fallbackReason : ''}`);
     if (this.healthText.textContent !== healthLabel) this.healthText.textContent = healthLabel;
     this.supplyOilActive = !!snap.supply;
 
@@ -519,6 +549,10 @@ export class UIOverlay {
       if (this.drawerEl) { this.drawerEl.remove(); this.drawerEl = null; }
     }
     this.renderInfoDrawer(snap);
+    this.renderMarketIntelModal(snap);
+    this.renderTradeRunPill();
+    this.renderBacklogModal(snap);
+    this.renderSaveBackupsModal(snap);
 
     if (snap.sessionEnd) {
       this.mountChildren([this.buildEndingTheater(snap)]);
@@ -623,7 +657,19 @@ export class UIOverlay {
               : snap.listPicker
                 ? this.buildListPicker(snap)
                 : this.buildGridPicker(snap);
-      if (w) nodes.push(w);
+      if (w) {
+        if (snap.listPicker) w.classList.toggle('lp-price-mode', !!snap.marketTrade?.priceListLive);
+        if (snap.gridPicker) {
+          const dock = !!(snap.marketTrade?.buyGridActive || snap.marketTrade?.sellGoodsGridLive);
+          w.classList.toggle('gp-side-docked', dock);
+          nodes.push(w);
+          if (snap.marketTrade?.buyGridActive) nodes.push(this.buildMarketBuySidePanel(snap));
+          else if (snap.marketTrade?.sellGoodsGridLive) nodes.push(this.buildMarketSellSidePanel(snap));
+        } else {
+          nodes.push(w);
+          if (snap.listPicker && snap.marketTrade?.priceListLive) nodes.push(this.buildMarketPriceBoard(snap));
+        }
+      }
       this.mountChildren(nodes);
       return;
     }
@@ -706,6 +752,7 @@ export class UIOverlay {
       }
       if (sidePanelsActive) {
         nodes.push(this.buildTownRail(snap));
+        if (snap.hud.portIndex < 130 && snap.scene === 'port') nodes.push(this.buildQuickSaveBar(snap));
         nodes.push(this.buildTownHint(snap, route));
       }
       if (snap.waitState.boxWaiting && !snap.yesNoPrompt) {
@@ -962,7 +1009,33 @@ export class UIOverlay {
 
       const foot = document.createElement('div');
       foot.className = 'sp-foot';
-      foot.textContent = '點數量格由原版開數量鍵盤：水免費，食物與資材/砲彈由原版按港價計費。「卸下」請先切到卸下模式再點格（取消輸入最小允許值安全無變動）。';
+      const ftTxt = document.createElement('div');
+      ftTxt.className = 'sp-foot-text';
+      ftTxt.textContent = '點數量格由原版開數量鍵盤：水免費，食物與資材/砲彈由原版按港價計費。「卸下」請先切到卸下模式再點格。';
+      const exBar = document.createElement('div');
+      exBar.className = 'sp-extra-bar';
+      const fa = document.createElement('button');
+      fa.type = 'button';
+      fa.id = 'sp-fill-ammo';
+      fa.className = 'mbs-mini-btn';
+      fa.textContent = '補滿砲彈';
+      fa.title = '走內核「裝上」購買頁把各船砲彈補到內核允許上限（只增不減，彈藥收費由內核計價扣款）';
+      fa.onclick = () => { if (!this.currentQsActive()) this.cb.onSupplyColumnFill?.('ammo'); };
+      const fl = document.createElement('button');
+      fl.type = 'button';
+      fl.id = 'sp-fill-lumber';
+      fl.className = 'mbs-mini-btn';
+      fl.textContent = '補滿資材';
+      fl.title = '走內核「裝上」購買頁補資材到內核允許上限（只增不減，收費由內核計價扣款）';
+      fl.onclick = () => { if (!this.currentQsActive()) this.cb.onSupplyColumnFill?.('lumber'); };
+      const scopeNote = document.createElement('span');
+      scopeNote.className = 'sp-scope-note';
+      scopeNote.textContent = '範圍跟隨上方快速補給（全艦隊/僅旗艦）';
+      exBar.append(fa, fl, scopeNote);
+      const bal = document.createElement('div');
+      bal.className = 'sp-balance-line';
+      bal.dataset.spBalance = '1';
+      foot.append(ftTxt, exBar, bal);
 
       panel.append(head, modeBar, tableWrap, foot);
       return panel;
@@ -1045,6 +1118,39 @@ export class UIOverlay {
         const dis = qa || row.cap <= 0;
         if (b.disabled !== dis) b.disabled = dis;
         b.classList.toggle('selected', !qa && idx === sp.cursor);
+      });
+    });
+    const ammoB = el.querySelector<HTMLButtonElement>('#sp-fill-ammo');
+    const lumB = el.querySelector<HTMLButtonElement>('#sp-fill-lumber');
+    const colDis = qa || sp.mode !== 0;
+    if (ammoB) ammoB.disabled = colDis;
+    if (lumB) lumB.disabled = colDis;
+    const balEl = el.querySelector<HTMLElement>('[data-sp-balance]');
+    if (balEl) {
+      const mins = sp.rows.map((r) => ({ name: r.name, w: r.water, f: r.food }));
+      const zeroish = mins.filter((r) => r.w === 0 || r.f === 0 || Math.min(r.w, r.f) < 5);
+      const fleetMinDur = snap.fleet.length > 0 ? Math.min(...snap.fleet.map((f) => f.durability)) : 100;
+      const ammoTot = sp.rows.reduce((a, r) => a + r.ammo, 0);
+      const lumTot = sp.rows.reduce((a, r) => a + r.lumber, 0);
+      let line = `資材共 ${lumTot} · 砲彈共 ${ammoTot} · 艦隊最低耐久 ${fleetMinDur}%`;
+      if (zeroish.length > 0) {
+        line += ` · ⚠ 缺水/缺糧警報：${zeroish.map((r) => `${r.name}(水${r.w}/食${r.f})`).join('、')}`;
+      } else if (mins.length > 0) {
+        const mw = Math.min(...mins.map((r) => r.w)), mf = Math.min(...mins.map((r) => r.f));
+        line += ` · 各船最低水 ${mw} / 食 ${mf} 桶`;
+      }
+      if (balEl.textContent !== line) balEl.textContent = line;
+      balEl.classList.toggle('warn', zeroish.length > 0);
+    }
+    // Highlight water/food cells with critically low buckets (<5) in subtle amber so per-ship imbalance is visible
+    el.querySelectorAll<HTMLElement>('.sp-item-row').forEach((rowEl) => {
+      const rIdx = Number(rowEl.dataset.row || -1);
+      const r = sp.rows[rIdx];
+      if (!r) return;
+      rowEl.querySelectorAll<HTMLButtonElement>('.sp-cell').forEach((cb) => {
+        const col = Number(cb.dataset.col || -1);
+        const low = (col === 0 && r.water < 5) || (col === 1 && r.food < 5);
+        cb.classList.toggle('sp-low-supply', low);
       });
     });
     return el;
@@ -1282,6 +1388,14 @@ export class UIOverlay {
           const card = document.createElement('div');
           card.className = 'info-card';
           const durCls = s.durability >= 70 ? 'green' : s.durability >= 40 ? 'gold' : 'red';
+          const cargoPct = s.cargoCap > 0 ? Math.min(100, Math.round((s.cargoUsed / s.cargoCap) * 100)) : 0;
+          const goodsHtml = s.goods && s.goods.length > 0
+            ? `<div class="ship-goods-row">${s.goods.map((g) => {
+                const ico = g.goodsId < 46 ? goodsIconImageUrl(g.goodsId) : null;
+                const nm = g.goodsId < 46 ? (GOODS_ICON_NAMES[g.goodsId] ?? `商品${g.goodsId}`) : `貨物${g.goodsId}`;
+                return `<span class="ship-goods-chip" title="${escHtml(nm)} ×${g.qty}">${ico ? `<img src="${ico}" alt="" style="width:20px;height:20px;vertical-align:middle;margin-right:2px;">` : ''}${escHtml(nm)} ×${g.qty}</span>`;
+              }).join('')}</div>`
+            : '<div class="info-card-meta" style="margin-top:4px;">貨艙無貿易商品</div>';
           card.innerHTML = `
             <div class="info-card-head">
               <span class="info-card-title">#${s.slot + 1} ${escHtml(s.name)}</span>
@@ -1289,6 +1403,7 @@ export class UIOverlay {
             </div>
             <img class="fleet-ship-thumb" src="${shipCardImageUrl(s.shipType)}" alt="" />
             <div class="stat-row"><span>耐久度</span><div class="stat-bar-bg"><div class="stat-bar-fill ${durCls}" style="width:${s.durability}%"></div></div><span>${s.durability}%</span></div>
+            <div class="stat-row"><span>艙位</span><div class="stat-bar-bg"><div class="stat-bar-fill gold" style="width:${cargoPct}%"></div></div><span>${s.cargoUsed}/${s.cargoCap}</span></div>
             <div class="supply-pills">
               <div class="supply-pill"><span>水手</span><span>${s.crew}</span></div>
               <div class="supply-pill"><span>火炮</span><span>${s.guns}</span></div>
@@ -1297,6 +1412,7 @@ export class UIOverlay {
               <div class="supply-pill"><span>糧食</span><span>${s.food}</span></div>
               <div class="supply-pill"><span>木材</span><span>${s.lumber}</span></div>
             </div>
+            ${goodsHtml}
           `;
           grid.appendChild(card);
         }
@@ -1316,7 +1432,7 @@ export class UIOverlay {
         }).join('');
         const skillPills = SKILL_LABELS.map((sl, idx) => {
           const has = (m.skillsMask & (0x10 >> idx)) !== 0;
-          return `<span class="skill-pill${has ? ' has' : ''}">${sl}</span>`;
+          return `<span class="skill-pill${has ? ' has' : ''}" title="${escHtml(SKILL_TITLES[idx] ?? sl)}">${sl}</span>`;
         }).join('');
         card.innerHTML = `
           <div class="info-card-head">
@@ -1366,7 +1482,7 @@ export class UIOverlay {
 
       const navCard = document.createElement('div');
       navCard.className = 'info-card';
-      navCard.innerHTML = `<div class="info-card-head"><span class="info-card-title">城內設施快速導覽</span><span class="info-card-meta">真實步行前往</span></div>`;
+      navCard.innerHTML = `<div class="info-card-head"><span class="info-card-title">城內設施快速導覽</span><span class="info-card-meta">點選立即前往（門劇情由內核執行）</span></div>`;
       const doorList = document.createElement('div');
       doorList.className = 'port-door-list';
       for (const d of this.sortDoors(snap.town?.doors ?? [])) {
@@ -1374,7 +1490,7 @@ export class UIOverlay {
         row.className = 'port-door-row';
         const statusTxt = d.isSecretHour ? '密商' : d.isOpen ? '營業中' : '打烊';
         const dotCls = d.isSecretHour ? 'door-dot secret' : d.isOpen ? 'door-dot' : 'door-dot closed';
-        row.innerHTML = `<span style="display:flex;align-items:center;gap:6px;"><span class="${dotCls}"></span>${escHtml(d.name)} <span class="info-card-meta">${statusTxt}</span></span>`;
+        row.innerHTML = `<span style="display:flex;align-items:center;gap:6px;"><span class="${dotCls}"></span>${escHtml(d.name)} <span class="info-card-meta">${statusTxt} · ${escHtml(doorHoursText(d.doorId))}</span></span>`;
         if (snap.scene === 'port') {
           const go = document.createElement('button');
           go.className = 'port-go-btn';
@@ -1765,6 +1881,8 @@ export class UIOverlay {
         // Delegate directly to selectMenuItem: it validates LIVE DGROUP menu_count, disabled mask and menu_loop
         // presence itself -- never drop a click via a stale closure expectedCount or cached snapshot.
         const liveIdx = Number(btn.dataset.menuIndex ?? String(idx));
+        const lbl = (btn.querySelector('.menu-item-label')?.textContent || btn.textContent || '').replace(/[▸\s]/g, '');
+        if (this.lastSnap?.scene === 'battle' && lbl.includes('攻擊')) this.lastBattleAttackAt = Date.now();
         void this.input.selectMenuItem(liveIdx);
       };
       list.appendChild(btn);
@@ -2601,6 +2719,11 @@ export class UIOverlay {
       prompt.className = 'np-prompt';
       box.appendChild(prompt);
 
+      const ctxBar = document.createElement('div');
+      ctxBar.className = 'np-context-bar';
+      ctxBar.style.display = 'none';
+      box.appendChild(ctxBar);
+
       const echoWrap = document.createElement('div');
       echoWrap.className = 'np-echo-wrap';
       const goldImg = document.createElement('img');
@@ -2654,6 +2777,60 @@ export class UIOverlay {
       grid.append(clearBtn, zeroBtn, okBtn);
       box.appendChild(grid);
 
+      const quickRow = document.createElement('div');
+      quickRow.className = 'np-quick-row';
+      const maxB = document.createElement('button');
+      maxB.type = 'button';
+      maxB.id = 'np-max-btn';
+      maxB.className = 'np-quick-btn';
+      maxB.textContent = 'MAX';
+      maxB.title = '原版鍵盤原生填上限鍵（PageUp -> 0x3F），填入後可自行核對再按確定';
+      maxB.onclick = () => { runKeyBusy(maxB, this.input.numpadMaxFill()); };
+      const maxOkB = document.createElement('button');
+      maxOkB.type = 'button';
+      maxOkB.id = 'np-max-confirm-btn';
+      maxOkB.className = 'np-quick-btn primary';
+      maxOkB.textContent = 'MAX並確認';
+      maxOkB.title = '一次填入內核允許上限並立即確認（存取款全額、全買、全賣）';
+      maxOkB.onclick = () => { runConfirmBusy(this.input.numpadMaxConfirm()); };
+      quickRow.append(maxB, maxOkB);
+      for (const [lbl, delta] of [['-10', -10], ['-1', -1], ['+1', 1], ['+10', 10]] as Array<[string, number]>) {
+        const sb = document.createElement('button');
+        sb.type = 'button';
+        sb.className = 'np-quick-btn np-step-btn';
+        sb.dataset.delta = String(delta);
+        sb.textContent = lbl;
+        sb.onclick = () => {
+          const echoTxt = box.querySelector('#numpad-echo')?.textContent || '0';
+          runKeyBusy(sb, this.input.numpadAdjust(echoTxt, delta));
+        };
+        quickRow.appendChild(sb);
+      }
+      box.appendChild(quickRow);
+
+      const hgRow = document.createElement('div');
+      hgRow.className = 'np-haggle-row';
+      hgRow.style.display = 'none';
+      const addHg = (id: string, label: string, k: 'counter' | 'pct95' | 'pct90' | 'askMax') => {
+        const hb = document.createElement('button');
+        hb.type = 'button';
+        hb.id = id;
+        hb.className = 'np-quick-btn';
+        hb.textContent = label;
+        hb.onclick = () => {
+          if (!this.tradeRunner || !this.tradeRunner.isRunningNow()) {
+            if (this.tradeRunner) this.tradeRunner.haggleQuickFill(k);
+            else if (k === 'askMax') void this.input.numpadMaxFill();
+          }
+        };
+        hgRow.appendChild(hb);
+      };
+      addHg('np-hg-counter', '老闆還價', 'counter');
+      addHg('np-hg-95', '還價95折', 'pct95');
+      addHg('np-hg-90', '還價9折', 'pct90');
+      addHg('np-hg-ask', '按原價', 'askMax');
+      box.appendChild(hgRow);
+
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.id = 'np-cancel-btn';
@@ -2692,6 +2869,31 @@ export class UIOverlay {
     const eTxt = np.echo !== '' ? np.echo : '0';
     if (echo && echo.textContent !== eTxt) echo.textContent = eTxt;
     this.renderSubKeeperThumb(el.querySelector('.lp-keeper-slot'), np.keeperBlock);
+    const ctxBar = el.querySelector<HTMLElement>('.np-context-bar');
+    if (ctxBar) {
+      let ctxt = np.contextLabel || '';
+      const uEcho = Number(String(eTxt).replace(/\D/g, '')) || 0;
+      if (np.contextUnitPrice !== null && np.contextUnitPrice !== undefined && uEcho >= 0) {
+        ctxt += ` · 預估${np.contextLabel && np.contextLabel.startsWith('賣出') ? '回款' : '貨款'}約 ${formatMoney(Math.round(np.contextUnitPrice * uEcho))}`;
+      }
+      ctxBar.style.display = ctxt ? '' : 'none';
+      if (ctxBar.textContent !== ctxt) ctxBar.textContent = ctxt;
+    }
+    const hgRow = el.querySelector<HTMLElement>('.np-haggle-row');
+    if (hgRow) {
+      const inHg = !!this.lastSnap?.marketTrade?.haggleNumpadLive;
+      hgRow.style.display = inHg ? 'flex' : 'none';
+      const counter = np.haggleCounterOffer ?? this.lastSnap?.marketTrade?.haggleCounterOffer ?? null;
+      const cBtn = hgRow.querySelector<HTMLButtonElement>('#np-hg-counter');
+      if (cBtn) {
+        cBtn.disabled = counter === null;
+        cBtn.textContent = counter !== null ? `老闆還價 ${counter}` : '老闆未還價';
+      }
+      const c95 = hgRow.querySelector<HTMLButtonElement>('#np-hg-95');
+      const c90 = hgRow.querySelector<HTMLButtonElement>('#np-hg-90');
+      if (c95) c95.disabled = counter === null;
+      if (c90) c90.disabled = counter === null;
+    }
   }
 
   private buildGridPicker(snap: ModelSnapshot): HTMLElement {
@@ -2997,13 +3199,13 @@ export class UIOverlay {
         minus.className = 'ratio-btn ratio-minus';
         minus.textContent = '−';
         minus.title = '減少（真鍵移動光標後確認一次）';
-        minus.onclick = () => { const c = Number(minus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCell(c); };
+        minus.onclick = () => { const c = Number(minus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCellQueued(c); };
         const plus = document.createElement('button');
         plus.type = 'button';
         plus.className = 'ratio-btn ratio-plus';
         plus.textContent = '＋';
         plus.title = '增加（真鍵移動光標後確認一次）';
-        plus.onclick = () => { const c = Number(plus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCell(c); };
+        plus.onclick = () => { const c = Number(plus.dataset.c ?? '-1'); if (c >= 0) void this.input.selectGridCellQueued(c); };
 
         // Order: label | minus | bar+detail | plus
         row.append(lbl, minus, trackWrap, plus);
@@ -3077,7 +3279,7 @@ export class UIOverlay {
         btn.type = 'button';
         btn.className = 'env-toggle-btn';
         btn.dataset.c = String(c);
-        btn.onclick = () => { const ci = Number(btn.dataset.c ?? c); void this.input.selectGridCell(ci); };
+        btn.onclick = () => { const ci = Number(btn.dataset.c ?? c); void this.input.selectGridCellQueued(ci); };
         row.append(lbl, btn);
         list.appendChild(row);
       };
@@ -3097,7 +3299,7 @@ export class UIOverlay {
         minus.type = 'button';
         minus.className = 'env-step-btn env-minus';
         minus.textContent = '−';
-        minus.onclick = () => { const ci = Number(row.dataset.minC ?? minusC); void this.input.selectGridCell(ci); };
+        minus.onclick = () => { const ci = Number(row.dataset.minC ?? minusC); void this.input.selectGridCellQueued(ci); };
         const track = document.createElement('div');
         track.className = 'ratio-track env-track';
         const fill = document.createElement('div');
@@ -3109,7 +3311,7 @@ export class UIOverlay {
         plus.type = 'button';
         plus.className = 'env-step-btn env-plus';
         plus.textContent = '＋';
-        plus.onclick = () => { const ci = Number(row.dataset.maxC ?? plusC); void this.input.selectGridCell(ci); };
+        plus.onclick = () => { const ci = Number(row.dataset.maxC ?? plusC); void this.input.selectGridCellQueued(ci); };
         row.append(lbl, minus, track, val, plus);
         list.appendChild(row);
       };
@@ -3195,6 +3397,24 @@ export class UIOverlay {
     const escBtn = el.querySelector<HTMLElement>('.menu-esc-btn');
     const wantEscDisp = isBlackjackRound ? 'none' : '';
     if (escBtn && escBtn.style.display !== wantEscDisp) escBtn.style.display = wantEscDisp;
+    // Market 行情羅盤 entry button (single persistent child on cached node; display toggled in place)
+    if (!el.querySelector('#facility-market-intel-btn')) {
+      const ib = document.createElement('button');
+      ib.type = 'button';
+      ib.id = 'facility-market-intel-btn';
+      ib.className = 'town-drawer-btn facility-intel-btn';
+      ib.textContent = '行情羅盤 · 買賣助手';
+      ib.style.marginTop = '6px';
+      ib.style.width = '100%';
+      ib.onclick = () => this.setMarketIntelOpen(true, 'port');
+      el.appendChild(ib);
+    }
+    const fib = el.querySelector<HTMLElement>('#facility-market-intel-btn');
+    if (fib) {
+      const itemsC = snap.menu.items.map((x) => x.replace(/\s+/g, ''));
+      const showIb = snap.scene === 'market' && snap.menu.count === 4 && (itemsC.some((t) => t.includes('物價')) || itemsC.some((t) => t.includes('買進')));
+      fib.style.display = showIb ? '' : 'none';
+    }
     this.updateMenuButtonStates(el, snap);
     return el;
   }
@@ -3212,6 +3432,11 @@ export class UIOverlay {
       const prompt = document.createElement('div');
       prompt.className = 'yesno-prompt';
       prompt.textContent = text;
+      const extraTag = document.createElement('div');
+      extraTag.className = 'yesno-extra-tag';
+      extraTag.style.display = 'none';
+      bar.appendChild(prompt);
+      bar.appendChild(extraTag);
       const row = document.createElement('div');
       row.className = 'yesno-buttons';
       const yes = document.createElement('button');
@@ -3224,17 +3449,1094 @@ export class UIOverlay {
       no.id = 'btn-yesno-no';
       no.textContent = '否';
       no.onclick = () => void this.input.selectMenuItem(1, 2);
-      row.append(yes, no);
-      bar.append(prompt, row);
+      const qc = document.createElement('button');
+      qc.className = 'setup-btn yesno-btn yesno-quote-cancel';
+      qc.id = 'btn-quote-cancel';
+      qc.style.display = 'none';
+      qc.textContent = '放棄不買（輸 0 退出）';
+      qc.onclick = () => {
+        if (!this.tradeRunner || this.tradeRunner.isRunningNow()) return;
+        void this.tradeRunner.declineQuoteSafely();
+      };
+      row.append(yes, no, qc);
+      bar.appendChild(row);
       return bar;
     });
     const promptEl = el.querySelector('.yesno-prompt');
     if (promptEl && promptEl.textContent !== text) promptEl.textContent = text;
+    const mt = snap.marketTrade;
+    const qLive = !!mt?.quoteLive;
+    const yesB = el.querySelector<HTMLButtonElement>('#btn-yesno-yes');
+    const noB = el.querySelector<HTMLButtonElement>('#btn-yesno-no');
+    const qcB = el.querySelector<HTMLButtonElement>('#btn-quote-cancel');
+    const tag = el.querySelector<HTMLElement>('.yesno-extra-tag');
+    if (yesB) {
+      const yTxt = qLive ? '按價買入（是）' : '是';
+      if (yesB.textContent !== yTxt) yesB.textContent = yTxt;
+    }
+    if (noB) {
+      const nTxt = qLive ? '議價砍價（否）' : '否';
+      if (noB.textContent !== nTxt) noB.textContent = nTxt;
+    }
+    if (qcB) {
+      const d = qLive ? '' : 'none';
+      if (qcB.style.display !== d) qcB.style.display = d;
+      const dis = !!(this.tradeRunner && this.tradeRunner.isRunningNow());
+      if (qcB.disabled !== dis) qcB.disabled = dis;
+    }
+    if (tag) {
+      if (qLive && mt) {
+        const parts: string[] = [];
+        if (mt.merchantFlavorText) parts.push(`掌櫃：${mt.merchantFlavorText}`);
+        if (mt.taxFree === true) parts.push('免稅證 ✓');
+        else if (mt.taxFree === false) parts.push('含 20% 購買稅');
+        const h = parts.join(' · ');
+        tag.style.display = h ? '' : 'none';
+        if (tag.textContent !== h) tag.textContent = h;
+        tag.dataset.mood = mt.merchantFlavorMood || '';
+      } else {
+        tag.style.display = 'none';
+      }
+    }
     const selIdx = this.pinnedMenuCursor(snap);
     el.querySelector('#btn-yesno-yes')?.classList.toggle('selected', selIdx === 0);
     el.querySelector('#btn-yesno-no')?.classList.toggle('selected', selIdx === 1);
     return el;
   }
+
+  private tradeRunner: TradeRunner | null = null;
+  private cruiseSkipEnabled = false;
+  private cruiseSkipNotes: string[] = [];
+  private lastSeaNoticeText = '';
+  private lastSeaNoticeAt = 0;
+  battlePendingHex: { col: number; row: number } | null = null;
+  private lastBattleAttackAt = -100000;
+
+  setCruiseSkipState(enabled: boolean, notes: string[]): void {
+    this.cruiseSkipEnabled = enabled;
+    this.cruiseSkipNotes = notes.slice();
+  }
+
+  getQuickSupplyScopePref(): 'all' | 'flagship' {
+    return this.qsScopeAll ? 'all' : 'flagship';
+  }
+  private marketIntelOpen = false;
+  private marketIntelTab: 'port' | 'ledger' | 'tips' = 'port';
+  private marketIntelEl: HTMLElement | null = null;
+  private marketPriceBoardFilterCat = -1;
+  private cartDraft = new Map<number, number>();
+  crossPortProvider: ((cat: number) => string) | null = null;
+  private miSelectedCat = 0;
+
+  setTradeController(tr: TradeRunner | null): void { this.tradeRunner = tr; }
+
+  isMarketIntelOpen(): boolean {
+    return this.marketIntelOpen && !!this.marketIntelEl && this.marketIntelEl.style.display !== 'none';
+  }
+
+  setMarketIntelOpen(open: boolean, tab?: 'port' | 'ledger' | 'tips' | 'cross'): void {
+    this.marketIntelOpen = !!open;
+    if (tab === 'port') this.marketIntelTab = 'port';
+    else if (tab === 'ledger' || tab === 'cross') this.marketIntelTab = 'ledger';
+    else if (tab === 'tips') this.marketIntelTab = 'tips';
+    if (!open && this.marketIntelEl) this.marketIntelEl.style.display = 'none';
+  }
+
+  private renderTradeRunPill(): void {
+    const tr = this.tradeRunner;
+    const st = tr ? tr.getState() : null;
+    let pill = document.getElementById('trade-run-pill') as HTMLElement | null;
+    if (!st || st.phase !== 'running') {
+      if (pill) pill.style.display = 'none';
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'trade-run-pill';
+      pill.className = 'brass-panel';
+      pill.style.pointerEvents = 'auto';
+      const note = document.createElement('div');
+      note.className = 'trp-note';
+      const foot = document.createElement('div');
+      foot.className = 'trp-foot';
+      const prog = document.createElement('span');
+      prog.className = 'trp-prog';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.id = 'trade-run-cancel-btn';
+      cancel.textContent = '中止';
+      cancel.onclick = () => tr?.cancel();
+      foot.append(prog, cancel);
+      pill.append(note, foot);
+      (this.root.parentElement || document.body).appendChild(pill);
+    }
+    pill.style.display = '';
+    const n = pill.querySelector('.trp-note');
+    const t = st.note || '執行中…';
+    if (n && n.textContent !== t) n.textContent = t;
+    const pg = pill.querySelector('.trp-prog');
+    const pt = `${st.progress}% · 按物理鍵或點中止即停`;
+    if (pg && pg.textContent !== pt) pg.textContent = pt;
+  }
+
+  private buildMarketBuySidePanel(snap: ModelSnapshot): HTMLElement {
+    const buyGoods = snap.marketTrade?.buyGoods ?? [];
+    const goodsSig = buyGoods.map((g) => `${g.index}:${g.goodsId}`).join(',');
+    const el = this.section('marketBuySide', `marketBuySide|${goodsSig}`, () => {
+      const box = document.createElement('div');
+      box.id = 'market-buy-side';
+      box.className = 'brass-panel sub-oil-panel mbs-panel';
+      box.style.pointerEvents = 'auto';
+
+      const head = document.createElement('div');
+      head.className = 'mbs-head';
+      head.innerHTML = '<strong>買進購物車</strong>';
+      const swBtn = document.createElement('button');
+      swBtn.type = 'button';
+      swBtn.id = 'mb-switch-sell';
+      swBtn.className = 'mbs-mini-btn';
+      swBtn.textContent = '切去賣出 →';
+      swBtn.onclick = () => { if (this.tradeRunner && !this.tradeRunner.isRunningNow()) void this.tradeRunner.switchMarketMode('sell'); };
+      head.appendChild(swBtn);
+      box.appendChild(head);
+
+      const optRow = document.createElement('div');
+      optRow.className = 'mbs-opt-row';
+      const foldB = document.createElement('button');
+      foldB.type = 'button';
+      foldB.id = 'mb-autofold-toggle';
+      foldB.className = 'mbs-link-btn';
+      foldB.onclick = () => this.tradeRunner?.setAutoFoldInfoBoxes(!this.tradeRunner.isAutoFoldEnabled());
+      optRow.appendChild(foldB);
+      const intelB = document.createElement('button');
+      intelB.type = 'button';
+      intelB.id = 'mb-open-intel';
+      intelB.className = 'mbs-link-btn';
+      intelB.textContent = '行情羅盤';
+      intelB.onclick = () => this.setMarketIntelOpen(true, 'port');
+      optRow.appendChild(intelB);
+      box.appendChild(optRow);
+
+      const taxLine = document.createElement('div');
+      taxLine.className = 'mbs-tax-line';
+      box.appendChild(taxLine);
+
+      const rowsWrap = document.createElement('div');
+      rowsWrap.className = 'mbs-rows';
+      for (const bg of buyGoods) {
+        const gid = bg.goodsId;
+        const r = document.createElement('div');
+        r.className = 'mbs-row';
+        r.dataset.gid = String(gid);
+        const info = document.createElement('div');
+        info.className = 'mbs-info';
+        const img = document.createElement('img');
+        img.className = 'mbs-ico';
+        img.alt = '';
+        if (gid < 46) img.src = goodsIconImageUrl(gid)!;
+        const nm = document.createElement('span');
+        nm.className = 'mbs-name';
+        nm.textContent = gid < 46 ? GOODS_ICON_NAMES[gid] : `商品${gid}`;
+        const pr = document.createElement('span');
+        pr.className = 'mbs-price';
+        info.append(img, nm, pr);
+        const ctr = document.createElement('div');
+        ctr.className = 'mbs-ctrl';
+        const qv = document.createElement('span');
+        qv.className = 'mbs-qty';
+        ctr.appendChild(qv);
+        for (const [lbl, d] of [['-10', -10], ['-1', -1], ['+1', 1], ['+10', 10]] as Array<[string, number]>) {
+          const sb = document.createElement('button');
+          sb.type = 'button';
+          sb.className = 'mbs-step';
+          sb.textContent = lbl;
+          sb.onclick = () => {
+            const cur = this.cartDraft.get(gid) || 0;
+            this.cartDraft.set(gid, Math.max(0, Math.min(99999, cur + d)));
+          };
+          ctr.appendChild(sb);
+        }
+        r.append(info, ctr);
+        rowsWrap.appendChild(r);
+      }
+      box.appendChild(rowsWrap);
+
+      const foot = document.createElement('div');
+      foot.className = 'mbs-foot';
+      const clearB = document.createElement('button');
+      clearB.type = 'button';
+      clearB.id = 'mc-clear-cart';
+      clearB.textContent = '清空清單';
+      clearB.onclick = () => { this.cartDraft.clear(); };
+      const runB = document.createElement('button');
+      runB.type = 'button';
+      runB.id = 'mc-run-buy-cart';
+      runB.className = 'mbs-primary-btn';
+      runB.textContent = '一鍵採購';
+      runB.onclick = () => {
+        if (!this.tradeRunner || this.tradeRunner.isRunningNow()) return;
+        const items: Array<{ goodsId: number; qty: number }> = [];
+        for (const [gid, qty] of this.cartDraft.entries()) if (qty > 0) items.push({ goodsId: gid, qty });
+        if (!items.length) return;
+        this.cartDraft.clear();
+        void this.tradeRunner.buyCart(items);
+      };
+      foot.append(clearB, runB);
+      box.appendChild(foot);
+
+      const status = document.createElement('div');
+      status.className = 'mbs-status';
+      box.appendChild(status);
+      return box;
+    });
+
+    const cellsByIdx = new Map<number, { price?: number; text: string }>();
+    for (const c of snap.gridPicker?.cells || []) cellsByIdx.set(c.index, c);
+    el.querySelectorAll<HTMLElement>('.mbs-row').forEach((r) => {
+      const gid = Number(r.dataset.gid);
+      const bg = buyGoods.find((g) => g.goodsId === gid);
+      const cell = bg ? cellsByIdx.get(bg.index) : undefined;
+      const pr = r.querySelector<HTMLElement>('.mbs-price');
+      if (pr) {
+        const pt = cell && cell.price !== undefined ? `@${cell.price}` : '';
+        if (pr.textContent !== pt) pr.textContent = pt;
+      }
+      const q = r.querySelector<HTMLElement>('.mbs-qty');
+      if (q) {
+        const qt = String(this.cartDraft.get(gid) || 0);
+        if (q.textContent !== qt) q.textContent = qt;
+        q.classList.toggle('nonzero', qt !== '0');
+      }
+    });
+    const mt = snap.marketTrade;
+    const taxLine = el.querySelector<HTMLElement>('.mbs-tax-line');
+    if (taxLine) {
+      const taxTxt = mt?.taxFree === true ? '持免稅證：免 20% 購買稅' : mt?.taxFree === false ? '購買稅 +20%（內核已計入單價）' : '稅則由內核自動計入單價';
+      if (taxLine.textContent !== taxTxt) taxLine.textContent = taxTxt;
+    }
+    const foldB = el.querySelector<HTMLButtonElement>('#mb-autofold-toggle');
+    if (foldB) {
+      const on = this.tradeRunner ? this.tradeRunner.isAutoFoldEnabled() : true;
+      const ft = `略過稅則/客套框：${on ? '開' : '關'}`;
+      if (foldB.textContent !== ft) foldB.textContent = ft;
+    }
+    const runB = el.querySelector<HTMLButtonElement>('#mc-run-buy-cart');
+    const st = this.tradeRunner ? this.tradeRunner.getState() : null;
+    const running = !!st && st.phase === 'running';
+    let totalQ = 0;
+    for (const q of this.cartDraft.values()) totalQ += q;
+    if (runB) {
+      runB.disabled = running || totalQ === 0;
+      const bt = totalQ > 0 ? `一鍵採購（${totalQ}件）` : '一鍵採購';
+      if (runB.textContent !== bt) runB.textContent = bt;
+    }
+    const swBtn = el.querySelector<HTMLButtonElement>('#mb-switch-sell');
+    if (swBtn) swBtn.disabled = running;
+    const status = el.querySelector<HTMLElement>('.mbs-status');
+    if (status) {
+      let html = '';
+      if (st && st.phase !== 'idle' && st.kind !== 'autoFold') {
+        const resHtml = st.results.length > 0
+          ? `<div class="mbs-res-list">${st.results.slice(-5).map((r) => `<div>${escHtml(r.name)}：${r.done}/${r.requested}${r.note ? ' · ' + escHtml(r.note) : ''}</div>`).join('')}</div>`
+          : '';
+        html = `<div class="mbs-status-line">${escHtml(st.note)}</div>${resHtml}`;
+      } else {
+        html = '<div class="mbs-hint-sm">點左側商品走原流程；這裡配量後可一鍵買多種（全程真鍵，金幣艙位由內核判）。</div>';
+      }
+      if (status.dataset.mbsHtml !== html) { status.dataset.mbsHtml = html; status.innerHTML = html; }
+    }
+    return el;
+  }
+
+  private buildMarketSellSidePanel(snap: ModelSnapshot): HTMLElement {
+    const cells = snap.gridPicker?.cells || [];
+    const cellSig = cells.map((c) => `${c.index}:${c.goodsId ?? c.text}`).join(',');
+    const el = this.section('marketSellSide', `marketSellSide|${cellSig}`, () => {
+      const box = document.createElement('div');
+      box.id = 'market-sell-side';
+      box.className = 'brass-panel sub-oil-panel mss-panel';
+      box.style.pointerEvents = 'auto';
+      const head = document.createElement('div');
+      head.className = 'mbs-head';
+      head.innerHTML = '<strong>賣出助手</strong>';
+      const swB = document.createElement('button');
+      swB.type = 'button';
+      swB.id = 'ms-switch-buy';
+      swB.className = 'mbs-mini-btn';
+      swB.textContent = '切去買進 →';
+      swB.onclick = () => { if (this.tradeRunner && !this.tradeRunner.isRunningNow()) void this.tradeRunner.switchMarketMode('buy'); };
+      head.appendChild(swB);
+      box.appendChild(head);
+
+      const hint = document.createElement('div');
+      hint.className = 'mbs-hint-sm';
+      hint.textContent = '點左側貨品行輸量（小鍵盤可按 MAX 填上限）；下方「全賣此貨」兩次點擊確認後由宏跨船賣出該商品全部持貨。';
+      box.appendChild(hint);
+
+      const list = document.createElement('div');
+      list.className = 'mss-list';
+      for (const c of cells) {
+        const gid = c.goodsId ?? -1;
+        const row = document.createElement('div');
+        row.className = 'mss-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'mss-lbl';
+        lbl.textContent = c.text;
+        row.appendChild(lbl);
+        if (gid >= 0) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'mss-sell-btn';
+          b.dataset.gid = String(gid);
+          b.textContent = '全賣此貨';
+          b.onclick = () => {
+            const now = Date.now();
+            const armedUntil = Number(b.dataset.armUntil || 0);
+            if (now > armedUntil) {
+              el.querySelectorAll<HTMLButtonElement>('.mss-sell-btn').forEach((ob) => { delete ob.dataset.armUntil; });
+              b.dataset.armUntil = String(now + 3200);
+              return;
+            }
+            delete b.dataset.armUntil;
+            if (this.tradeRunner && !this.tradeRunner.isRunningNow()) {
+              void this.tradeRunner.sellGoodsPlan([{ goodsId: gid }]);
+            }
+          };
+          row.appendChild(b);
+        }
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+
+      const foot = document.createElement('div');
+      foot.className = 'mbs-opt-row';
+      const intelB = document.createElement('button');
+      intelB.type = 'button';
+      intelB.className = 'mbs-link-btn';
+      intelB.textContent = '行情羅盤 / 帳本';
+      intelB.onclick = () => this.setMarketIntelOpen(true, 'ledger');
+      foot.appendChild(intelB);
+      box.appendChild(foot);
+      return box;
+    });
+    const now = Date.now();
+    const running = this.tradeRunner ? this.tradeRunner.isRunningNow() : false;
+    const swB = el.querySelector<HTMLButtonElement>('#ms-switch-buy');
+    if (swB) swB.disabled = running;
+    el.querySelectorAll<HTMLButtonElement>('.mss-sell-btn').forEach((b) => {
+      b.disabled = running;
+      const armed = Number(b.dataset.armUntil || 0) > now;
+      if (b.disabled) { delete b.dataset.armUntil; }
+      b.textContent = armed && !b.disabled ? '再點確認全賣' : '全賣此貨';
+      b.classList.toggle('armed', armed && !b.disabled);
+    });
+    return el;
+  }
+
+  private buildMarketPriceBoard(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('marketPriceBoard', 'marketPriceBoardFixedOuter', () => {
+      const box = document.createElement('div');
+      box.id = 'market-price-board';
+      box.className = 'brass-panel sub-oil-panel mpb-panel';
+      box.style.pointerEvents = 'auto';
+      const head = document.createElement('div');
+      head.className = 'mpb-head';
+      const ttl = document.createElement('strong');
+      ttl.textContent = '本港物價行情板';
+      head.appendChild(ttl);
+      const syncB = document.createElement('button');
+      syncB.type = 'button';
+      syncB.id = 'mpb-sync-btn';
+      syncB.className = 'mbs-primary-btn';
+      syncB.textContent = '同步全部 10 類';
+      syncB.title = '用真實按鍵依次打開物價 10 類並讀取內核印出的買價/賣價，完成後回到市集菜單';
+      syncB.onclick = () => {
+        if (!this.tradeRunner || this.tradeRunner.isRunningNow()) return;
+        void this.tradeRunner.syncMarketPrices();
+      };
+      const intelB = document.createElement('button');
+      intelB.type = 'button';
+      intelB.id = 'mpb-open-intel';
+      intelB.className = 'mbs-mini-btn';
+      intelB.textContent = '行情羅盤';
+      intelB.onclick = () => this.setMarketIntelOpen(true, 'port');
+      head.append(syncB, intelB);
+      box.appendChild(head);
+
+      const chips = document.createElement('div');
+      chips.className = 'mpb-chips';
+      const mkChip = (label: string, cat: number) => {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = 'mpb-chip';
+        cb.dataset.cat = String(cat);
+        cb.textContent = label;
+        cb.onclick = () => {
+          this.marketPriceBoardFilterCat = cat;
+          if (cat >= 0) void this.input.selectListItem(cat);
+        };
+        chips.appendChild(cb);
+      };
+      mkChip('全部', -1);
+      for (let i = 0; i < 10; i++) mkChip(MARKET_CAT_NAMES[i] ?? `類${i}`, i);
+      box.appendChild(chips);
+
+      const note = document.createElement('div');
+      note.className = 'mpb-note';
+      box.appendChild(note);
+
+      const body = document.createElement('div');
+      body.className = 'mpb-body';
+      box.appendChild(body);
+      return box;
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('.mpb-chip').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.cat) === this.marketPriceBoardFilterCat);
+    });
+    const st = this.tradeRunner ? this.tradeRunner.getState() : null;
+    const running = !!st && st.phase === 'running';
+    const syncB = el.querySelector<HTMLButtonElement>('#mpb-sync-btn');
+    if (syncB) {
+      syncB.disabled = running;
+      syncB.textContent = running && st.kind === 'syncPrices' ? `同步中 ${st.progress}%` : '同步全部 10 類';
+    }
+    const note = el.querySelector<HTMLElement>('.mpb-note');
+    if (note) {
+      const nt = running ? st.note : (st && st.phase !== 'idle' && st.kind === 'syncPrices' ? st.note : '右側點類別查看；「同步全部 10 類」一次讀取本港全部商品內核報價，完成自動回市集菜單。');
+      if (note.textContent !== nt) note.textContent = nt;
+    }
+    const ti = snap.tradeIntel;
+    const bodyEl = el.querySelector<HTMLElement>('.mpb-body');
+    if (bodyEl && ti) {
+      const rows = ti.rows
+        .filter((r) => (this.marketPriceBoardFilterCat < 0 || r.cat === this.marketPriceBoardFilterCat) && (r.buyPrice !== null || r.sellPrice !== null || r.heldQty > 0 || r.isSpecialty))
+        .sort((a, b) => (a.cat - b.cat) || (a.goodsId - b.goodsId));
+      const html = rows.length > 0
+        ? rows.map((r) => `<div class="mpb-row${r.isSpecialty ? ' spec' : ''}">
+            <span class="mpb-g">${r.iconUrl ? `<img src="${r.iconUrl}" alt="" class="mpb-ico">` : ''}${escHtml(r.name)}${r.isSpecialty ? '<em class="mpb-spec">名產</em>' : ''}</span>
+            <span class="mpb-cat">${escHtml(r.catName)} ${r.catLevel}</span>
+            <span class="mpb-p">買 ${r.buyPrice !== null ? formatMoney(r.buyPrice) : '—'}</span>
+            <span class="mpb-s">收 ${r.sellPrice !== null ? formatMoney(r.sellPrice) : '—'}</span>
+            <span class="mpb-h">${r.heldQty > 0 ? `持 ${r.heldQty}` : ''}</span>
+          </div>`).join('')
+        : '<div class="mpb-empty">尚未採集到本港分類價目——點右側任一類別，或按上方「同步全部 10 類」自動讀取全部價格。</div>';
+      if (bodyEl.dataset.mpbHtml !== html) { bodyEl.dataset.mpbHtml = html; bodyEl.innerHTML = html; }
+    } else if (bodyEl) {
+      bodyEl.textContent = '本港行情快照準備中…';
+    }
+    return el;
+  }
+
+  private renderMarketIntelModal(snap: ModelSnapshot): void {
+    const allowed = this.marketIntelOpen && this.bootCompleted && !snap.sessionEnd && !snap.newGame && !snap.saveLoad && snap.scene !== 'title' && snap.scene !== 'duel';
+    if (!allowed) {
+      if (this.marketIntelEl && this.marketIntelEl.style.display !== 'none') this.marketIntelEl.style.display = 'none';
+      return;
+    }
+    if (!this.marketIntelEl) {
+      const wrap = document.createElement('div');
+      wrap.id = 'market-intel-backdrop';
+      wrap.className = 'mi-backdrop';
+      wrap.onclick = (e) => { if (e.target === wrap) this.setMarketIntelOpen(false); };
+      const panel = document.createElement('div');
+      panel.id = 'market-intel-modal';
+      panel.className = 'brass-panel mi-panel';
+      panel.style.pointerEvents = 'auto';
+      panel.onclick = (e) => e.stopPropagation();
+
+      const hdr = document.createElement('div');
+      hdr.className = 'mi-head';
+      const title = document.createElement('strong');
+      title.className = 'mi-title';
+      title.textContent = '行情羅盤 · 航貿情報';
+      hdr.appendChild(title);
+      const tabs = document.createElement('div');
+      tabs.className = 'mi-tabs';
+      for (const [t, lbl] of [['port', '本港行情'], ['ledger', '帳本與跨港行情'], ['tips', '賺錢指南']] as Array<[string, string]>) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = 'mi-tab';
+        tb.dataset.mitab = t;
+        tb.textContent = lbl;
+        tb.onclick = () => {
+          this.marketIntelTab = t as 'port' | 'ledger' | 'tips';
+        };
+        tabs.appendChild(tb);
+      }
+      hdr.appendChild(tabs);
+      const closeB = document.createElement('button');
+      closeB.type = 'button';
+      closeB.id = 'mi-close-btn';
+      closeB.className = 'mi-close';
+      closeB.textContent = '關閉 ESC';
+      closeB.onclick = () => this.setMarketIntelOpen(false);
+      hdr.appendChild(closeB);
+      panel.appendChild(hdr);
+
+      const body = document.createElement('div');
+      body.className = 'mi-body';
+      panel.appendChild(body);
+      wrap.appendChild(panel);
+      (this.root.parentElement || document.body).appendChild(wrap);
+      this.marketIntelEl = wrap;
+    }
+    this.marketIntelEl.style.display = '';
+    this.marketIntelEl.querySelectorAll<HTMLElement>('.mi-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mitab === this.marketIntelTab);
+    });
+
+    const body = this.marketIntelEl.querySelector<HTMLElement>('.mi-body')!;
+    const ti = snap.tradeIntel;
+    const st = this.tradeRunner ? this.tradeRunner.getState() : null;
+    const sortMode = (this as unknown as { miSort?: string }).miSort || 'default';
+    const sigParts: Array<string | number> = [this.marketIntelTab, snap.hud.portIndex, sortMode, this.miSelectedCat,
+      ti ? (ti.syncStamp || '') : '', st ? `${st.phase}|${st.progress}|${st.note}` : ''];
+    if (ti) sigParts.push(ti.rows.map((r) => `${r.buyPrice}:${r.sellPrice}:${r.heldQty}:${r.avgCost ? Math.round(r.avgCost) : 0}`).join(','));
+    sigParts.push(snap.hud.money, `${snap.hud.year}/${snap.hud.month}/${snap.hud.day} ${snap.hud.timeText}`);
+    const crossSig = this.marketIntelTab === 'ledger' ? String(this.crossPortVersionFn ? this.crossPortVersionFn() : 0) : '';
+    const sig = JSON.stringify(sigParts) + crossSig;
+    if (body.dataset.miSig === sig) return;
+    body.dataset.miSig = sig;
+
+    if (this.marketIntelTab === 'port') {
+      if (!ti) {
+        body.innerHTML = `<div class="mi-empty">目前不在普通港口內（海上航行可切到「帳本與跨港行情」查看歷史記錄與已發現港分類行情）。靠港後即可查看本港全部買價與收購價。</div>`;
+        return;
+      }
+      let rows = ti.rows.slice();
+      if (sortMode === 'catLow') rows.sort((a, b) => a.catLevel - b.catLevel || (a.buyPrice ?? 999999) - (b.buyPrice ?? 999999));
+      else if (sortMode === 'spec') rows.sort((a, b) => (a.isSpecialty === b.isSpecialty ? a.goodsId - b.goodsId : a.isSpecialty ? -1 : 1));
+      else if (sortMode === 'held') rows.sort((a, b) => b.heldQty - a.heldQty || a.goodsId - b.goodsId);
+
+      const syncHtml = `<div class="mi-toolbar">
+          <button type="button" class="mbs-primary-btn" id="mi-sync-btn" ${st && st.phase === 'running' ? 'disabled' : ''}>${st && st.phase === 'running' && st.kind === 'syncPrices' ? `同步中 ${st.progress}%` : '同步本港全部行情'}</button>
+          <button type="button" class="mbs-mini-btn" id="mi-sort-cat">類別行情低→高</button>
+          <button type="button" class="mbs-mini-btn" id="mi-sort-spec">名產優先</button>
+          <button type="button" class="mbs-mini-btn" id="mi-sort-held">持貨優先</button>
+          <span class="mi-sync-note">${escHtml(st && st.phase !== 'idle' && st.kind === 'syncPrices' ? st.note : (ti.syncStamp ? `上次同步：${ti.syncStamp}` : '買價/收價皆抄自內核屏顯或物價同步，非公式推算。'))}</span>
+        </div>`;
+      const catStrip = `<div class="mi-cat-strip">${ti.catNames.map((cn, i) => {
+        const lv = ti.catLevels[i] ?? 100;
+        const cls = lv <= 95 ? 'low' : lv >= 106 ? 'high' : '';
+        return `<span class="mi-cat-chip ${cls}" title="內核 port_record 第 ${i} 類行情原值 +50">${escHtml(cn)} ${lv}</span>`;
+      }).join('')}</div>`;
+      const specBanner = ti.specialtyGoodsId !== null
+        ? `<div class="mi-spec-banner">本港名產：<strong>${escHtml(ti.specialtyName || '')}</strong>。原版機制：在原產地賣本地名產收購分母為 200（半價回收土產），運往不以它為名產的外港則按正常外貨行情收購。</div>`
+        : '<div class="mi-spec-banner">本港無特殊名產標記（port_record +0x1A = 0xFF）。</div>';
+
+      const trRows = rows.map((r) => {
+        const clsLv = r.catLevel <= 95 ? 'low' : r.catLevel >= 106 ? 'high' : '';
+        const spread = (r.buyPrice !== null && r.bestObsSellPrice !== null) ? r.bestObsSellPrice - r.buyPrice : null;
+        return `<tr class="${r.isSpecialty ? 'spec-row' : ''}">
+          <td><span class="mi-gcell">${r.iconUrl ? `<img src="${r.iconUrl}" alt="">` : ''}${escHtml(r.name)}${r.isSpecialty ? '<em class="mpb-spec">名產</em>' : ''}</span></td>
+          <td><span class="mi-lv ${clsLv}">${escHtml(r.catName)} ${r.catLevel}</span></td>
+          <td class="num">${r.buyPrice !== null ? formatMoney(r.buyPrice) : '—'}</td>
+          <td class="num">${r.sellPrice !== null ? formatMoney(r.sellPrice) : '—'}</td>
+          <td class="num">${r.heldQty}</td>
+          <td class="num">${r.avgCost !== null ? r.avgCost.toFixed(1) : '—'}</td>
+          <td class="num">${r.bestObsSellPrice !== null ? `${escHtml(r.bestObsSellPortName || '')} ${formatMoney(r.bestObsSellPrice)}` : '—'}${spread !== null && spread !== 0 ? `<small class="${spread > 0 ? 'pos' : 'neg'}"> (${spread > 0 ? '+' : ''}${formatMoney(spread)})</small>` : ''}</td>
+        </tr>`;
+      }).join('');
+      body.innerHTML = `${syncHtml}${catStrip}${specBanner}
+        <div class="mi-table-wrap"><table class="mi-table">
+          <thead><tr><th>商品</th><th>類別行情</th><th>本港買價</th><th>本港收價</th><th>持貨</th><th>均買成本</th><th>其他港已見最高收價（親歷）</th></tr></thead>
+          <tbody>${trRows}</tbody>
+        </table></div>`;
+      body.querySelector('#mi-sync-btn')?.addEventListener('click', () => {
+        if (this.tradeRunner && !this.tradeRunner.isRunningNow()) {
+          this.setMarketIntelOpen(false);
+          setTimeout(() => { void this.tradeRunner?.syncMarketPrices(); }, 80);
+        }
+      });
+      const setSort = (m: string) => { (this as unknown as { miSort?: string }).miSort = m; body.dataset.miSig = ''; this.renderMarketIntelModal(this.lastSnap!); };
+      body.querySelector('#mi-sort-cat')?.addEventListener('click', () => setSort('catLow'));
+      body.querySelector('#mi-sort-spec')?.addEventListener('click', () => setSort('spec'));
+      body.querySelector('#mi-sort-held')?.addEventListener('click', () => setSort('held'));
+      return;
+    }
+
+    if (this.marketIntelTab === 'ledger') {
+      const crossHtml = this.crossPortProvider ? this.crossPortProvider(this.miSelectedCat) : '';
+      let goodsSummaryHtml = '';
+      if (ti) {
+        const withAny = ti.rows.filter((r) => r.buyPrice !== null || r.sellPrice !== null || r.bestObsSellPrice !== null || r.avgCost !== null);
+        goodsSummaryHtml = `<h4 class="mi-sub-h">本港與已見報價對照（只算真實見過的價，非保證即時成交）</h4>
+          <div class="mi-table-wrap small"><table class="mi-table">
+          <thead><tr><th>商品</th><th>本港買 / 收</th><th>其他港已見最高收價（日期）</th><th>我的均買成本</th><th>本港收價 - 均買成本</th></tr></thead>
+          <tbody>${withAny.map((r) => {
+            const net = (r.sellPrice !== null && r.avgCost !== null) ? r.sellPrice - r.avgCost : null;
+            return `<tr><td>${escHtml(r.name)}</td><td class="num">${r.buyPrice ?? '—'} / ${r.sellPrice ?? '—'}</td>
+              <td class="num">${r.bestObsSellPrice !== null ? `${escHtml(r.bestObsSellPortName || '')} @ ${r.bestObsSellPrice}（${escHtml(r.bestObsSellDate || '')}）` : '尚無其他港記錄'}</td>
+              <td class="num">${r.avgCost !== null ? r.avgCost.toFixed(1) : '—'}</td>
+              <td class="num">${net !== null ? `<span class="${net >= 0 ? 'pos' : 'neg'}">${net >= 0 ? '+' : ''}${net.toFixed(1)}</span>` : '—'}</td></tr>`;
+          }).join('')}</tbody></table></div>`;
+      }
+      const catChips = `<h4 class="mi-sub-h">各已發現港分類行情比較（內核 port_record 即時直讀原值 +50）</h4>
+        <div class="mi-cat-strip selectable">${MARKET_CAT_NAMES.map((cn, i) => `<button type="button" class="mi-cat-chip-btn${i === this.miSelectedCat ? ' active' : ''}" data-micat="${i}">${escHtml(cn)}</button>`).join('')}</div>
+        <div class="mi-cross-box" data-cat="${this.miSelectedCat}">${crossHtml}</div>`;
+      body.innerHTML = `${goodsSummaryHtml}${catChips}`;
+      body.querySelectorAll<HTMLButtonElement>('[data-micat]').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.miSelectedCat = Number(b.dataset.micat) || 0;
+          body.dataset.miSig = '';
+          this.renderMarketIntelModal(this.lastSnap!);
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-sail-port]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const pid = Number(b.dataset.sailPort);
+          if (!Number.isFinite(pid)) return;
+          window.dispatchEvent(new CustomEvent('remaster:sail-to-port', { detail: { portId: pid } }));
+          this.setMarketIntelOpen(false);
+        });
+      });
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="mi-tips">
+        <h3>怎樣看這些資料賺錢（全部來自原版內核真實數據）</h3>
+        <ul>
+          <li><strong>「本港買價 / 本港收價」</strong>：來自內核在買進/賣出畫面或「物價」分類表親自印出的數字（已含稅與本港行情），重製層不用任何公式推算。</li>
+          <li><strong>「類別行情」</strong>：內核每港 10 類商品的行情係數（香料/煙酒/食品/纖維/紡織品/寶石/貴金屬/礦石/奢侈品/其他），是買賣價格共同乘的基數。一般來說係數低的港買進成本低、係數高的港收購價更高；「帳本與跨港行情」頁可看所有已發現港的即時分類行情係數並從海上直接起航。</li>
+          <li><strong>名產機制（原版機器碼）</strong>：在原產地賣「本港名產」時內核收購分母是 200（半價回收自家土產），運到「不以它為名產」的外港賣則分母是 100。所以最賺錢的路線是<strong>在行情低的港買貨，確認不是對方名產後運去行情高、有需求的港賣</strong>。</li>
+          <li><strong>議價</strong>：報價框「議價砍價（否）」進入原版砍價。老闆還價的數字會常駐顯示在油畫小鍵盤上，還可一鍵填「老闆還價 / 95折 / 原價」。隊伍裡的「會計」「交涉」技能影響議價分支（Tab 抽屜已修正會計標籤）。</li>
+          <li><strong>會計建議（內核原生）</strong>：按 F1 → 「積載一覽表」選一種船上有載的商品，內核會按「會計」技能給出「據了解 X 在 Y 港能賣好價錢」建議。</li>
+          <li><strong>航貿帳本</strong>：只記錄你親自買賣成交或同步時看到的價格，標明港口與遊戲日期；物價會隨原版市場浮動，歷史價僅供參考。</li>
+        </ul>
+      </div>`;
+  }
+
+  private saveRunner: SaveRunner | null = null;
+  private saveBackups: SaveBackups | null = null;
+  private dialogueHistory: DialogueHistory | null = null;
+  knownPortNamesFn: (() => string[]) | null = null;
+
+  private backlogOpen = false;
+  private backlogTab: 'backlog' | 'journal' = 'backlog';
+  private backlogSearch = '';
+  private backlogStarOnly = false;
+  private backlogEl: HTMLElement | null = null;
+
+  private saveBackupsOpen = false;
+  private saveBackupsEl: HTMLElement | null = null;
+  private sbVersion = 0;
+  private sbLastRenderedVersion = -1;
+  private sbPickForId: string | null = null;
+
+  setBatch2Controllers(opts: { saveRunner: SaveRunner | null; saveBackups: SaveBackups | null; dialogueHistory: DialogueHistory | null }): void {
+    this.saveRunner = opts.saveRunner;
+    this.saveBackups = opts.saveBackups;
+    this.dialogueHistory = opts.dialogueHistory;
+    if (this.saveBackups) {
+      this.saveBackups.onChange(() => { this.sbVersion++; });
+    }
+  }
+
+  isBacklogOpen(): boolean {
+    return this.backlogOpen && !!this.backlogEl && this.backlogEl.style.display !== 'none';
+  }
+
+  setBacklogOpen(open: boolean): void {
+    this.backlogOpen = !!open;
+    if (open) {
+      this.marketIntelOpen = false;
+      if (this.marketIntelEl) this.marketIntelEl.style.display = 'none';
+      this.setSaveBackupsOpen(false);
+      try { this.dialogueHistory?.flushJournalNow(); } catch { /* ignore */ }
+    }
+    if (!open && this.backlogEl) this.backlogEl.style.display = 'none';
+  }
+
+  isSaveBackupsOpen(): boolean {
+    return this.saveBackupsOpen && !!this.saveBackupsEl && this.saveBackupsEl.style.display !== 'none';
+  }
+
+  setSaveBackupsOpen(open: boolean): void {
+    this.saveBackupsOpen = !!open;
+    if (open) {
+      this.marketIntelOpen = false;
+      if (this.marketIntelEl) this.marketIntelEl.style.display = 'none';
+      this.backlogOpen = false;
+      if (this.backlogEl) this.backlogEl.style.display = 'none';
+      this.sbVersion++;
+      if (this.saveBackups) void this.saveBackups.refreshList();
+    }
+    if (!open && this.saveBackupsEl) this.saveBackupsEl.style.display = 'none';
+  }
+
+  /** Combined custom modal state for InputGate keyboard guard & test helpers. */
+  isAnyQoLModalOpen(): boolean {
+    return this.isMarketIntelOpen() || this.isBacklogOpen() || this.isSaveBackupsOpen();
+  }
+
+  closeAnyQoLModal(): void {
+    this.setMarketIntelOpen(false);
+    this.setBacklogOpen(false);
+    this.setSaveBackupsOpen(false);
+  }
+
+  private buildQuickSaveBar(snap: ModelSnapshot): HTMLElement {
+    const el = this.section('quickSaveBar', 'quickSaveBarFixedOuterV1', () => {
+      const bar = document.createElement('div');
+      bar.id = 'quick-save-bar';
+      bar.className = 'brass-panel qsb-bar';
+      bar.style.pointerEvents = 'auto';
+      const sel = document.createElement('select');
+      sel.id = 'quick-slot-select';
+      sel.className = 'qsb-select';
+      for (let i = 0; i < 10; i++) {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = `槽 #${i + 1}`;
+        sel.appendChild(opt);
+      }
+      sel.onchange = () => {
+        const v = Number(sel.value);
+        if (Number.isFinite(v)) this.saveRunner?.setQuickSlot(v);
+      };
+      const sv = document.createElement('button');
+      sv.type = 'button';
+      sv.id = 'btn-quick-save';
+      sv.className = 'qsb-btn primary';
+      sv.textContent = '快速存檔';
+      sv.onclick = () => {
+        if (!this.saveRunner || this.saveRunner.isRunningNow()) return;
+        void this.saveRunner.quickSaveToSlot(this.saveRunner.getQuickSlot());
+      };
+      const ld = document.createElement('button');
+      ld.type = 'button';
+      ld.id = 'btn-quick-load';
+      ld.className = 'qsb-btn';
+      ld.textContent = '快速讀檔';
+      ld.onclick = () => {
+        if (!this.saveRunner || this.saveRunner.isRunningNow()) return;
+        void this.saveRunner.quickLoadFromSlot(this.saveRunner.getQuickSlot());
+      };
+      const bk = document.createElement('button');
+      bk.type = 'button';
+      bk.id = 'btn-open-save-backups';
+      bk.className = 'qsb-btn';
+      bk.textContent = '保險箱';
+      bk.title = '存檔覆蓋前自動備份與時光回溯（恢復文件後由原版內核讀檔）';
+      bk.onclick = () => this.setSaveBackupsOpen(true);
+      const st = document.createElement('span');
+      st.className = 'qsb-status';
+      bar.append(sel, sv, ld, bk, st);
+      return bar;
+    });
+    const sr = this.saveRunner;
+    const st = sr ? sr.getState() : null;
+    const running = !!st && st.phase === 'running';
+    const sel = el.querySelector<HTMLSelectElement>('#quick-slot-select');
+    if (sel && sr) {
+      const want = String(sr.getQuickSlot());
+      if (sel.value !== want) sel.value = want;
+      sel.disabled = running;
+    }
+    const svB = el.querySelector<HTMLButtonElement>('#btn-quick-save');
+    const ldB = el.querySelector<HTMLButtonElement>('#btn-quick-load');
+    if (svB) {
+      svB.disabled = running;
+      svB.textContent = running && st.kind === 'quickSave' ? '存檔中…' : '快速存檔';
+    }
+    if (ldB) {
+      ldB.disabled = running;
+      ldB.textContent = running && st.kind === 'quickLoad' ? '讀檔中…' : '快速讀檔';
+    }
+    const stEl = el.querySelector<HTMLElement>('.qsb-status');
+    if (stEl) {
+      const txt = st && st.phase !== 'idle' ? st.note : '自動存進指定槽位並回城（原版機制）';
+      if (stEl.textContent !== txt) stEl.textContent = txt;
+      stEl.classList.toggle('qsb-err', !!st && st.phase === 'error');
+      stEl.title = txt;
+    }
+    return el;
+  }
+
+  private renderBacklogModal(snap: ModelSnapshot): void {
+    if (!this.backlogOpen || !this.bootCompleted || snap.sessionEnd) {
+      if (this.backlogEl && this.backlogEl.style.display !== 'none') this.backlogEl.style.display = 'none';
+      return;
+    }
+    if (!this.backlogEl) {
+      const wrap = document.createElement('div');
+      wrap.id = 'backlog-backdrop';
+      wrap.className = 'bl-backdrop';
+      wrap.onclick = (e) => { if (e.target === wrap) this.setBacklogOpen(false); };
+      const panel = document.createElement('div');
+      panel.id = 'backlog-modal';
+      panel.className = 'brass-panel bl-panel';
+      panel.style.pointerEvents = 'auto';
+      panel.onclick = (e) => e.stopPropagation();
+
+      const head = document.createElement('div');
+      head.className = 'bl-head';
+      const ttl = document.createElement('strong');
+      ttl.textContent = '📜 對話記錄與航海見聞錄';
+      head.appendChild(ttl);
+      const tabs = document.createElement('div');
+      tabs.className = 'bl-tabs';
+      const t1 = document.createElement('button');
+      t1.type = 'button';
+      t1.className = 'bl-tab';
+      t1.dataset.bltab = 'backlog';
+      t1.textContent = '本次對話記錄';
+      t1.onclick = () => { this.backlogTab = 'backlog'; this.sbLastRenderedVersion = -1; };
+      const t2 = document.createElement('button');
+      t2.type = 'button';
+      t2.className = 'bl-tab';
+      t2.dataset.bltab = 'journal';
+      t2.textContent = '見聞錄（長期保存）';
+      t2.onclick = () => { this.backlogTab = 'journal'; this.sbLastRenderedVersion = -1; };
+      tabs.append(t1, t2);
+      head.appendChild(tabs);
+      const closeB = document.createElement('button');
+      closeB.type = 'button';
+      closeB.id = 'backlog-close-btn';
+      closeB.className = 'mi-close';
+      closeB.textContent = '關閉 ESC';
+      closeB.onclick = () => this.setBacklogOpen(false);
+      head.appendChild(closeB);
+      panel.appendChild(head);
+
+      const toolbar = document.createElement('div');
+      toolbar.className = 'bl-toolbar';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.id = 'backlog-search';
+      inp.placeholder = '搜尋港名、人名或關鍵字…';
+      inp.value = this.backlogSearch;
+      inp.oninput = () => { this.backlogSearch = inp.value; };
+      const starOnlyLbl = document.createElement('label');
+      starOnlyLbl.className = 'bl-star-only';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.id = 'journal-star-only';
+      cb.onchange = () => { this.backlogStarOnly = cb.checked; };
+      starOnlyLbl.append(cb, document.createTextNode(' 只看星標'));
+      const clearB = document.createElement('button');
+      clearB.type = 'button';
+      clearB.id = 'backlog-clear-btn';
+      clearB.className = 'mbs-mini-btn';
+      clearB.textContent = '清空本次記錄';
+      clearB.onclick = () => { this.dialogueHistory?.clearBacklog(); };
+      toolbar.append(inp, starOnlyLbl, clearB);
+      panel.appendChild(toolbar);
+
+      const hint = document.createElement('div');
+      hint.className = 'bl-hint';
+      hint.textContent = '高亮標記（金底）為原版已知港名；「⭐ 收藏」把任何一句存入長期見聞錄（保存在瀏覽器本地，不改遊戲存檔）。';
+      panel.appendChild(hint);
+
+      const list = document.createElement('div');
+      list.id = 'backlog-list';
+      list.className = 'bl-list';
+      panel.appendChild(list);
+      wrap.appendChild(panel);
+      (this.root.parentElement || document.body).appendChild(wrap);
+      this.backlogEl = wrap;
+    }
+    this.backlogEl.style.display = '';
+    this.backlogEl.querySelectorAll<HTMLElement>('.bl-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.bltab === this.backlogTab);
+    });
+    const inp = this.backlogEl.querySelector<HTMLInputElement>('#backlog-search');
+    if (inp && document.activeElement !== inp && inp.value !== this.backlogSearch) inp.value = this.backlogSearch;
+    const cb = this.backlogEl.querySelector<HTMLInputElement>('#journal-star-only');
+    if (cb) cb.checked = this.backlogStarOnly;
+    const clearB = this.backlogEl.querySelector<HTMLElement>('#backlog-clear-btn');
+    if (clearB) clearB.style.display = this.backlogTab === 'backlog' ? '' : 'none';
+    const starOnlyLbl = this.backlogEl.querySelector<HTMLElement>('.bl-star-only');
+    if (starOnlyLbl) starOnlyLbl.style.display = this.backlogTab === 'journal' ? '' : 'none';
+
+    const dh = this.dialogueHistory;
+    const q = this.backlogSearch.trim();
+    const names = this.knownPortNamesFn ? this.knownPortNamesFn() : [];
+    const list = this.backlogEl.querySelector<HTMLElement>('#backlog-list')!;
+    if (!dh) {
+      list.textContent = '記錄模組尚未就緒';
+      return;
+    }
+    const entriesRaw = this.backlogTab === 'backlog'
+      ? dh.getBacklog().slice().reverse().filter((e) => !q || e.text.includes(q)).slice(0, 150)
+      : dh.getJournal().slice().reverse().filter((e) => (!q || e.text.includes(q)) && (!this.backlogStarOnly || e.starred)).slice(0, 150);
+    const keyFull = JSON.stringify(entriesRaw.map((e: { id: number | string }) => e.id)) + '|' + this.backlogTab + '|' + q + '|' + this.backlogStarOnly;
+    if (list.dataset.blKey === keyFull) return;
+    list.dataset.blKey = keyFull;
+    if (entriesRaw.length === 0) {
+      list.innerHTML = `<div class="bl-empty">${this.backlogTab === 'backlog' ? (q ? '沒有符合搜尋條件的對話記錄。' : '本次尚未記錄到對話頁面（讀過的劇情或對話框會自動記在這裡，最多保留最近 300 頁）。') : (q ? '見聞錄中沒有符合的句子。' : '見聞錄會自動收錄你讀過的主線劇情原話，也可在「本次對話記錄」按 ⭐ 收藏重要線索。')}</div>`;
+      return;
+    }
+    list.innerHTML = entriesRaw.map((e: { id: number | string; text: string; dateText: string; place: string }) => {
+      const bId = (e as unknown as { id: number | string }).id;
+      const starred = (e as unknown as { starred?: boolean }).starred;
+      const btnHtml = this.backlogTab === 'backlog'
+        ? `<button type="button" class="bl-star-btn" data-star-bl="${bId}">⭐ 收藏</button>`
+        : `<button type="button" class="bl-star-btn${starred ? ' on' : ''}" data-star-j="${bId}">${starred ? '★ 已星標' : '☆ 星標'}</button>`;
+      return `<div class="bl-entry">
+        <div class="bl-meta"><span>${escHtml(e.dateText || '')} · ${escHtml(e.place || '')}</span>${btnHtml}</div>
+        <div class="bl-text">${formatJournalTextHtml(e.text, names)}</div>
+      </div>`;
+    }).join('');
+    list.querySelectorAll<HTMLButtonElement>('[data-star-bl]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = Number(b.dataset.starBl);
+        const curSnap = this.lastSnap;
+        const dt = curSnap ? `${curSnap.hud.year}/${curSnap.hud.month}/${curSnap.hud.day}` : '';
+        dh.starBacklogEntry(id, dt, curSnap?.hud.portName || '');
+        b.textContent = '已收入見聞錄 ✓';
+        (b as HTMLButtonElement).disabled = true;
+      });
+    });
+    list.querySelectorAll<HTMLButtonElement>('[data-star-j]').forEach((b) => {
+      b.addEventListener('click', () => {
+        dh.toggleJournalStar(String(b.dataset.starJ));
+        list.dataset.blKey = '';
+      });
+    });
+  }
+
+  private renderSaveBackupsModal(snap: ModelSnapshot): void {
+    if (!this.saveBackupsOpen || !this.bootCompleted || snap.sessionEnd) {
+      if (this.saveBackupsEl && this.saveBackupsEl.style.display !== 'none') this.saveBackupsEl.style.display = 'none';
+      return;
+    }
+    if (!this.saveBackupsEl) {
+      const wrap = document.createElement('div');
+      wrap.id = 'save-backup-backdrop';
+      wrap.className = 'bl-backdrop';
+      wrap.style.zIndex = '86';
+      wrap.onclick = (e) => { if (e.target === wrap) this.setSaveBackupsOpen(false); };
+      const panel = document.createElement('div');
+      panel.id = 'save-backup-modal';
+      panel.className = 'brass-panel bl-panel sb-panel';
+      panel.style.pointerEvents = 'auto';
+      panel.onclick = (e) => e.stopPropagation();
+
+      const head = document.createElement('div');
+      head.className = 'bl-head';
+      const ttl = document.createElement('strong');
+      ttl.textContent = '🛡 存檔時光保險箱（文件層自動備份）';
+      head.appendChild(ttl);
+      const closeB = document.createElement('button');
+      closeB.type = 'button';
+      closeB.id = 'sb-close-btn';
+      closeB.className = 'mi-close';
+      closeB.textContent = '關閉 ESC';
+      closeB.onclick = () => this.setSaveBackupsOpen(false);
+      head.appendChild(closeB);
+      panel.appendChild(head);
+
+      const toolbar = document.createElement('div');
+      toolbar.className = 'sb-toolbar';
+      const nowB = document.createElement('button');
+      nowB.type = 'button';
+      nowB.id = 'sb-backup-now';
+      nowB.className = 'mbs-primary-btn';
+      nowB.textContent = '立即備份當前存檔文件';
+      nowB.onclick = () => { void this.saveBackups?.capture('manual'); };
+      const autoB = document.createElement('button');
+      autoB.type = 'button';
+      autoB.id = 'sb-autobackup-toggle';
+      autoB.className = 'mbs-mini-btn';
+      autoB.onclick = () => {
+        if (this.saveBackups) this.saveBackups.setAutoOverwrite(!this.saveBackups.isAutoOverwriteEnabled());
+      };
+      const refB = document.createElement('button');
+      refB.type = 'button';
+      refB.id = 'sb-refresh-btn';
+      refB.className = 'mbs-mini-btn';
+      refB.textContent = '重新整理';
+      refB.onclick = () => { if (this.saveBackups) void this.saveBackups.refreshList(); };
+      const st = document.createElement('span');
+      st.className = 'sb-status-note';
+      toolbar.append(nowB, autoB, refB, st);
+      panel.appendChild(toolbar);
+
+      const explain = document.createElement('div');
+      explain.className = 'bl-hint';
+      explain.textContent = '原理：每次原版 save_game 寫檔前（或手動點擊），把原版自己寫出的 KOUKAI2.DAT 完整複製到瀏覽器 IndexedDB。恢復只會把這份原檔原樣寫回模擬器 C 盤並逐字節核對，之後由原版內核自己的讀檔功能讀入——零記憶體寫入、零規則修改。';
+      panel.appendChild(explain);
+
+      const list = document.createElement('div');
+      list.id = 'sb-list';
+      list.className = 'bl-list sb-list';
+      panel.appendChild(list);
+      wrap.appendChild(panel);
+      (this.root.parentElement || document.body).appendChild(wrap);
+      this.saveBackupsEl = wrap;
+    }
+    this.saveBackupsEl.style.display = '';
+    const sb = this.saveBackups;
+    const autoB = this.saveBackupsEl.querySelector<HTMLButtonElement>('#sb-autobackup-toggle');
+    if (autoB) autoB.textContent = `save_game 覆蓋前自動備份：${sb && sb.isAutoOverwriteEnabled() ? '開' : '關'}`;
+    const stNote = this.saveBackupsEl.querySelector<HTMLElement>('.sb-status-note');
+    if (stNote) stNote.textContent = sb ? sb.note : '';
+    const nowBtn = this.saveBackupsEl.querySelector<HTMLButtonElement>('#sb-backup-now');
+    if (nowBtn) nowBtn.disabled = !!(sb && sb.isBusy());
+
+    const items = sb ? sb.listItems() : [];
+    const list = this.saveBackupsEl.querySelector<HTMLElement>('#sb-list')!;
+    const key = `${this.sbVersion}|${this.sbPickForId || ''}|${items.map((i) => i.id + ':' + i.previews.map((p) => (p.empty ? '0' : p.dateText)).join('.')).join(',')}`;
+    if (list.dataset.sbKey === key && this.sbLastRenderedVersion === this.sbVersion) return;
+    list.dataset.sbKey = key;
+    this.sbLastRenderedVersion = this.sbVersion;
+
+    if (!items.length) {
+      list.innerHTML = '<div class="bl-empty">保險箱裡還沒有備份。點上方「立即備份當前存檔文件」即可手動建立第一份；平時每次用原版存檔覆蓋前也會自動留存舊檔。</div>';
+      return;
+    }
+    list.innerHTML = items.map((it) => {
+      const dt = new Date(it.createdAt);
+      const hhmmss = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`;
+      const why = it.reason === 'manual' ? '手動備份' : (it.reason === 'overwrite-before' ? '覆蓋前自動留存' : '快速存檔前備份');
+      const slotsHtml = it.previews.filter((p) => !p.empty).map((p) => `<button type="button" class="sb-slot-btn" data-bk-slot="${p.index}" data-bk-id="${it.id}">讀槽 #${p.index + 1}（${escHtml(p.dateText)} · 港${p.portIndex === 0xff ? '海上' : p.portIndex}）</button>`).join('');
+      const pickerHtml = this.sbPickForId === it.id
+        ? `<div class="sb-slot-pick">${slotsHtml || '<span>此備份中所有槽位皆為空，請先重玩存檔或使用其它備份。</span>'}</div>`
+        : '';
+      return `<div class="sb-item">
+        <div class="sb-item-head">
+          <span class="sb-time">${hhmmss} · ${why} · ${escHtml(it.label)}</span>
+          <span class="sb-ops">
+            <button type="button" class="mbs-primary-btn sb-restore-btn" data-bk-restore="${it.id}">恢復並讀檔…</button>
+            <button type="button" class="mbs-mini-btn sb-del-btn" data-bk-del="${it.id}">刪除</button>
+          </span>
+        </div>
+        ${pickerHtml}
+      </div>`;
+    }).join('');
+
+    list.querySelectorAll<HTMLButtonElement>('[data-bk-restore]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.bkRestore || '';
+        this.sbPickForId = this.sbPickForId === id ? null : id;
+        list.dataset.sbKey = '';
+        this.renderSaveBackupsModal(this.lastSnap!);
+      });
+    });
+    list.querySelectorAll<HTMLButtonElement>('[data-bk-del]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.bkDel || '';
+        if (this.saveBackups) void this.saveBackups.remove(id);
+      });
+    });
+    list.querySelectorAll<HTMLButtonElement>('[data-bk-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.bkId || '';
+        const slot = Number(b.dataset.bkSlot);
+        if (!this.saveBackups || !this.saveRunner || this.saveRunner.isRunningNow()) return;
+        this.setSaveBackupsOpen(false);
+        void (async () => {
+          const ok = await this.saveBackups!.restoreFileToEmulator(id);
+          if (ok) await this.saveRunner!.quickLoadFromSlot(slot);
+        })();
+      });
+    });
+  }
+
+  crossPortVersionFn: (() => number) | null = null;
 
   private buildPortraitSlot(p: PortraitState, active: boolean, dialogueText: string): HTMLElement {
     const slot = document.createElement('div');
@@ -3273,7 +4575,7 @@ export class UIOverlay {
       const box = document.createElement('div');
       box.id = 'dialogue-box';
       box.className = 'brass-panel';
-      box.onclick = () => this.input.advanceDialogue();
+      box.onclick = () => void this.input.advanceDialogue(true);
       const text = document.createElement('div');
       text.className = 'dialogue-text';
       text.textContent = snap.dialogue.lines.length > 0 ? snap.dialogue.lines.join('\n') : '……';
@@ -3284,8 +4586,19 @@ export class UIOverlay {
       leftMeta.textContent = snap.scene === 'story' ? '劇情對話' : snap.scene === 'encounter' ? '海戰交涉' : snap.scene === 'game_over' ? '航海終章' : facilityLabel(snap.scene);
       const rightMeta = document.createElement('span');
       rightMeta.className = snap.dialogue.waiting ? 'continue-indicator' : '';
-      rightMeta.textContent = snap.dialogue.waiting ? '點擊 / Enter 繼續 ▼' : 'Enter 推進';
-      footer.append(leftMeta, rightMeta);
+      rightMeta.textContent = snap.dialogue.waiting ? '點擊翻頁（記錄可查）' : 'Enter 翻頁';
+      const blBtn = document.createElement('button');
+      blBtn.type = 'button';
+      blBtn.className = 'dlg-backlog-btn';
+      blBtn.title = '打開對話記錄，重看剛才的原文（不翻頁）';
+      blBtn.textContent = '📜 記錄';
+      blBtn.onclick = (e) => { e.stopPropagation(); this.setBacklogOpen(true); };
+      const rightWrap = document.createElement('span');
+      rightWrap.style.display = 'inline-flex';
+      rightWrap.style.alignItems = 'center';
+      rightWrap.style.gap = '8px';
+      rightWrap.append(blBtn, rightMeta);
+      footer.append(leftMeta, rightWrap);
       box.appendChild(footer);
       wrap.appendChild(box);
       if (snap.portraits.right) wrap.appendChild(this.buildPortraitSlot(snap.portraits.right, snap.activeSpeakerSlot === 'right', dText));
@@ -3303,7 +4616,7 @@ export class UIOverlay {
       el.className = 'brass-panel';
       el.style.pointerEvents = 'auto';
       el.title = '點擊繼續（Enter）';
-      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(); };
+      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(true); };
       const img = document.createElement('img');
       img.className = 'inline-cg-img';
       img.alt = '';
@@ -3336,7 +4649,7 @@ export class UIOverlay {
       el.className = 'brass-panel';
       el.style.pointerEvents = 'auto';
       el.title = info.desc || '點擊繼續（Enter）';
-      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(); };
+      el.onclick = (e) => { e.stopPropagation(); void this.input.advanceDialogue(true); };
       const img = document.createElement('img');
       img.className = 'discovery-card-img';
       img.alt = info.name;
@@ -3460,7 +4773,7 @@ export class UIOverlay {
 
       const title = document.createElement('div');
       title.className = 'town-panel-title';
-      title.innerHTML = `<span>城內導覽</span><span style="font-size:10px;color:#9e9182;">真實步行至門口</span>`;
+      title.innerHTML = `<span>城內導覽</span><span style="font-size:10px;color:#9e9182;">點選立即前往 · 劇情自管</span>`;
       rail.appendChild(title);
 
       const grid = document.createElement('div');
@@ -3486,6 +4799,14 @@ export class UIOverlay {
       drawerBtn.textContent = '艦隊・人物 [Tab]';
       drawerBtn.onclick = () => this.toggleDrawer('fleet');
       rail.appendChild(drawerBtn);
+
+      const intelBtn = document.createElement('button');
+      intelBtn.type = 'button';
+      intelBtn.id = 'town-market-intel-btn';
+      intelBtn.className = 'town-drawer-btn';
+      intelBtn.textContent = '行情羅盤 · 航貿帳本';
+      intelBtn.onclick = () => this.setMarketIntelOpen(true, 'port');
+      rail.appendChild(intelBtn);
 
       const saveBtn = document.createElement('button');
       saveBtn.className = 'town-save-btn';
@@ -3645,9 +4966,12 @@ export class UIOverlay {
       }
       const rb = this.doorRailBtns.get(d.doorId);
       if (rb) {
-        rb.classList.toggle('closed', !d.isOpen && !d.isSecretHour);
+        const closedNow = !d.isOpen && !d.isSecretHour;
+        rb.classList.toggle('closed', closedNow);
         rb.classList.toggle('secret', !!d.isSecretHour);
-        rb.title = `${d.name} (${d.x},${d.y}) ${status}`;
+        rb.title = `${d.name} (${d.x},${d.y}) · ${status} · 營業時間 ${doorHoursText(d.doorId)}`;
+        const wantAttr = d.isSecretHour ? '密商' : (closedNow ? '打烊' : '');
+        if (rb.dataset.hours !== wantAttr) rb.dataset.hours = wantAttr;
         const dot = rb.querySelector('.door-dot') as HTMLElement | null;
         if (dot && dot.className !== cls) dot.className = cls;
       }
@@ -3720,35 +5044,41 @@ export class UIOverlay {
 
   private buildSeaHud(snap: ModelSnapshot): HTMLElement {
     const sea = snap.sea!;
-    const wind = this.cb.sampleWind ? this.cb.sampleWind(sea.playerX, sea.playerY) : null;
-    const key = JSON.stringify([
-      'seaHud', sea.latText, sea.lonText, sea.heading, sea.speedKnots, sea.daysAtSea,
-      wind ? [wind.windName, wind.windSpd, wind.curName] : null, sea.autoSail,
-      sea.shipCount, sea.totalCrew, sea.totalWater, sea.totalFood, sea.supplyDaysEst, sea.totalLumber, sea.totalShot,
-    ]);
-    return this.section('seaHud', key, () => {
-      const headingNames = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+    // Fixed outer section key: rebuild DOM never on lat/lon/heading ticks; all text updated in place below.
+    const key = 'seaHudFixedShellV2';
+    const el = this.section('seaHud', key, () => {
       const wrap = document.createElement('div');
       wrap.id = 'sea-wind-chip';
       wrap.dataset.secId = 'seaHud';
       wrap.className = 'brass-panel';
-      const row1 = [
+      wrap.innerHTML = '<div class="sea-hud-row sea-row-1"></div><div class="sea-hud-row sub sea-row-2"></div>';
+      return wrap;
+    });
+    const headingNames = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+    const r1 = el.querySelector<HTMLElement>('.sea-row-1');
+    const r2 = el.querySelector<HTMLElement>('.sea-row-2');
+    if (r1) {
+      const wd = sea.windDir & 7, cd = sea.curDir & 7;
+      const windHtml = `<span><span class="hud-label">風</span> <strong>吹向${headingNames[wd]} · ${sea.windSpd}</strong></span><span><span class="hud-label">洋流</span> ${sea.curSpd > 0 ? `流向${headingNames[cd]} · ${sea.curSpd}` : '平緩'}</span>`;
+      const stateTag = sea.isStopped ? '<span class="sea-auto-tag sea-stop-tag" style="background:#7a3324;color:#ffe6c8;">已停船</span>' : sea.autoSail ? '<span class="sea-auto-tag">自動委任</span>' : '';
+      updateHudRowHtml(r1, [
         `<span><span class="hud-label">位置</span> ${sea.latText} ${sea.lonText}</span>`,
         `<span><span class="hud-label">航向</span> ${headingNames[sea.heading & 7]}</span>`,
-        `<span><span class="hud-label">航速</span> <strong>${sea.speedKnots}</strong> 節</span>`,
+        `<span><span class="hud-label">航速</span> <strong>${sea.speedKnots}</strong> 節 <small style="opacity:.75">(推進 ${sea.realSpeed})</small></span>`,
         `<span><span class="hud-label">航行</span> ${sea.daysAtSea} 日</span>`,
-      ];
-      if (wind) row1.push(`<span><span class="hud-label">風流</span> ${wind.windName}(${wind.windSpd}) / ${wind.curName}</span>`);
-      if (sea.autoSail) row1.push(`<span class="sea-auto-tag">自動航行</span>`);
+        windHtml,
+        stateTag,
+      ]);
+    }
+    if (r2) {
       const warnLow = sea.supplyDaysEst <= 7 ? ' low-supply' : '';
-      const row2 = [
+      updateHudRowHtml(r2, [
         `<span><span class="hud-label">艦隊</span> ${sea.shipCount}艦 · 水手 ${sea.totalCrew}</span>`,
         `<span><span class="hud-label">水/糧</span> ${sea.totalWater}/${sea.totalFood} <em class="sea-days${warnLow}">(約${sea.supplyDaysEst}日)</em></span>`,
         `<span><span class="hud-label">資材/砲彈</span> ${sea.totalLumber}/${sea.totalShot}</span>`,
-      ];
-      wrap.innerHTML = `<div class="sea-hud-row">${row1.join('<span class="sea-dot">·</span>')}</div><div class="sea-hud-row sub">${row2.join('<span class="sea-dot">·</span>')}</div>`;
-      return wrap;
-    });
+      ]);
+    }
+    return el;
   }
 
   private buildSeaCompass(snap: ModelSnapshot): HTMLElement {
@@ -3771,7 +5101,7 @@ export class UIOverlay {
       grid.className = 'compass-grid';
       const dirs: Array<[string, string, number, number]> = [
         ['西北', '7', Key['7'], 7], ['北', '8', Key['8'], 0], ['東北', '9', Key['9'], 1],
-        ['西', '4', Key['4'], 6], ['定點', '5', Key.ENTER, -1], ['東', '6', Key['6'], 2],
+        ['西', '4', Key['4'], 6], ['定點', '5', Key['5'], -1], ['東', '6', Key['6'], 2],
         ['西南', '1', Key['1'], 5], ['南', '2', Key['2'], 4], ['東南', '3', Key['3'], 3],
       ];
       for (const [label, hk, keyCode, headingIdx] of dirs) {
@@ -3779,7 +5109,7 @@ export class UIOverlay {
         b.dataset.hidx = String(headingIdx);
         b.className = 'compass-btn' + (headingIdx === sea.heading ? ' active' : '') + (headingIdx === -1 ? ' center' : '');
         b.innerHTML = `<span class="compass-hk">${hk}</span>${label}`;
-        b.title = headingIdx === -1 ? '指定目的地航行 (Enter)' : `航向${label} (${hk})`;
+        b.title = headingIdx === -1 ? '指定目的地航行 (按鍵 5 開啟原版海圖)' : `航向${label} (${hk})`;
         b.onclick = () => {
           this.cb.onCancelAutoWalk();
           void this.input.tapKey(keyCode);
@@ -3797,6 +5127,17 @@ export class UIOverlay {
         this.seaRoutePanelOpen = !this.seaRoutePanelOpen;
       };
       wrap.appendChild(routeBtn);
+
+      const mapBtn = document.createElement('button');
+      mapBtn.type = 'button';
+      mapBtn.id = 'sea-map-cruise-btn';
+      mapBtn.className = 'town-dock-btn sea-map-entry-btn';
+      mapBtn.textContent = '海圖直航 · 點圖啟航';
+      mapBtn.title = '打開羊皮紙世界海圖，直接點已發現港規劃直航（僅顯示已發現港）';
+      mapBtn.onclick = () => {
+        if (this.cb.onOpenSeaMap) this.cb.onOpenSeaMap();
+      };
+      wrap.appendChild(mapBtn);
 
       if (nearPort) {
         const dockBtn = document.createElement('button');
@@ -3837,6 +5178,11 @@ export class UIOverlay {
         fnRow.appendChild(fb);
       }
       wrap.appendChild(fnRow);
+      const nt = document.createElement('div');
+      nt.id = 'sea-dock-notice';
+      nt.className = 'sea-notice-line';
+      nt.style.cssText = 'font-size:10px;color:#ffcf99;text-align:center;line-height:1.25;';
+      wrap.appendChild(nt);
       return wrap;
     });
     return el;
@@ -3869,6 +5215,23 @@ export class UIOverlay {
     if (db && db.disabled !== menuBusy) db.disabled = menuBusy;
     const rb = wrap.querySelector<HTMLButtonElement>('#sea-route-btn');
     if (rb && rb.disabled !== menuBusy) rb.disabled = menuBusy;
+    const cb = wrap.querySelector<HTMLButtonElement>('#sea-cmd-btn');
+    if (cb && cb.disabled !== menuBusy) cb.disabled = menuBusy;
+    const mb = wrap.querySelector<HTMLButtonElement>('#sea-map-cruise-btn');
+    if (mb && mb.disabled !== menuBusy) mb.disabled = menuBusy;
+    const dbBtn = wrap.querySelector<HTMLButtonElement>('#btn-dock-port');
+    if (dbBtn) {
+      const npName = sea.nearbyPorts && sea.nearbyPorts[0] ? sea.nearbyPorts[0].name : '';
+      const titleTxt = npName ? `附近已發現港：${npName} · 點擊執行 F4→靠港（由內核判定可停靠港）` : '駛近港口碼頭可執行靠港';
+      if (dbBtn.title !== titleTxt) dbBtn.title = titleTxt;
+    }
+    const nt = this.input.consumeActionNotice();
+    if (nt) { this.lastSeaNoticeText = nt; this.lastSeaNoticeAt = Date.now(); }
+    const ntEl = wrap.querySelector<HTMLElement>('#sea-dock-notice');
+    if (ntEl) {
+      const show = Date.now() - this.lastSeaNoticeAt < 5000 ? this.lastSeaNoticeText : '';
+      if (ntEl.textContent !== show) ntEl.textContent = show;
+    }
   }
 
   private buildSeaCruisePill(cruise: SeaCruiseState): HTMLElement {
@@ -3899,8 +5262,17 @@ export class UIOverlay {
       cancelBtn.onclick = () => {
         this.cb.onCancelSeaCruise?.();
       };
-      btns.append(pauseBtn, cancelBtn);
-      wrap.append(title, meta, btns);
+      const wBtn = document.createElement('button');
+      wBtn.type = 'button';
+      wBtn.id = 'sea-cruise-weather-btn';
+      wBtn.className = 'town-drawer-btn sea-weather-btn';
+      wBtn.title = '啟用後僅在巡航中自動略過純暴風雨季風提示框（保留最近略過記錄在下方）；劇情、發現新港、戰鬥、選單仍立即停船交給玩家';
+      wBtn.onclick = () => this.cb.onToggleCruiseWeatherSkip?.();
+      btns.append(pauseBtn, cancelBtn, wBtn);
+      const skipNote = document.createElement('div');
+      skipNote.className = 'sea-cruise-skip-note';
+      skipNote.style.cssText = 'font-size:10px;color:#c7b691;margin-top:3px;line-height:1.3;max-width:320px;';
+      wrap.append(title, meta, btns, skipNote);
       return wrap;
     });
 
@@ -3935,6 +5307,17 @@ export class UIOverlay {
       pauseBtn.style.display = cruise.active ? '' : 'none';
       const pt = cruise.userPaused ? '繼續巡航' : '暫停巡航';
       if (pauseBtn.textContent !== pt) pauseBtn.textContent = pt;
+    }
+    const wBtn = el.querySelector<HTMLButtonElement>('#sea-cruise-weather-btn');
+    if (wBtn) {
+      const wt = this.cruiseSkipEnabled ? '略過天氣框：開' : '略過天氣框：關';
+      if (wBtn.textContent !== wt) wBtn.textContent = wt;
+      wBtn.classList.toggle('active', this.cruiseSkipEnabled);
+    }
+    const sn = el.querySelector<HTMLElement>('.sea-cruise-skip-note');
+    if (sn) {
+      const st = this.cruiseSkipNotes.length > 0 ? `最近略過：${this.cruiseSkipNotes[this.cruiseSkipNotes.length - 1]}` : '';
+      if (sn.textContent !== st) sn.textContent = st;
     }
     return el;
   }
@@ -4050,15 +5433,17 @@ export class UIOverlay {
       else { allyShips += fl.aliveCount; allyCrew += fl.totalCrew; }
     }
     const key = `battleHud|${allyShips}|${allyCrew}|${enemyShips}|${enemyCrew}`;
-    return this.section('battleHud', key, () => {
+    const el = this.section('battleHud', key, () => {
       const bar = document.createElement('div');
       bar.id = 'battle-hud-bar';
       bar.dataset.secId = 'battleHud';
       bar.className = 'brass-panel';
       bar.innerHTML = `
-        <span class="btl-ally">我方艦隊 <strong>${allyShips}</strong> 艦 · 水手 <strong>${allyCrew}</strong></span>
+        <span class="btl-ally">我方 <strong>${allyShips}</strong>艦/${allyCrew}人</span>
         <span class="btl-vs">VS</span>
-        <span class="btl-enemy">敵方艦隊 <strong>${enemyShips}</strong> 艦 · 水手 <strong>${enemyCrew}</strong></span>
+        <span class="btl-enemy">敵方 <strong>${enemyShips}</strong>艦/${enemyCrew}人</span>
+        <span id="battle-turn-chip" class="btl-turn-chip"></span>
+        <span id="battle-active-ship-stats" class="btl-active-stats"></span>
         <span class="btl-legend">
           <span class="lg-dot move"></span>移動
           <span class="lg-dot cannon"></span>砲擊
@@ -4067,6 +5452,52 @@ export class UIOverlay {
       `;
       return bar;
     });
+    // Note: keep ally text close to original wording for compatibility while adding chips
+    this.updateBattleHudLive(el, snap);
+    return el;
+  }
+
+  private updateBattleHudLive(el: HTMLElement, snap: ModelSnapshot): void {
+    const b = snap.battle;
+    if (!b) return;
+    // Restore classic full labels if element created by us (only update text if exact current known string differs)
+    const allyEl = el.querySelector<HTMLElement>('.btl-ally');
+    const enEl = el.querySelector<HTMLElement>('.btl-enemy');
+    let allyShips = 0, allyCrew = 0, enemyShips = 0, enemyCrew = 0;
+    for (const fl of b.fleets) {
+      if (fl.isEnemy) { enemyShips += fl.aliveCount; enemyCrew += fl.totalCrew; }
+      else { allyShips += fl.aliveCount; allyCrew += fl.totalCrew; }
+    }
+    if (allyEl) {
+      const t = `我方艦隊 ${allyShips} 艦 · 水手 ${allyCrew}`;
+      if (allyEl.textContent !== t) allyEl.textContent = t;
+    }
+    if (enEl) {
+      const t = `敵方艦隊 ${enemyShips} 艦 · 水手 ${enemyCrew}`;
+      if (enEl.textContent !== t) enEl.textContent = t;
+    }
+    const tc = el.querySelector<HTMLElement>('#battle-turn-chip');
+    if (tc) {
+      const t = snap.menu.open ? '我方指令' : b.selectingGrid ? '選格指令' : '戰鬥進行';
+      if (tc.textContent !== t) tc.textContent = t;
+      tc.classList.toggle('my-turn', snap.menu.open || b.selectingGrid);
+    }
+    const st = el.querySelector<HTMLElement>('#battle-active-ship-stats');
+    if (st) {
+      let active: { durability: number; ammo: number; crew: number } | null = null;
+      for (const fl of b.fleets) {
+        for (const s of fl.ships) {
+          if (s.ptr === b.activeShipPtr) { active = s; break; }
+        }
+        if (active) break;
+      }
+      if (!active) {
+        const own = b.fleets.find((f) => !f.isEnemy);
+        if (own && own.ships[0]) active = own.ships[0];
+      }
+      const txt = active ? `當前艦 耐久${active.durability}% · 砲彈${active.ammo} · 水手${active.crew}` : '';
+      if (st.textContent !== txt) st.textContent = txt;
+    }
   }
 
   private buildBattlePrompt(snap: ModelSnapshot): HTMLElement {
@@ -4117,11 +5548,39 @@ export class UIOverlay {
       waitActions.className = 'btl-prompt-actions btl-wait-actions';
       const hint = document.createElement('span');
       hint.className = 'btl-prompt-hint';
-      hint.textContent = 'Enter 推進 / Tab 總覽';
+      hint.textContent = '點擊或 Enter 推進';
       hint.onclick = () => { void this.input.advanceDialogue(); };
       waitActions.appendChild(hint);
 
-      box.append(gridActions, waitActions);
+      const prevBox = document.createElement('span');
+      prevBox.id = 'battle-target-preview';
+      prevBox.className = 'btl-target-preview';
+      prevBox.style.display = 'none';
+      const pvTxt = document.createElement('span');
+      pvTxt.className = 'btp-text';
+      const pvOk = document.createElement('button');
+      pvOk.type = 'button';
+      pvOk.id = 'battle-confirm-target';
+      pvOk.className = 'btl-action-btn btp-confirm';
+      pvOk.textContent = '確認執行';
+      pvOk.onclick = (e) => {
+        e.stopPropagation();
+        if (!this.battlePendingHex) return;
+        this.battlePendingHex = null;
+        void this.input.tapKey(Key.ENTER, 80);
+      };
+      const pvCancel = document.createElement('button');
+      pvCancel.type = 'button';
+      pvCancel.id = 'battle-preview-clear';
+      pvCancel.className = 'btl-action-btn btp-clear';
+      pvCancel.textContent = '換格';
+      pvCancel.onclick = (e) => { e.stopPropagation(); this.battlePendingHex = null; };
+      prevBox.append(pvTxt, pvOk, pvCancel);
+      const atkHint = document.createElement('span');
+      atkHint.id = 'btl-attack-hint';
+      atkHint.className = 'btl-attack-hint';
+
+      box.append(gridActions, waitActions, prevBox, atkHint);
       return box;
     });
     this.updateBattlePromptLive(snap, el);
@@ -4148,6 +5607,34 @@ export class UIOverlay {
     const wantWaitDisp = b.selectingGrid ? 'none' : '';
     if (gridActions && gridActions.style.display !== wantGridDisp) gridActions.style.display = wantGridDisp;
     if (waitActions && waitActions.style.display !== wantWaitDisp) waitActions.style.display = wantWaitDisp;
+
+    // Two-stage target preview panel
+    const prevBox = box.querySelector<HTMLElement>('#battle-target-preview');
+    if (prevBox) {
+      if (!b.selectingGrid) this.battlePendingHex = null;
+      const hp = b.selectingGrid ? this.battlePendingHex : null;
+      prevBox.style.display = hp ? 'inline-flex' : 'none';
+      if (hp) {
+        const pvTxt = prevBox.querySelector<HTMLElement>('.btp-text');
+        const cf = b.cellFlags.find((f) => f.col === hp.col && f.row === hp.row);
+        const kindTxt = cf ? ((cf.flag & 0x02) !== 0 ? '砲擊格（耗1發砲彈）' : ((cf.flag & 0x01) !== 0 ? '接舷格（挑戰決鬥）' : '移動/路徑格')) : '選格目標';
+        let shipTxt = '';
+        for (const fl of b.fleets) {
+          const s = fl.ships.find((sh) => !sh.isOut && sh.col === hp.col && sh.row === hp.row);
+          if (s) { shipTxt = ` · ${s.isEnemy ? '敵' : '我'}${s.isFlagship ? '旗艦' : '艦'} 耐久${s.durability}%/彈${s.ammo}`; break; }
+        }
+        const t = `(${hp.col},${hp.row}) ${kindTxt}${shipTxt}`;
+        if (pvTxt && pvTxt.textContent !== t) pvTxt.textContent = t;
+      }
+    }
+    // Explain silent 攻擊 no-op (kernel A40A returns immediately when 0 cannon/melee hexes marked)
+    const hintEl = box.querySelector<HTMLElement>('#btl-attack-hint');
+    if (hintEl) {
+      const dtAtk = Date.now() - this.lastBattleAttackAt;
+      const showHint = !b.selectingGrid && snap.menu.open && !snap.yesNoPrompt && !snap.waitState.boxWaiting && dtAtk > 1100 && dtAtk < 8000;
+      const ht = showHint ? '提示：剛才「攻擊」直接彈回——通常是目標不在船頭扇區射程內（需距離≥2格；相鄰格只能接舷）或砲彈不足。可先調整朝向或移動靠近。' : '';
+      if (hintEl.textContent !== ht) hintEl.textContent = ht;
+    }
   }
 
   private buildDuelHud(snap: ModelSnapshot): HTMLElement {
@@ -4157,7 +5644,7 @@ export class UIOverlay {
       d.playerWeaponIcon, d.playerArmorIcon, d.enemyWeaponIcon, d.enemyArmorIcon,
       d.playerHp, d.enemyHp, d.lastDmgPlayer, d.lastDmgEnemy, d.isPlayerAttacking, d.finished,
     ]);
-    return this.section('duelHud', key, () => {
+    const el = this.section('duelHud', key, () => {
       const pPort = resolvePortraitAsset(Math.max(0, d.playerCharId), this.portraitMode, '', d.isPlayerAttacking);
       const ePort = d.enemyCharId >= 0
         ? resolvePortraitAsset(d.enemyCharId, this.portraitMode, '', !d.isPlayerAttacking)
@@ -4201,8 +5688,18 @@ export class UIOverlay {
           <img class="duel-avatar${ePort.isOil ? ' oil' : ''}" src="${ePort.src}" alt="${escHtml(d.enemyName)}" />
         </div>
       `;
+      const tug = document.createElement('div');
+      tug.className = 'duel-tug-wrap';
+      tug.innerHTML = '<div class="duel-tug-bar"><div class="duel-tug-center"></div><div class="duel-tug-marker"></div></div><div class="duel-tug-cap">決鬥優勢拉鋸 · 刻度越靠右代表我方越佔上風</div>';
+      bar.appendChild(tug);
       return bar;
     });
+    const mk = el.querySelector<HTMLElement>('.duel-tug-marker');
+    if (mk) {
+      const pPct = Math.max(0, Math.min(100, (d.playerHp / 200) * 100));
+      mk.style.left = `calc(${pPct.toFixed(1)}% - 4px)`;
+    }
+    return el;
   }
 
   private buildDuelFooter(snap: ModelSnapshot): HTMLElement {
@@ -4221,7 +5718,7 @@ export class UIOverlay {
       lt.className = 'duel-log-text';
       const lh = document.createElement('span');
       lh.className = 'duel-log-hint';
-      lh.textContent = '點擊 / Enter 推進';
+      lh.textContent = '點擊推進 · 鍵盤 1/2/3 直接選招';
       log.append(lt, lh);
       el.append(host, log);
       return el;
@@ -4240,6 +5737,7 @@ export class UIOverlay {
           card.type = 'button';
           card.className = 'duel-move-card';
           card.dataset.duelIdx = String(idx);
+          card.title = `${compactMenuLabel(txt)} · 點擊卡片或按鍵盤數字 ${idx + 1} 出招（成敗與傷害由武器、劍術及內核交鋒判定）`;
           card.innerHTML = `<span class="duel-move-key">${idx + 1}</span><span class="duel-move-label">${escHtml(compactMenuLabel(txt))}</span>`;
           card.onclick = () => { void this.input.selectMenuItem(idx, expectedCount); };
           deckEl.appendChild(card);

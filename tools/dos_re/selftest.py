@@ -254,6 +254,52 @@ def main() -> int:
     check(all(not os.path.exists(os.path.join(game_dir, "remaster", f)) for f in dead_renderers),
           "unwired pixel renderers (lisbonTownRenderer / seaIsoRenderer) removed")
 
+    # 12. QoL batch guards (trade / save / backup / backlog / sea map / quick supply column macros):
+    #     ZERO guest RAM writes anywhere in game/remaster outside autoWalk's 8-byte position block;
+    #     file-layer save restore only touches GAME/KOUKAI2.DAT via ci.fsWriteFile;
+    #     QoL IndexedDB is separate from kernel save mirror DB (version stays 1).
+    ram_write_hits = []
+    tp_callers = []
+    fs_write_files = []
+    for fn in sorted(os.listdir(remaster_dir)):
+        if not fn.endswith(".ts"):
+            continue
+        txt = open(os.path.join(remaster_dir, fn), encoding="utf-8").read()
+        for tok in ("mem.write(", "_dumpMemory", "phys_write", "HEAPU8["):
+            if tok in txt:
+                ram_write_hits.append(f"{fn}:{tok}")
+        if "writeTownPositionBlock" in txt:
+            tp_callers.append(fn)
+        if "fsWriteFile(" in txt:
+            fs_write_files.append(fn)
+    check(not ram_write_hits and tp_callers == ["autoWalk.ts"],
+          f"all game/remaster modules perform zero guest RAM writes (teleport via autoWalk only): {ram_write_hits}, {tp_callers}")
+    check(fs_write_files == ["saveBackups.ts"],
+          f"fsWriteFile only used by file-level save backup restore ({fs_write_files})")
+    sb_src = open(os.path.join(remaster_dir, "saveBackups.ts"), encoding="utf-8").read()
+    check("fsWriteFile('GAME/KOUKAI2.DAT'" in sb_src and "bytesEqual" in sb_src and "328991" in sb_src,
+          "saveBackups restores only verbatim 328991-byte GAME/KOUKAI2.DAT with read-back byte equality check")
+    qol_src = open(os.path.join(remaster_dir, "qolStore.ts"), encoding="utf-8").read()
+    sv_src = open(os.path.join(game_dir, "kernel", "saves.ts"), encoding="utf-8").read()
+    check("const DB_NAME = 'xiaowenz-sea2-qol'" in qol_src
+          and "const DB_NAME = 'xiaowenz-sea2-kernel'" in sv_src and "indexedDB.open(DB_NAME, 1)" in sv_src,
+          "QoL IndexedDB uses separate 'xiaowenz-sea2-qol' DB; kernel 'xiaowenz-sea2-kernel' DB stays at version 1")
+    mbg = body(ob_src, "readMarketBuyGoodsLive():", "readMarketLive():")
+    check("0x728" not in mbg.replace("0x728` is the goods NAME pointer table", "")
+          and "0x728 + " not in mbg and "0x728+" not in mbg and "mem.write" not in mbg and "_dumpMemory" not in mbg
+          and "readMarketLive" in ob_src,
+          "readMarketBuyGoodsLive never derives prices from 0x728 name pointer table and stays read-only")
+    ig_src = open(os.path.join(remaster_dir, "inputGate.ts"), encoding="utf-8").read()
+    npk = body(ig_src, "private async tapNumpadKey(", "numpadMaxFill(): Promise<void>")
+    check("'key_code'" in npk and "'key_raw'" in npk and "Date.now()" in npk,
+          "tapNumpadKey confirms delivery via key_raw + key_code sum and uses Date.now() wall clock")
+    uio = open(os.path.join(remaster_dir, "uiOverlay.ts"), encoding="utf-8").read()
+    check("Key['5']" in uio,
+          "sea compass center destination button sends ASCII '5' (kernel 2E09:310B destination picker)")
+    tr_src = open(os.path.join(remaster_dir, "tradeRunner.ts"), encoding="utf-8").read()
+    check("0x728" not in tr_src,
+          "tradeRunner uses zero 0x728 references (all prices from kernel screen/live fields only)")
+
     print(f"\n{len(failures)} failure(s)" if failures else "\nall checks passed")
     return 1 if failures else 0
 

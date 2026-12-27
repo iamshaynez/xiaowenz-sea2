@@ -22,6 +22,10 @@ import {
 
 export type MenuKind = 'none' | 'standard' | 'yesno' | 'charselect' | 'grid';
 
+import {
+  TradeLedger, MARKET_CAT_NAMES, DEFAULT_CAT_THRESHOLDS, categoryOfGoodsId, goodsNameOfficial,
+} from './marketIntel';
+
 export interface ActiveMenu {
   recordId: number | null;
   items: string[];
@@ -123,6 +127,9 @@ export interface FleetShipSnapshot {
   lumber: number;
   shot: number;
   guns: number;
+  cargoCap: number;
+  cargoUsed: number;
+  goods: Array<{ goodsId: number; qty: number }>;
 }
 
 export interface PartyMemberSnapshot {
@@ -153,6 +160,7 @@ export interface SeaNearbyPort {
   y: number;
   name: string;
   cultureRegion: number;
+  isDiscovered: boolean;
 }
 
 export interface SeaSnapshot {
@@ -162,6 +170,14 @@ export interface SeaSnapshot {
   flagshipType: number;
   autoSail: boolean;
   destPicked: boolean;
+  isStopped: boolean;
+  destX: number;
+  destY: number;
+  windDir: number;    // live DG[0xCB1] bits 3..5: direction wind blows TOWARD (0=N,1=NE,.., same index as heading/dirVec)
+  windSpd: number;    // live DG[0xCB1] bits 0..2: wind strength 0..7
+  curDir: number;     // live DG[0xCB2] bits 3..5: current flow direction 0..7
+  curSpd: number;     // live DG[0xCB2] bits 0..2: current speed 0..7
+  realSpeed: number;  // live u8(DG[0xBDAC]) true displacement speed used by 2E09:3698 integrator
   scrollX: number;
   scrollY: number;
   npcFleets: SeaNpcFleet[];
@@ -193,6 +209,9 @@ export interface BattleShip {
   flags: number;
   isOut: boolean;
   crew: number;
+  durability: number; // dataPtr+2 current durability % (0000:srBuf+2)
+  ammo: number;       // ship struct +0xE u16 cannonballs
+  range: number;      // ship struct +0x15 u8 cannon range byte
 }
 
 export interface BattleFleet {
@@ -326,12 +345,20 @@ export interface NumPadSnapshot {
   echo: string;
   promptLines: string[];
   keeperBlock: number | null;
+  contextLabel?: string | null;
+  contextUnitPrice?: number | null;
+  haggleCounterOffer?: number | null;
 }
 export interface GridPickerCell {
   index: number;
   text: string;
   iconUrl: string | null;
   disabled?: boolean;
+  slotIdx?: number;
+  goodsId?: number;
+  price?: number;
+  qty?: number;
+  cargoSlot?: number;
 }
 export interface GridPickerSnapshot {
   count: number;
@@ -462,6 +489,65 @@ export interface SupplyPanelSnapshot {
   mode: number; mc: number; cursor: number; money: number; rows: SupplyShipRow[];
 }
 
+export interface MarketTradeUiSnapshot {
+  inBuyScope: boolean;
+  buyGridActive: boolean;
+  buyGoods: Array<{ index: number; slotIdx: number; goodsId: number }>;
+  quoteLive: boolean;
+  quoteGoodsId: number | null;
+  quoteUnitPrice: number | null;
+  merchantFlavorText: string | null;
+  merchantFlavorMood: 'cheap' | 'fair' | 'high' | null;
+  taxFree: boolean | null;
+  taxBoxLive: boolean;
+  flavorBoxLive: boolean;
+  buyShipListLive: boolean;
+  buyQtyLive: boolean;
+  inHaggle: boolean;
+  haggleNumpadLive: boolean;
+  haggleCounterOffer: number | null;
+  haggleCounterBoxLive: boolean;
+  inSellScope: boolean;
+  sellShipListLive: boolean;
+  sellGoodsGridLive: boolean;
+  sellQtyLive: boolean;
+  sellCargoSlot: number | null;
+  priceListLive: boolean;
+}
+
+export interface TradeIntelRow {
+  goodsId: number;
+  name: string;
+  iconUrl: string | null;
+  cat: number;
+  catName: string;
+  catLevel: number;
+  isSpecialty: boolean;
+  heldQty: number;
+  buyPrice: number | null;
+  sellPrice: number | null;
+  buyDate: string | null;
+  sellDate: string | null;
+  avgCost: number | null;
+  bestObsSellPrice: number | null;
+  bestObsSellPortId: number | null;
+  bestObsSellPortName: string | null;
+  bestObsSellDate: string | null;
+}
+
+export interface TradeIntelSnapshot {
+  portId: number;
+  portName: string;
+  dateText: string;
+  catLevels: number[];
+  catNames: string[];
+  specialtyGoodsId: number | null;
+  specialtyName: string | null;
+  rows: TradeIntelRow[];
+  syncStamp: string | null;
+  ledgerHeroName: string;
+}
+
 export interface ModelSnapshot {
   scene: string;
   scope: string;
@@ -501,6 +587,8 @@ export interface ModelSnapshot {
   landSelect: LandSelectSnapshot | null; // sea 登陸 landing-point selector (0FEA:37D1 loop, keys '4'/'6'/Enter/ESC)
   departOil: { money: number } | null; // harbor 出航确认全上下文 (1FD9:7CD3..0x7CF3) oil scope
   reportLines: string[];                 // full column-preserving lines for land info/report text pages (e.g. 主公情報)
+  marketTrade?: MarketTradeUiSnapshot | null;
+  tradeIntel?: TradeIntelSnapshot | null;
   infoViewer: InfoViewerSnapshot | null;   // F1 人物情報 / 艦船情報: side-by-side detail card + persistent selector list (D81F / D7E8 loops)
   voyageLog: VoyageLogSnapshot | null;     // F1 航海日誌 (0FEA:E47E) oil journal page with real-key prev/next buttons
   seaChart: SeaChartSnapshot | null;       // F1 航海圖 (0FEA:DC2E) oil world chart driving the real 5F74 / 3359 loops
@@ -603,8 +691,26 @@ const CULTURE_ACCENT = [
 ];
 
 export const STAT_LABELS = ['統率', '航海', '知識', '直覺', '勇氣', '劍術', '魅力'];
-export const SKILL_LABELS = ['測量', '繪圖', '砲術', '劍術', '交涉'];
+/** Five character skills in cr[0x30] bits 0x10,0x08,0x04,0x02,0x01: matches buildPersonCard and SKILL_ATTR_NAMES. */
+export const SKILL_LABELS = ['測量', '地圖製作', '砲術', '會計', '交涉'];
+export const SKILL_TITLES = [
+  '測量：影響海上委任航行與探索情報',
+  '地圖製作：影響航海圖與地圖繪製相關判定',
+  '砲術：影響海戰砲擊表現',
+  '會計：影響市集議價與行情建議（0x4932 / D062）',
+  '交涉：影響交涉與議價相關分支',
+];
 export const NATIONALITIES = ['葡萄牙', '西班牙', '奧斯曼', '英國', '義大利', '荷蘭', '其他'];
+
+/** Static display label for a door's business hours (pure UI text, mirrors isDoorOpenAtSlot hours table). */
+export function doorHoursText(doorId: number): string {
+  if (doorId === 3 || doorId === 4 || doorId === 7) return '全天 24h';
+  if (doorId === 1) return '08–24 / 00–04時';
+  if (doorId === 9) return '08–20時（02–03密商）';
+  if (doorId === 10) return '04–24時';
+  if (doorId === 11) return '16–24時';
+  return '04–20時';
+}
 
 /**
  * Pure UI business-hour indicator matching MAIN.EXE town_after_step jump table 0FEA:B85C
@@ -1700,6 +1806,22 @@ export class GameModel {
       const name = decodedName
         ? (decodedName.endsWith('號') ? decodedName : `${decodedName}號`)
         : `艦船${i + 1}`;
+      const goods: Array<{ goodsId: number; qty: number }> = [];
+      let goodsQtySum = 0;
+      if (fl.length >= 30) {
+        for (let k = 0; k < 5; k++) {
+          const gid = fl[0x16 + k];
+          if (gid === 0xff || gid >= 0x80) continue;
+          const q = u16(fl, 0x0c + 2 * k);
+          goods.push({ goodsId: gid, qty: q });
+          goodsQtySum += q;
+        }
+      }
+      const waterB = fl.length >= 2 ? Math.floor(u16(fl, 0) / 10) : 0;
+      const foodB = fl.length >= 4 ? Math.floor(u16(fl, 2) / 10) : 0;
+      const lumberB = fl.length >= 6 ? u16(fl, 4) : 0;
+      const shotB = fl.length >= 8 ? u16(fl, 6) : 0;
+      const cargoCap = recName.length === 22 ? u16(recName, 0x14) : 0;
       ships.push({
         slot: i,
         name,
@@ -1708,11 +1830,14 @@ export class GameModel {
         captainName: capName || `#${capId}`,
         durability,
         crew: u16(sr, 0),
-        water: fl.length >= 2 ? Math.floor(u16(fl, 0) / 10) : 0,
-        food: fl.length >= 4 ? Math.floor(u16(fl, 2) / 10) : 0,
-        lumber: fl.length >= 6 ? u16(fl, 4) : 0,
-        shot: fl.length >= 8 ? u16(fl, 6) : 0,
+        water: waterB,
+        food: foodB,
+        lumber: lumberB,
+        shot: shotB,
         guns,
+        cargoCap,
+        cargoUsed: waterB + foodB + lumberB + shotB + goodsQtySum,
+        goods,
       });
     }
     return ships;
@@ -1820,6 +1945,9 @@ export class GameModel {
         const px = u16(pn, o);
         const py = u16(pn, o + 2);
         if (px === 0 && py === 0) continue;
+        // Original discovery gate (1FD9:008B / seaPilot): only discovered ports (+0x15 bit 0x10) may show names on sea
+        const isDiscovered = (pn[o + 0x15] & 0x10) !== 0;
+        if (!isDiscovered) continue;
         if (Math.abs(wrapDx(px, playerX)) <= 130 && Math.abs(py - playerY) <= 90) {
           const areaId = i < 100 && prAll.length >= (i * 37 + 0x22) ? prAll[i * 37 + 0x21] : 0;
           nearbyPorts.push({
@@ -1828,6 +1956,7 @@ export class GameModel {
             y: py,
             name: this.obs.decodeKoeiTw(pn.subarray(o + 4, o + 19)),
             cultureRegion: i < 100 ? cultureFromArea(areaId) : 0,
+            isDiscovered,
           });
         }
       }
@@ -1896,11 +2025,21 @@ export class GameModel {
     const lonText = lonDeg >= 0 ? `東經 ${lonDeg}°` : `西經 ${-lonDeg}°`;
     const latText = latDeg >= 0 ? `北緯 ${latDeg}°` : `南緯 ${-latDeg}°`;
 
-    return {
+    const wByte = this.dgU8At(0xcb1);
+    const cByte = this.dgU8At(0xcb2);
+    const returnSea: SeaSnapshot = {
       playerX, playerY, heading,
       flagshipType: fleet[0]?.shipType ?? -1,
       autoSail: (autoByte & 0x80) !== 0,
       destPicked: (autoByte & 0x20) !== 0,
+      isStopped: (autoByte & 0x20) !== 0,
+      destX: u16(pr, 4),
+      destY: u16(pr, 6),
+      windDir: (wByte & 0x38) >> 3,
+      windSpd: wByte & 7,
+      curDir: (cByte & 0x38) >> 3,
+      curSpd: cByte & 7,
+      realSpeed: this.dgU8At(0xbdac),
       scrollX, scrollY,
       npcFleets, nearbyPorts,
       totalCrew, totalWater, totalFood, totalLumber, totalShot,
@@ -1908,6 +2047,19 @@ export class GameModel {
       latText, lonText,
       shipCount: fleet.length,
     };
+    return returnSea;
+  }
+
+  /** Live weather scalars for sea particle rendering (zero TypedArray allocation, safe when unarmed). */
+  readLiveWind(): { windDir: number; windSpd: number; curDir: number; curSpd: number } | null {
+    if (!this.obs || !this.obs.armed) return null;
+    const w = this.dgU8At(0xcb1), c = this.dgU8At(0xcb2);
+    return { windDir: (w & 0x38) >> 3, windSpd: w & 7, curDir: (c & 0x38) >> 3, curSpd: c & 7 };
+  }
+
+  /** Kernel month-1 byte DG[0x533] (Apr..Sep = 3..8) for seasonal wind table lookup. */
+  readMonthMinus1(): number {
+    return this.dgU8At(0x533) & 0x0f;
   }
 
   private readBattle(dialogueCopy: DialogueState): BattleSnapshot | null {
@@ -1926,8 +2078,8 @@ export class GameModel {
       const seen = new Set<number>();
       while (sPtr !== 0 && sPtr < 0xfff0 && ships.length < 10 && !seen.has(sPtr)) {
         seen.add(sPtr);
-        const r = this.obs.readDgroup(sPtr, 14);
-        if (r.length < 14) break;
+        const r = this.obs.readDgroup(sPtr, 0x16);
+        if (r.length < 0x16) break;
         const pos = u16(r, 4);
         const dataPtr = u16(r, 2);
         const srBuf = dataPtr > 0 && dataPtr < 0xfff0 ? this.obs.readDgroup(dataPtr, 9) : new Uint8Array(0);
@@ -1952,6 +2104,9 @@ export class GameModel {
           flags,
           isOut,
           crew,
+          durability: srBuf.length >= 3 ? srBuf[2] : 0,
+          ammo: u16(r, 0x0e),
+          range: r[0x15],
         });
         sPtr = u16(r, 8);
       }
@@ -2427,7 +2582,11 @@ export class GameModel {
       const mx = arr.reduce((m, e) => Math.max(m, e.at), 0);
       if (mx > bestAt) { bestAt = mx; bestEcho = txt; }
     }
-    return { max: maxVal, min: this.readNumPadMinCached(now, maxVal), echo: bestEcho, promptLines, keeperBlock };
+    const npCtx = this.buildNumPadContext();
+    return {
+      max: maxVal, min: this.readNumPadMinCached(now, maxVal), echo: bestEcho, promptLines, keeperBlock,
+      contextLabel: npCtx.contextLabel, contextUnitPrice: npCtx.contextUnitPrice, haggleCounterOffer: npCtx.haggleCounterOffer,
+    };
   }
 
   private numPadMinCache = { v: 0, at: -1 };
@@ -2437,6 +2596,399 @@ export class GameModel {
     const r = this.obs?.readNumberPadRange?.() ?? null;
     if (r && r.min >= 0 && r.min <= r.max && r.max === maxVal) this.numPadMinCache.v = r.min;
     return this.numPadMinCache.v;
+  }
+
+  readonly marketLedger = new TradeLedger();
+  private lastSellRowsParsed: Array<{ cargoSlot: number; goodsId: number; name: string; qty: number; price: number }> = [];
+  private mlTaxFree: boolean | null = null;
+  private mlTaxFreePort = -1;
+  private mlFlavor: { text: string; mood: 'cheap' | 'fair' | 'high'; at: number } | null = null;
+  private mlHaggleCounter: number | null = null;
+  private portPriceCache = new Map<string, { buy?: number; sell?: number; buyDate?: string; sellDate?: string }>();
+  private tradeIntelSlowCache = { at: 0, portId: -1, dateText: '', val: null as TradeIntelSnapshot | null };
+  private portNameReadCache = new Map<number, string>();
+  private lastSyncStamp: string | null = null;
+  private tradeWatch = { at: 0, portId: -1, inBuy: false, inSell: false, money: 0, held: new Map<number, number>() };
+  private lastGridSnapForPriceHarvest: GridPickerSnapshot | null = null;
+
+  private readMarketLiveSafe(): ReturnType<Observer['readMarketLive']> | null {
+    try {
+      if (!this.obs || !this.obs.armed || typeof this.obs.readMarketLive !== 'function') return null;
+      return this.obs.readMarketLive();
+    } catch { return null; }
+  }
+
+  private catThresholdsLive(): number[] {
+    const b = this.obs ? this.obs.readDgroup(0x784, 10) : new Uint8Array(0);
+    if (b.length === 10 && b[9] === 46 && b[0] >= 4) return Array.from(b);
+    return Array.from(DEFAULT_CAT_THRESHOLDS);
+  }
+
+  private gameDateText(): string {
+    if (!this.obs) return '';
+    return `${this.dgU8At(0x532) + 1501}/${this.dgU8At(0x533) + 1}/${this.dgU8At(0x534) + 1}`;
+  }
+
+  private readPortNameById(pid: number): string {
+    const cached = this.portNameReadCache.get(pid);
+    if (cached) return cached;
+    if (!this.obs || pid < 0 || pid >= 130) return `港口${pid}`;
+    const pn = this.obs.readDgroup(0x5f54 + 22 * pid, 22);
+    const nm = pn.length >= 19 ? this.obs.decodeKoeiTw(pn.subarray(4, 19)).replace(/\u0000.*$/s, '').trim() : '';
+    const out = nm || `港${pid}`;
+    this.portNameReadCache.set(pid, out);
+    return out;
+  }
+
+  readHeldGoodsTotals(): Map<number, number> {
+    const out = new Map<number, number>();
+    if (!this.obs || !this.obs.armed) return out;
+    const fpB = this.obs.readDgroup(0xc2d4, 2);
+    const fleetPtr = fpB.length === 2 ? (fpB[0] | (fpB[1] << 8)) : 0x2e76;
+    const basePtr = fleetPtr >= 0x2e76 && fleetPtr < 0x2e76 + 133 * 70 ? fleetPtr : 0x2e76;
+    const shipArea = this.obs.readDgroup(basePtr + 0x2b, 10 * 9);
+    if (shipArea.length < 90) return out;
+    for (let i = 0; i < 10; i++) {
+      if ((shipArea[i * 9 + 8] & 0x30) !== 0x10) continue;
+      const fr = this.obs.readDgroup(0x52d4 + i * 30, 30);
+      if (fr.length < 30) continue;
+      for (let k = 0; k < 5; k++) {
+        const gid = fr[0x16 + k];
+        if (gid === 0xff || gid >= 0x80) continue;
+        const q = fr[0x0c + 2 * k] | (fr[0x0d + 2 * k] << 8);
+        out.set(gid, (out.get(gid) || 0) + q);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Read kernel's own 5412 (物價 category detail) printed 2-column price table from screenGrid.
+   * Exact layout from 1FD9:5412 assembly: set_cursor(x_charcol = (si%2)*23 + 14, y_px = floor(si/2)*24 + 168).
+   * name '%-10s' = 80px at xBase; 賣價 (shop sells to player) 40px at xBase+80; 買價 (player sell price, 4EF8 always numeric)
+   * after that at xBase+120. Pure screen observation — never computes a price via formula.
+   */
+  scrapeMarketCategoryPrices(cat: number, minAt = 0, srcArr?: Array<{ x: number; y: number; ch: string; at: number }>): Array<{ goodsId: number; name: string; buyPrice: number | null; sellPrice: number | null }> {
+    if (cat < 0 || cat > 9) return [];
+    const thr = this.catThresholdsLive();
+    const startG = cat === 0 ? 0 : thr[cat - 1];
+    const endG = thr[cat];
+    const countInCat = Math.max(0, Math.min(12, endG - startG));
+    const all = srcArr || Array.from(this.screenGrid.values());
+    const out: Array<{ goodsId: number; name: string; buyPrice: number | null; sellPrice: number | null }> = [];
+    for (let si = 0; si < countInCat; si++) {
+      const sy = 168 + 24 * Math.floor(si / 2);
+      const xBase = si % 2 === 0 ? 112 : 296;
+      const names: Array<{ x: number; y: number; ch: string; at: number }> = [];
+      const bChars: Array<{ x: number; ch: string }> = [];
+      const sChars: Array<{ x: number; ch: string }> = [];
+      for (const e of all) {
+        if (Math.abs(e.y - sy) > 4 || e.at < minAt) continue;
+        if (e.x >= xBase - 2 && e.x < xBase + 80) names.push(e);
+        else if (e.x >= xBase + 80 && e.x < xBase + 120) bChars.push({ x: e.x, ch: e.ch });
+        else if (e.x >= xBase + 120 && e.x < xBase + 176) sChars.push({ x: e.x, ch: e.ch });
+      }
+      const name = this.formatEntriesOnRow(names, 1).replace(/\s+/g, '');
+      bChars.sort((a, b) => a.x - b.x);
+      sChars.sort((a, b) => a.x - b.x);
+      const bTxt = bChars.map((c) => c.ch).join('').replace(/\s+/g, '');
+      const sTxt = sChars.map((c) => c.ch).join('').replace(/\s+/g, '');
+      const buyPrice = bTxt.includes('-') || bTxt === '' ? null : (/^\d{1,7}$/.test(bTxt) ? Number(bTxt) : null);
+      const sellPrice = /^\d{1,7}$/.test(sTxt) ? Number(sTxt) : null;
+      out.push({ goodsId: startG + si, name, buyPrice, sellPrice });
+    }
+    return out;
+  }
+
+  isPlausibleCategoryScrape(cat: number, rows: Array<{ goodsId: number; name: string; sellPrice: number | null }>): boolean {
+    void cat;
+    if (rows.length < 2) return false;
+    let sellOk = 0, nameOk = 0;
+    for (const r of rows) {
+      if (r.sellPrice !== null) sellOk++;
+      const exp = goodsNameOfficial(r.goodsId).replace(/蔻/g, '');
+      const nm = r.name.replace(/踧/g, '').replace(/蔻/g, '');
+      if (nm.length >= 2 && (nm.startsWith(exp.slice(0, 2)) || exp.startsWith(nm.slice(0, 2)) || nm.includes(exp.slice(0, 1)))) nameOk++;
+    }
+    return sellOk === rows.length && nameOk >= Math.ceil(rows.length * 0.7);
+  }
+
+  private buildNumPadContext(): { contextLabel: string | null; contextUnitPrice: number | null; haggleCounterOffer: number | null } {
+    const ml = this.readMarketLiveSafe();
+    if (!ml) return { contextLabel: null, contextUnitPrice: null, haggleCounterOffer: this.mlHaggleCounter };
+    if (ml.haggleNumpadLive) {
+      if (ml.haggleCounterBoxLive) this.captureHaggleCounterText();
+      return { contextLabel: '議價出價（金幣單價）', contextUnitPrice: null, haggleCounterOffer: this.mlHaggleCounter };
+    }
+    if (ml.buyQtyNumpadLive && ml.buyCommitGoodsId !== null) {
+      const g = ml.buyCommitGoodsId;
+      const shipPart = ml.buyCommitShipSlot !== null ? ` · 船 #${ml.buyCommitShipSlot + 1}` : '';
+      return { contextLabel: `買進裝船 · ${goodsNameOfficial(g)}${shipPart}`, contextUnitPrice: ml.buyCommitUnitPrice, haggleCounterOffer: null };
+    }
+    if (ml.sellQtyNumpadLive && ml.sellCargoSlot !== null) {
+      const slot = ml.sellCargoSlot;
+      const row = this.lastSellRowsParsed.find((r) => r.cargoSlot === slot);
+      if (row) return { contextLabel: `賣出回款 · ${row.name}`, contextUnitPrice: row.price, haggleCounterOffer: null };
+      return { contextLabel: '賣出數量（單價由內核結算）', contextUnitPrice: null, haggleCounterOffer: null };
+    }
+    return { contextLabel: null, contextUnitPrice: null, haggleCounterOffer: this.mlHaggleCounter };
+  }
+
+  private captureHaggleCounterText(): void {
+    const txt = this.dialogue.lines.join(' ');
+    const m = txt.match(/(\d+)\s*枚金幣/);
+    if (m) {
+      const v = Number(m[1]);
+      if (Number.isFinite(v) && v >= 0 && v < 100000000) { this.mlHaggleCounter = v; return; }
+    }
+    const rows = this.readGridRowsInBand(24, 210, 120, 520, 0, 4).join(' ');
+    const m2 = rows.match(/(\d+)\s*枚金幣/);
+    if (m2) this.mlHaggleCounter = Number(m2[1]);
+  }
+
+  private buildMarketTradeUi(now: number, dialogueLines: string[]): MarketTradeUiSnapshot | null {
+    const ml = this.readMarketLiveSafe();
+    if (!ml) return null;
+    const portId = this.dgU8At(0xcae);
+    if (ml.taxBoxLive) {
+      const t = [...dialogueLines, ...this.buildBoxLinesFromGlyphs(now)].join(' ') || this.readGridRowsInBand(0, 400, 64, 600, 0, 4).join(' ');
+      if (t.includes('購買稅') && (t.includes('沒有免稅') || t.includes('2 0') || t.includes('20'))) { this.mlTaxFree = false; this.mlTaxFreePort = portId; }
+      else if (t.includes('免稅證') && !t.includes('沒有免稅')) { this.mlTaxFree = true; this.mlTaxFreePort = portId; }
+    }
+    if (ml.flavorBoxLive) {
+      const t = ([...dialogueLines, ...this.buildBoxLinesFromGlyphs(now)].join(' ') || this.readGridRowsInBand(0, 400, 64, 600, 0, 4).join(' ')).trim();
+      if (t.includes('便宜') || t.includes('貴了點') || t.includes('這個價還可以')) {
+        const mood: 'cheap' | 'fair' | 'high' = t.includes('便宜') ? 'cheap' : (t.includes('貴了點') ? 'high' : 'fair');
+        const shortT = t.includes('便宜') ? '便宜，快買吧' : (t.includes('貴了點') ? '價錢貴了點' : '這個價還可以');
+        this.mlFlavor = { text: shortT, mood, at: now };
+      }
+    }
+    if (!ml.inBuy4AEA) this.mlFlavor = null;
+    if (ml.haggleCounterBoxLive) this.captureHaggleCounterText();
+    if (!ml.inHaggle) this.mlHaggleCounter = null;
+    if (!ml.inSell502F) this.lastSellRowsParsed = [];
+
+    let quoteUnitPrice: number | null = null;
+    if (ml.quoteLive) {
+      const qtxt = dialogueLines.join(' ');
+      const m = qtxt.match(/價錢是\s*(\d+)\s*枚金幣/) || qtxt.match(/(\d+)\s*枚金幣/);
+      if (m) quoteUnitPrice = Number(m[1]);
+    }
+
+    const buyGoods = ml.buyRows.map((r) => ({ index: r.index, slotIdx: r.slotIdx, goodsId: r.goodsType }));
+    return {
+      inBuyScope: ml.inBuy4AEA,
+      buyGridActive: ml.buyGridLive,
+      buyGoods,
+      quoteLive: ml.quoteLive,
+      quoteGoodsId: ml.quoteGoodsId,
+      quoteUnitPrice,
+      merchantFlavorText: this.mlFlavor ? this.mlFlavor.text : null,
+      merchantFlavorMood: this.mlFlavor ? this.mlFlavor.mood : null,
+      taxFree: this.mlTaxFree,
+      taxBoxLive: ml.taxBoxLive,
+      flavorBoxLive: ml.flavorBoxLive,
+      buyShipListLive: ml.buyShipListLive,
+      buyQtyLive: ml.buyQtyNumpadLive,
+      inHaggle: ml.inHaggle,
+      haggleNumpadLive: ml.haggleNumpadLive,
+      haggleCounterOffer: this.mlHaggleCounter,
+      haggleCounterBoxLive: ml.haggleCounterBoxLive,
+      inSellScope: ml.inSell502F,
+      sellShipListLive: ml.sellShipListLive,
+      sellGoodsGridLive: ml.sellGoodsGridLive,
+      sellQtyLive: ml.sellQtyNumpadLive,
+      sellCargoSlot: ml.sellCargoSlot,
+      priceListLive: ml.priceListLive,
+    };
+  }
+
+  private recordPortObservedPrice(portId: number, goodsId: number, kind: 'buy' | 'sell', price: number, dateText: string): void {
+    if (price < 0 || price > 10000000 || portId < 0 || portId >= 130) return;
+    const key = `${portId}:${goodsId}`;
+    const prev = this.portPriceCache.get(key) || {};
+    if (kind === 'buy') prev.buy = Math.round(price); else prev.sell = Math.round(price);
+    if (kind === 'buy') prev.buyDate = dateText; else prev.sellDate = dateText;
+    this.portPriceCache.set(key, prev);
+    this.marketLedger.recordPrice(goodsId, portId, kind, Math.round(price), dateText);
+  }
+
+  private sampleTradeTransactionWatch(now: number, hud: HudSnapshot, ml: ReturnType<Observer['readMarketLive']> | null): void {
+    if (!ml) return;
+    const inBuy = ml.inBuy4AEA, inSell = ml.inSell502F;
+    if (now - this.tradeWatch.at < 260) return;
+    const w = this.tradeWatch;
+    if (!inBuy && !inSell) {
+      if (w.inBuy || w.inSell) { w.inBuy = false; w.inSell = false; w.held = new Map(); }
+      w.at = now;
+      return;
+    }
+    const money = this.dg32(0x12ae);
+    const held = this.readHeldGoodsTotals();
+    if (w.at > 0 && w.portId === hud.portIndex && (w.inBuy || w.inSell)) {
+      const changed: Array<{ g: number; dq: number }> = [];
+      const keys = new Set<number>([...w.held.keys(), ...held.keys()]);
+      for (const g of keys) {
+        const dq = (held.get(g) || 0) - (w.held.get(g) || 0);
+        if (dq !== 0) changed.push({ g, dq });
+      }
+      const dt = this.gameDateText();
+      if (inBuy && money < w.money && changed.length === 1 && changed[0].dq > 0) {
+        const { g, dq } = changed[0];
+        const spent = w.money - money;
+        this.marketLedger.recordBuyCost(g, dq, spent, dt);
+      } else if (inSell && money > w.money && changed.length === 1 && changed[0].dq < 0) {
+        const { g, dq } = changed[0];
+        const qty = -dq, earned = money - w.money;
+        if (qty > 0 && earned >= 0) this.recordPortObservedPrice(hud.portIndex, g, 'sell', Math.round(earned / qty), dt);
+      }
+    }
+    w.at = now; w.portId = hud.portIndex; w.inBuy = inBuy; w.inSell = inSell; w.money = money; w.held = held;
+  }
+
+  private buildTradeIntelSnapshot(now: number, hud: HudSnapshot, ml: ReturnType<Observer['readMarketLive']> | null): TradeIntelSnapshot | null {
+    if (!this.obs || !this.obs.armed || hud.portIndex < 0 || hud.portIndex >= 100) return null;
+    this.marketLedger.setScope(hud.heroIndex, hud.heroName);
+    const portId = hud.portIndex;
+    const dateText = this.gameDateText() || `${hud.year}/${hud.month}/${hud.day}`;
+
+    if (ml?.priceListLive) {
+      const sgArr = Array.from(this.screenGrid.values());
+      for (let cat = 0; cat < 10; cat++) {
+        const rows = this.scrapeMarketCategoryPrices(cat, 0, sgArr);
+        if (this.isPlausibleCategoryScrape(cat, rows)) {
+          for (const r of rows) {
+            if (r.sellPrice !== null) this.recordPortObservedPrice(portId, r.goodsId, 'sell', r.sellPrice, dateText);
+            if (r.buyPrice !== null) this.recordPortObservedPrice(portId, r.goodsId, 'buy', r.buyPrice, dateText);
+          }
+        }
+      }
+    }
+    if (ml?.buyGridLive && this.lastGridSnapForPriceHarvest && this.lastGridSnapForPriceHarvest.title.includes('市集買進')) {
+      for (const c of this.lastGridSnapForPriceHarvest.cells) {
+        if (c.goodsId !== undefined && c.price !== undefined) this.recordPortObservedPrice(portId, c.goodsId, 'buy', c.price, dateText);
+      }
+    }
+    if (ml?.sellGoodsGridLive) {
+      for (const r of this.lastSellRowsParsed) this.recordPortObservedPrice(portId, r.goodsId, 'sell', r.price, dateText);
+    }
+    this.sampleTradeTransactionWatch(now, hud, ml);
+
+    const cached = this.tradeIntelSlowCache;
+    if (cached.val && cached.portId === portId && now - cached.at < 300 && cached.dateText === dateText) return cached.val;
+
+    const pr = this.obs.readDgroup(0x6a80 + portId * 37, 37);
+    if (pr.length < 37) return cached.val;
+    const catLevels: number[] = [];
+    for (let i = 0; i < 10; i++) catLevels.push(pr[0x0e + i] + 50);
+    const specRaw = pr[0x1a];
+    const specId = specRaw < 46 ? specRaw : null;
+    const thr = this.catThresholdsLive();
+
+    const held = this.readHeldGoodsTotals();
+    const rows: TradeIntelRow[] = [];
+    for (let g = 0; g < 46; g++) {
+      const cat = categoryOfGoodsId(g, thr);
+      const key = `${portId}:${g}`;
+      const sess = this.portPriceCache.get(key);
+      const led = this.marketLedger.observedAt(g, portId);
+      const buyPrice = sess?.buy ?? led?.buy ?? null;
+      const sellPrice = sess?.sell ?? led?.sell ?? null;
+      const bestSellArr = this.marketLedger.observedSellPorts(g, portId);
+      const bestS = bestSellArr.length > 0 ? bestSellArr[0] : null;
+      rows.push({
+        goodsId: g,
+        name: goodsNameOfficial(g),
+        iconUrl: goodsIconImageUrl(g),
+        cat, catName: MARKET_CAT_NAMES[cat] ?? '', catLevel: catLevels[cat] ?? 100,
+        isSpecialty: specId === g,
+        heldQty: held.get(g) || 0,
+        buyPrice, sellPrice,
+        buyDate: sess?.buyDate ?? led?.buyDate ?? null,
+        sellDate: sess?.sellDate ?? led?.sellDate ?? null,
+        avgCost: this.marketLedger.avgCostOf(g),
+        bestObsSellPrice: bestS ? bestS.price : null,
+        bestObsSellPortId: bestS ? bestS.portId : null,
+        bestObsSellPortName: bestS ? this.readPortNameById(bestS.portId) : null,
+        bestObsSellDate: bestS ? bestS.date : null,
+      });
+    }
+    const snapOut: TradeIntelSnapshot = {
+      portId, portName: hud.portName, dateText: dateText,
+      catLevels, catNames: MARKET_CAT_NAMES.slice() as string[],
+      specialtyGoodsId: specId, specialtyName: specId !== null ? goodsNameOfficial(specId) : null,
+      rows, syncStamp: this.lastSyncStamp,
+      ledgerHeroName: hud.heroName,
+    };
+    this.tradeIntelSlowCache = { at: now, portId, dateText: dateText, val: snapOut };
+    return snapOut;
+  }
+
+  /** Immediate sticky hint capture (bypasses 45ms snapshot cache) so auto-fold never closes before harvesting text. */
+  captureMarketHintsNow(): void {
+    this.buildMarketTradeUi(performance.now(), this.dialogue.lines);
+  }
+
+  ingestSyncedMarketPrices(portId: number, rows: Array<{ goodsId: number; buyPrice: number | null; sellPrice: number | null }>, dateText: string): void {
+    for (const r of rows) {
+      if (r.sellPrice !== null) this.recordPortObservedPrice(portId, r.goodsId, 'sell', r.sellPrice, dateText);
+      if (r.buyPrice !== null) this.recordPortObservedPrice(portId, r.goodsId, 'buy', r.buyPrice, dateText);
+    }
+    this.tradeIntelSlowCache.at = 0;
+    try { this.marketLedger.flushNow(); } catch { /* ignore */ }
+  }
+
+  /** Cross-port category levels over DISCOVERED ports only (+0x15 bit 0x10): raw port_record bytes, zero pricing formula. */
+  readDiscoveredCrossCategory(cat: number): Array<{ portId: number; name: string; level: number; specGoodsId: number | null; specInCat: boolean; pnFlag: number }> {
+    const out: Array<{ portId: number; name: string; level: number; specGoodsId: number | null; specInCat: boolean; pnFlag: number }> = [];
+    if (!this.obs || !this.obs.armed || cat < 0 || cat > 9) return out;
+    const pn = this.obs.readDgroup(0x5f54, 130 * 22);
+    const prAll = this.obs.readDgroup(0x6a80, 100 * 37);
+    if (pn.length < 130 * 22 || prAll.length < 100 * 37) return out;
+    const thr = this.catThresholdsLive();
+    const curPort = this.dgU8At(0xcae);
+    for (let i = 0; i < 100; i++) {
+      const flag = pn[i * 22 + 0x15];
+      if ((flag & 0x10) === 0) continue; // discovered ports only
+      const lvl = prAll[i * 37 + 0x0e + cat] + 50;
+      const sp = prAll[i * 37 + 0x1a];
+      const specGoodsId = sp < 46 ? sp : null;
+      const specInCat = specGoodsId !== null && categoryOfGoodsId(specGoodsId, thr) === cat;
+      out.push({
+        portId: i,
+        name: this.readPortNameById(i),
+        level: lvl,
+        specGoodsId,
+        specInCat,
+        pnFlag: (i === curPort ? 1 : 0) | ((flag & 0x40) ? 2 : 0),
+      });
+    }
+    return out;
+  }
+
+  private knownPortNamesCache: string[] | null = null;
+  /** Official names of all port_name_record entries (0..129) for pure string highlight in 见闻录/Backlog UI. */
+  getKnownPortNames(): string[] {
+    if (this.knownPortNamesCache) return this.knownPortNamesCache;
+    if (!this.obs || !this.obs.armed) return [];
+    const pn = this.obs.readDgroup(0x5f54, 130 * 22);
+    if (pn.length < 130 * 22) return [];
+    const out: string[] = [];
+    for (let i = 0; i < 130; i++) {
+      const nm = this.obs.decodeKoeiTw(pn.subarray(i * 22 + 4, i * 22 + 19)).replace(/\u0000.*$/s, '').trim();
+      if (nm && nm.replace(/\s+/g, '').length >= 2) out.push(nm);
+    }
+    this.knownPortNamesCache = out;
+    return out;
+  }
+
+  noteMarketSyncStamp(label: string): void {
+    this.lastSyncStamp = label;
+    this.tradeIntelSlowCache.at = 0;
+  }
+
+  invalidateTradeIntelCache(): void {
+    this.tradeIntelSlowCache.at = 0;
   }
 
   private buildGridPickerSnapshot(now: number, keeperBlock: number | null, stack: Array<[number, number]>): GridPickerSnapshot | null {
@@ -2459,7 +3011,17 @@ export class GameModel {
           })
         : Array.from({ length: count }, (_, i) => ({ x0: 128 + (i & 1) * 176, x1: 256 + (i & 1) * 176, y0: 168 + (i >> 1) * 24, y1: 184 + (i >> 1) * 24 }));
       const all = Array.from(this.screenGrid.values());
-      const buyRows = this.obs.readMarketBuyGoodsLive?.() ?? null;
+      let buyRows = this.obs.readMarketBuyGoodsLive?.() ?? null;
+      // Bridge microsecond ISR stack switches (ss !== gameSs makes readMarketBuyGoodsLive null for one sample):
+      // reuse last verified goods-id list for same port & same item count for up to 3s wall time (never prices).
+      const wpId = this.dgU8At(0xcae);
+      const wNow = Date.now();
+      if (buyRows && buyRows.length === count) {
+        this.lastBuyGoodsLiveCache = { count, portId: wpId, rows: buyRows, wallAt: wNow };
+      } else if (this.lastBuyGoodsLiveCache.count === count && this.lastBuyGoodsLiveCache.portId === wpId
+        && wNow - this.lastBuyGoodsLiveCache.wallAt < 3000 && this.lastBuyGoodsLiveCache.rows.length === count) {
+        buyRows = this.lastBuyGoodsLiveCache.rows;
+      }
       const disMask = this.dg16(0xa14c);
       const cells: GridPickerCell[] = [];
       for (let i = 0; i < count; i++) {
@@ -2496,7 +3058,13 @@ export class GameModel {
           else if (gt === 0x82) iconUrl = supplyIconImageUrl('material');
           else if (gt === 0x83) iconUrl = supplyIconImageUrl('ammo');
         }
-        cells.push({ index: i, text: txt || `商品 ${i + 1}`, iconUrl, disabled: i < 16 && (disMask & (1 << i)) !== 0 });
+        const pm = txt ? txt.match(/(\d+)\s*$/) : null;
+        cells.push({
+          index: i, text: txt || `商品 ${i + 1}`, iconUrl, disabled: i < 16 && (disMask & (1 << i)) !== 0,
+          goodsId: gt >= 0 && gt < 46 ? gt : undefined,
+          price: pm ? Number(pm[1]) : undefined,
+          slotIdx: buyRows && buyRows.length === count ? buyRows[i].slotIdx : undefined,
+        });
       }
       return {
         count, cols: 2, cursor: cur, title: '市集買進 · 選擇商品',
@@ -2516,6 +3084,7 @@ export class GameModel {
         });
         const all = Array.from(this.screenGrid.values());
         const cells: GridPickerCell[] = [];
+        const parsedSellRows: Array<{ cargoSlot: number; goodsId: number; name: string; qty: number; price: number }> = [];
         for (let i = 0; i < count; i++) {
           const r = rs[i];
           const x0 = r.x0 >= 0 && r.x0 < r.x1 ? Math.max(0, r.x0 - 6) : 170;
@@ -2532,11 +3101,25 @@ export class GameModel {
           const raw = ents.length ? this.formatEntriesOnRow(ents, 2).trim() : '';
           const clean = raw.replace(/\u001b/g, '').replace(/C[0-9A-F]/g, '').replace(/\s{2,}/g, '  ').trim();
           const txt = clean || `船上商品 ${i + 1}`;
-          cells.push({ index: i, text: txt, iconUrl: this.matchIconUrlForText(txt, now), disabled: false });
+          const matchTxt = clean.replace(/\s+/g, '').replace(/踧/g, '蔻');
+          let goodsId = -1;
+          for (let g = 0; g < 46; g++) {
+            const nm = GOODS_ICON_NAMES[g];
+            if (nm && matchTxt.includes(nm)) { if (goodsId < 0 || nm.length > GOODS_ICON_NAMES[goodsId].length) goodsId = g; }
+          }
+          const nums = clean.match(/\d+/g) || [];
+          const qty = nums.length >= 2 ? Number(nums[nums.length - 2]) : undefined;
+          const unitP = nums.length >= 1 ? Number(nums[nums.length - 1]) : undefined;
+          const cargoSlot = this.dg16(0x538 + 2 * i);
+          cells.push({ index: i, text: txt, iconUrl: goodsId >= 0 ? goodsIconImageUrl(goodsId) : this.matchIconUrlForText(txt, now), disabled: false, goodsId: goodsId >= 0 ? goodsId : undefined, price: unitP, qty, cargoSlot });
+          if (goodsId >= 0 && unitP !== undefined) {
+            parsedSellRows.push({ cargoSlot, goodsId, name: GOODS_ICON_NAMES[goodsId], qty: qty ?? 0, price: unitP });
+          }
         }
+        this.lastSellRowsParsed = parsedSellRows;
         return {
           count, cols: 1, cursor: cur, title: '市集賣出 · 選擇船上商品',
-          cells, keeperBlock, escAllowed: true, escLabel: '返回市集 [ESC]',
+          cells, keeperBlock, escAllowed: true, escLabel: '返回選船 [ESC]',
           subtitle: '每行顯示原版「商品名 · 積載量 · 價格」；點擊商品由原版進入出售數量與金幣結算。',
         };
       }
@@ -2936,6 +3519,7 @@ export class GameModel {
   private supplyFnPrev = false;
   private lastSupplyRowsCache: SupplyShipRow[] = [];
   private marketBuyTextCache = new Map<number, { text: string; at: number }>();
+  private lastBuyGoodsLiveCache: { count: number; portId: number; rows: Array<{ slotIdx: number; goodsType: number }>; wallAt: number } = { count: -1, portId: -1, rows: [], wallAt: 0 };
   private gambleOilPrev = false;
   private departOilPrev = false;
 
@@ -3982,6 +4566,7 @@ export class GameModel {
       && !nameGridSnap && !envSettingsSnap && !ratioPanelSnap
       && (this.scene !== 'battle' || signalToggleLoopIn) && this.scene !== 'system_menu' && !inSupplyGridStack && !inSupplyFnFull)
       ? this.buildGridPickerSnapshot(now, keeperGuess, stack) : null;
+    this.lastGridSnapForPriceHarvest = gridSnap;
     const supplySnap: SupplyPanelSnapshot | null = (inSupplyFnFull && hud.portIndex < 0xff && !saveLoad && !newGame
       && !captureNaming && this.scene !== 'story' && !waitState.boxWaiting
       && (liveMenuCount >= 8 || this.lastSupplyRowsCache.length > 0))
@@ -4185,6 +4770,9 @@ export class GameModel {
       covered = true;
       fallbackKind = 'none';
       fallbackReason = '';
+      // Main menu handler frames also prove the normal title main menu was reached (must precede/inside chain,
+      // otherwise clean boot straight onto main menu never sets reachedTitleOnce and blocks sessionEnd latching).
+      this.reachedTitleOnce = true;
     } else if (this.scene === 'title') {
       const hasMainMenu = menuVerifiedOk && menuView.count === 4
         && menuView.items.length >= 4 && compactMenuLabel(menuView.items[0]).includes('繼續');
@@ -4458,7 +5046,12 @@ export class GameModel {
     if (ratioPanelSnap) ratioPanelSnap.keeperBlock = keeperBlockOut;
     const backdropKey = this.resolveBackdropKey(hud, dialogueCopy.lines, subWidgetActive || landReportCovered || (sessionSceneEnterIn && hud.portIndex < 130));
 
+    const mlForIntel = this.readMarketLiveSafe();
+    const marketTradeSnap = this.buildMarketTradeUi(now, dialogueCopy.lines);
+    const tradeIntelSnap = this.buildTradeIntelSnapshot(now, hud, mlForIntel);
     const result: ModelSnapshot = {
+      marketTrade: marketTradeSnap,
+      tradeIntel: tradeIntelSnap,
       scene: this.scene,
       scope: this.scope,
       frames: [...this.frames],

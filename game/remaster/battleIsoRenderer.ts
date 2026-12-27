@@ -131,6 +131,13 @@ export class BattleIsoRenderer {
     return best;
   }
 
+  /** Read-only screen position (1280x720 logical canvas coords) of a hex center — inverse of pickHexAt center. */
+  screenPosOfHex(col: number, row: number): { x: number; y: number } {
+    const [fcx, fcy] = hexCenter(this.lastFocusCol, this.lastFocusRow);
+    const [hx, hy] = hexCenter(col, row);
+    return { x: this.lastScreenCX + (hx - fcx), y: this.lastScreenCY + (hy - fcy) };
+  }
+
   async preload(): Promise<void> {
     const loadImg = (url: string) =>
       new Promise<HTMLImageElement | null>((resolve) => {

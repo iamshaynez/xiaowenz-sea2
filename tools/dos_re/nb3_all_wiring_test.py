@@ -719,7 +719,7 @@ def main() -> int:
                     pd2.page.set_viewport_size({"width": w, "height": h})
                     pd2.page.wait_for_timeout(200)
                     res = pd2.eval("([ks, lay, ww, hh]) => window.runPinLayoutBatch(ks, lay, ww, hh)", [strict90_keys, layout, w, h])
-                    bad = [r for r in res if r["pinCount"] != 12 or r["tinyPins"] > 0 or r["pinPairOverlaps"] > 0 or r["railOverlap"] > 0 or not r["hasRail"] or not r["hasMini"]]
+                    bad = [r for r in res if r["pinCount"] != 12 or r["tinyPins"] > 0 or r["pinPairOverlaps"] > 0 or r["railOverlap"] > 0 or not r["hasRail"] or r["miniOverlap"] > 0]
                     # On desktop also require 0 overlap with minimap and eco card (we constrained tables for this)
                     desk_extra_bad = [r for r in res if label == "desktop" and (r["miniOverlap"] > 0 or r["ecoOverlap"] > 0)]
                     pin_report[label] = {"count": len(res), "bad": bad[:5], "deskExtraBad": desk_extra_bad[:5]}

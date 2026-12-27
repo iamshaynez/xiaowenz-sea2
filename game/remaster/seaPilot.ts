@@ -140,6 +140,7 @@ export class SeaPilot {
   private lastSteerHeading = -1;
 
   constructor(input: InputGate, getSnap: () => ModelSnapshot) {
+    try { this.cruiseAutoSkipWeather = localStorage.getItem('remaster_cruise_auto_skip') === '1'; } catch { /* ignore */ }
     this.input = input;
     this.getSnap = getSnap;
   }
@@ -266,6 +267,52 @@ export class SeaPilot {
 
   private uiStateCache: SeaCruiseState | null = null;
   private uiStateCacheAt = 0;
+
+  /** Read-only remaining A* waypoints ([x,y] world units) for oil map route preview. */
+  getRemainingWaypoints(): Array<[number, number]> {
+    if (this.wpIdx >= this.waypoints.length) return [];
+    return this.waypoints.slice(this.wpIdx).map(([x, y]) => [x, y]);
+  }
+
+  /** Cruise weather auto-skip (default OFF; opt-in toggle). Only pure storm text boxes in whitelist. */
+  private cruiseAutoSkipWeather = false;
+  private lastWeatherSkipAttemptAt = 0;
+  private skippedWeatherNotes: string[] = [];
+
+  isCruiseAutoSkipOn(): boolean { return this.cruiseAutoSkipWeather; }
+
+  setCruiseAutoSkip(on: boolean): void {
+    this.cruiseAutoSkipWeather = !!on;
+    try { localStorage.setItem('remaster_cruise_auto_skip', this.cruiseAutoSkipWeather ? '1' : '0'); } catch { /* ignore */ }
+  }
+
+  getSkippedWeatherNotes(): string[] { return this.skippedWeatherNotes.slice(); }
+
+  /** Auto-dismiss ONLY storm/rudder-loss weather 490B boxes during an active cruise when user enabled the toggle. */
+  tickCruiseAutoSkip(): void {
+    if (!this.cruiseAutoSkipWeather || !this.obs || !this.obs.armed) return;
+    const st = this.getState();
+    if (!st.active || st.userPaused) return;
+    if (st.phase !== 'cruising' && st.phase !== 'paused') return;
+    const now = Date.now();
+    if (now - this.lastWeatherSkipAttemptAt < 1800) return;
+    const s = this.getSnap();
+    if (!s.waitState.boxWaiting || s.menu.open || s.yesNoPrompt || s.scene === 'story') return;
+    const txt = (s.dialogue?.lines || []).join(' ').trim();
+    // Narrow machine-verified storm box text (AGENTS §5: '船長，暴風雨來了。舵已經不管用了。') — never touch story/discovery
+    if (!txt.includes('暴風雨') || !txt.includes('不管用')) return;
+    this.lastWeatherSkipAttemptAt = now;
+    void this.input.dismissBoxMouseOnly(() => {
+      const cur = this.getSnap();
+      const t2 = (cur.dialogue?.lines || []).join(' ');
+      return !!(cur.waitState.boxWaiting && t2.includes('暴風雨'));
+    }, 1500).then((ok) => {
+      if (ok) {
+        this.skippedWeatherNotes.push(txt.slice(0, 60));
+        if (this.skippedWeatherNotes.length > 3) this.skippedWeatherNotes.shift();
+      }
+    }).catch(() => undefined);
+  }
 
   getState(): SeaCruiseState {
     const now = performance.now();

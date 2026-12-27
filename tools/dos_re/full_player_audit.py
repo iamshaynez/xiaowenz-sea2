@@ -1265,6 +1265,15 @@ def run_hub_audit(pd: PD, aud: Audit) -> None:
         if not ok_open:
             aud.log_defect("system_menu_not_reachable", path, probe(pd)["menu"])
             continue
+        # Wait for UI render tick to mount #facility-menu DOM matching the already-verified snapshot
+        try:
+            pd.page.wait_for_function("""(lbl) => [...document.querySelectorAll('#facility-menu .menu-item')].some(x => {
+                const lblEl = x.querySelector('.menu-item-label');
+                const t = ((lblEl && lblEl.textContent) || x.textContent || '').replace(/[\s▸]+/g, '');
+                return t === lbl && !x.disabled;
+            })""", arg=lbl, timeout=5000)
+        except Exception:
+            pass
         # Click target sub-item button by label
         clicked = pd.eval("""(lbl) => {
             const b = [...document.querySelectorAll('#facility-menu .menu-item')].find(x => {
@@ -1985,7 +1994,9 @@ def run_cargo_part(aud: Audit) -> None:
         list_clicks = 0
         dos_enter_count = 0
         last_dos_enter_t = 0.0
-        while time.time() - t0 < 34:
+        last_open_at = time.time()
+        open_attempts = 1
+        while time.time() - t0 < 40:
             time.sleep(0.35)
             p = probe(pd)
             if p["sessionEnd"]:
@@ -2098,10 +2109,18 @@ def run_cargo_part(aud: Audit) -> None:
                 steps.append(f"DOS_ESC:{p['fbReason']}")
                 time.sleep(0.9)
                 continue
-            if p["menu"]["open"] and not in_top_mkt:
-                # Verified or unverified non-top sub-menu -> select nothing destructive, ESC back
+            if in_top_mkt and not trade_goal_done and not numpad_done and time.time() - last_open_at > 5.0 and open_attempts < 4:
+                if pd.click_menu_label(mode_lbl, "#facility-menu"):
+                    open_attempts += 1
+                    last_open_at = time.time()
+                    steps.append(f"reopenTop:{mode_lbl}#{open_attempts}")
+                    time.sleep(1.0)
+                    continue
+            if p["menu"]["open"] and not in_top_mkt and p.get("menuHandlerOnStack") and time.time() - last_open_at > 2.5:
+                # Verified or unverified non-top sub-menu (with live menu_loop, settled) -> ESC back safely
                 real_esc(pd)
                 steps.append("subMenuESC")
+                last_open_at = time.time()
                 time.sleep(0.8)
                 continue
             # Unhandled / settling frame: brief sleep, never busy-spin; record occasional state breadcrumb
@@ -2172,16 +2191,33 @@ def run_sea_part(aud: Audit) -> None:
     time.sleep(0.5)
     compass_res = {}
     for hidx, lbl in [(0, "北"), (1, "東北"), (2, "東")]:
-        clicked = safe_click_sel(pd, f".compass-btn[data-hidx='{hidx}']")
-        t0 = time.time()
+        clicked = False
         h_changed = False
-        while time.time() - t0 < 4:
-            time.sleep(0.2)
-            h = pd.eval(f"() => window.__OBS__.readDgroup({fleet_heading_off} + 0x1a, 1)[0]")
-            if h == hidx:
-                h_changed = True
-                break
         last_h = pd.eval(f"() => window.__OBS__.readDgroup({fleet_heading_off} + 0x1a, 1)[0]")
+        t_dir = time.time()
+        while time.time() - t_dir < 12 and not h_changed:
+            sel_c = f".compass-btn[data-hidx='{hidx}']"
+            ready_btn = pd.eval("(s) => { const b = document.querySelector(s); return !!(b && !b.disabled && b.getBoundingClientRect().width > 5); }", sel_c)
+            if ready_btn:
+                try:
+                    pd.page.locator(sel_c).first.click(timeout=1500)
+                    clicked = True
+                except Exception:
+                    pd.eval("(s) => { const b = document.querySelector(s); if (b && !b.disabled) b.click(); }", sel_c)
+                    clicked = True
+            t0 = time.time()
+            while time.time() - t0 < 3.5:
+                time.sleep(0.2)
+                h = pd.eval(f"() => window.__OBS__.readDgroup({fleet_heading_off} + 0x1a, 1)[0]")
+                last_h = h
+                if h == hidx:
+                    h_changed = True
+                    break
+                if not clicked:
+                    break
+            if h_changed:
+                break
+            time.sleep(0.5)
         compass_res[lbl] = {"clicked": clicked, "headingMatched": h_changed, "expectedH": hidx, "actualH": last_h}
         time.sleep(0.3)
     aud.report["branches"].append({"path": "海上羅盤按鈕(北/東北/東)改內核航向", "compass": compass_res})
@@ -2400,6 +2436,10 @@ def run_sea_part(aud: Audit) -> None:
                 continue
 
         can_dock = p_dock["sea"]["canDock"] if p_dock["sea"] else False
+        aud.recover_to_free("sea", max_s=8)
+        time.sleep(0.4)
+        p_dock = probe(pd)
+        can_dock = can_dock or (p_dock["sea"]["canDock"] if p_dock["sea"] else False)
         dock_info = {"attempt": attempt + 1, "canDockInitially": can_dock, "triedDock": False}
         last_dock_info = dock_info
         btn_vis = bool(pd.page.query_selector("#btn-dock-port") and pd.page.is_visible("#btn-dock-port") and not pd.eval("() => document.getElementById('btn-dock-port').disabled"))
@@ -2433,7 +2473,16 @@ def run_sea_part(aud: Audit) -> None:
             if p["scene"] == "title":
                 break
             if p["macroActive"]:
+                now_m = time.time()
+                if 'dock_macro_since' not in locals():
+                    dock_macro_since = now_m
+                if now_m - dock_macro_since > 10.0:
+                    pd.eval("() => window.__REMASTER__.cancelNewGameMacro()")
+                    dock_macro_since = now_m
+                time.sleep(0.4)
                 continue
+            else:
+                dock_macro_since = time.time()
             if p["yesNo"] or (p["menu"]["open"] and (p["menu"]["kind"] == "yesno" or p["menu"]["count"] == 2)):
                 st_u = [str(x).upper() for x in p["st"]]
                 if "1FD9:1813" not in st_u and "0FEA:71AE" not in st_u:
@@ -2448,11 +2497,11 @@ def run_sea_part(aud: Audit) -> None:
                     safe_click_sel(pd, "#dialogue-box")
                 time.sleep(0.7)
                 continue
+            if p["menu"]["open"] and p["menu"]["count"] == 6 and not (p["menu"]["dis"] & (1 << 2)) and p["menu"]["kind"] != "yesno":
+                safe_menu_click_playwright(pd, 2, "#facility-menu")
+                time.sleep(1.0)
+                continue
             if p["dosVis"]:
-                if p["menu"]["open"] and p["menu"]["count"] == 6 and not (p["menu"]["dis"] & (1 << 2)) and p["menu"]["kind"] != "yesno":
-                    safe_menu_click_playwright(pd, 2, "#facility-menu")
-                    time.sleep(1.0)
-                    continue
                 now_d = time.time()
                 if now_d - last_dock_esc >= 1.5:
                     last_dock_esc = now_d

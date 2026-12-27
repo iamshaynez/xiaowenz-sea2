@@ -47,12 +47,18 @@ export interface PortScreenLabel {
   y: number;
   visible: boolean;
   culture: number;
+  id?: number;
 }
 
 interface WindCurData {
+  layout?: string;
   cols: number;
   rows: number;
-  grid: Array<Array<[number, number, number, number]>>;
+  winterWind?: Array<Array<[number, number]>>;
+  summerWind?: Array<Array<[number, number]>>;
+  current?: Array<Array<[number, number]>>;
+  // legacy fallback only (old 30x45 file, no longer generated)
+  grid?: Array<Array<[number, number, number, number]>>;
 }
 
 function edt1d(f: Float32Array, n: number, d: Float32Array, v: Int32Array, z: Float32Array): void {
@@ -140,6 +146,18 @@ export class SeaRenaissanceRenderer {
 
   private worldMap: Uint8Array | null = null;
   private windCur: WindCurData | null = null;
+  private liveWindSampler: (() => { windDir: number; windSpd: number; curDir: number; curSpd: number } | null) | null = null;
+  private monthMinus1Provider: (() => number) | null = null;
+
+  /** Provide live kernel wind/current (DG[0xCB1]/[0xCB2]) so particles and HUD match real ship physics. */
+  setLiveWindSampler(fn: (() => { windDir: number; windSpd: number; curDir: number; curSpd: number } | null) | null): void {
+    this.liveWindSampler = fn;
+  }
+
+  /** Provide kernel month-1 byte DG[0x533] (Apr..Sep = 3..8 selects summer wind table). */
+  setMonthMinus1Provider(fn: (() => number) | null): void {
+    this.monthMinus1Provider = fn;
+  }
   private textures: Record<string, THREE.Texture> = {};
   private glowTex: THREE.CanvasTexture;
 
@@ -438,9 +456,37 @@ export class SeaRenaissanceRenderer {
   }
 
   sampleWind(worldX2160: number, worldY1080: number): WindSample {
+    if (this.liveWindSampler) {
+      const live = this.liveWindSampler();
+      if (live) {
+        const wd = live.windDir & 7, cd = live.curDir & 7;
+        return {
+          windDir: wd, windSpd: Math.max(0, Math.min(7, live.windSpd)),
+          curDir: cd, curSpd: Math.max(0, Math.min(7, live.curSpd)),
+          windName: WIND_DIR_NAMES[wd] ?? '北',
+          curName: live.curSpd > 0 ? `${WIND_DIR_NAMES[cd] ?? ''}流` : '無明顯洋流',
+        };
+      }
+    }
     if (!this.windCur) return { windDir: 0, windSpd: 1, curDir: 0, curSpd: 0, windName: '北', curName: '無' };
     const wx = ((worldX2160 % WORLD_W) + WORLD_W) % WORLD_W;
     const wy = Math.max(0, Math.min(WORLD_H - 1, worldY1080));
+    if (this.windCur.layout === 'windcur-3x30x15' && this.windCur.winterWind && this.windCur.summerWind && this.windCur.current) {
+      const gx = Math.min(29, Math.floor((wx / WORLD_W) * 30));
+      const gy = Math.min(14, Math.floor((wy / WORLD_H) * 15));
+      const mm = this.monthMinus1Provider ? this.monthMinus1Provider() : 6; // DG[0x533] month-1 (Apr..Sep = 3..8)
+      const useSummer = mm >= 3 && mm <= 8;
+      const wc = (useSummer ? this.windCur.summerWind : this.windCur.winterWind)[gy]?.[gx] ?? [0, 1];
+      const cc = this.windCur.current[gy]?.[gx] ?? [0, 0];
+      const wd = wc[0] & 7, cd = cc[0] & 7;
+      return {
+        windDir: wd, windSpd: wc[1] & 7,
+        curDir: cd, curSpd: cc[1] & 7,
+        windName: WIND_DIR_NAMES[wd] ?? '北',
+        curName: cc[1] > 0 ? `${WIND_DIR_NAMES[cd] ?? ''}流` : '無明顯洋流',
+      };
+    }
+    if (!this.windCur.grid) return { windDir: 0, windSpd: 1, curDir: 0, curSpd: 0, windName: '北', curName: '無' };
     const gx = Math.min(this.windCur.cols - 1, Math.floor((wx / WORLD_W) * this.windCur.cols));
     const gy = Math.min(this.windCur.rows - 1, Math.floor((wy / WORLD_H) * this.windCur.rows));
     const cell = this.windCur.grid[gy]?.[gx] ?? [0, 1, 0, 0];
@@ -691,9 +737,10 @@ export class SeaRenaissanceRenderer {
       });
     }
 
-    // Dynamic nearby ports across ALL 7 cultural regions + projected screen labels
+    // Only discovered ports get port icons + name banners on the oil sea (kernel 1FD9:008B tests +0x15 bit 0x10)
     const labels: PortScreenLabel[] = [];
     const visiblePorts = sea.nearbyPorts.filter((p) => {
+      if (p.isDiscovered === false) return false;
       const dx = Math.abs(this.wrapDx(p.x, this.sdfCenterX));
       const dy = Math.abs(p.y - this.sdfCenterY);
       return dx < 54 && dy < 44;
@@ -719,7 +766,7 @@ export class SeaRenaissanceRenderer {
         const sy = (-proj.y * 0.5 + 0.5) * SCENE_H;
         const maxSX = isSplit ? 580 : 1220;
         const visible = proj.z < 1 && sx > 40 && sx < maxSX && sy > 80 && sy < 680;
-        labels.push({ name: p.name, culture: p.cultureRegion, x: sx, y: sy, visible });
+        labels.push({ name: p.name, culture: p.cultureRegion, x: sx, y: sy, visible, id: p.id });
       });
     }
 

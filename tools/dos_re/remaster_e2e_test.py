@@ -1104,7 +1104,7 @@ def group_sea_battle(env: Env):
         prev_menu_open = False
         while time.time() < t_end:
             s = pd.snap()
-            if s["scene"] == "port" and s["hud"]["portIndex"] < 130 and s["covered"]:
+            if s["scene"] == "port" and s["hud"]["portIndex"] < 130 and s["covered"] and not s["menu"]["open"]:
                 kochi_docked = True
                 break
             now = time.time()
@@ -1136,18 +1136,26 @@ def group_sea_battle(env: Env):
                     pd.press_confirmed(ENTER, 0.8)
                 time.sleep(0.35)
                 continue
+            if menu_open_now and s["menu"]["count"] == 2:
+                # Kernel 靠港 confirmation '在<港>靠港…可以嗎？' is a plain 2-item ['是','否'] menu_handler menu
+                # (not always kind=='yesno' or atMenu==True): confirm YES, NEVER press ESC to cancel docking!
+                its2 = ["".join(str(t).split()) for t in (s["menu"]["items"] or [])]
+                if its2 == ["是", "否"] or s["menu"]["kind"] == "yesno" or s.get("yesNoPrompt"):
+                    if now - last_key > 1.6:
+                        last_key = now
+                        pd.eval("() => { const b = document.getElementById('btn-yesno-yes'); if (b && b.getBoundingClientRect().width > 0) b.click(); else { const ci = window.__DOS__.ci; ci.sendKeyEvent(257, true); setTimeout(() => ci.sendKeyEvent(257, false), 60); } }")
+                    time.sleep(0.45)
+                    continue
             if menu_open_now:
                 if now - last_dock_click < 5.0:
                     time.sleep(0.5)
                     continue
-                if s["scene"] == "command_menu" and s["menu"]["items"]:
+                if s["menu"]["count"] == 6 and s["menu"]["items"]:
                     last_dock_click = now
                     if pd.click_menu_label("靠港", "#facility-menu"):
                         time.sleep(1.2)
                         continue
-                if now - last_menu_open_at > 8.0:
-                    pd.press_confirmed(ESC, 0.5)
-                    last_menu_open_at = now
+                # Never blind-ESC an unknown/unverified menu during docking: just let kernel settle or click 靠港 by index if 6 items
                 time.sleep(0.5)
                 continue
             has_dock_btn = pd.page.query_selector("#btn-dock-port") is not None

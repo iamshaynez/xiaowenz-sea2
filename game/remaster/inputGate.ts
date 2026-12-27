@@ -121,12 +121,27 @@ export class InputGate {
   private lastCsEscAt = 0;
 
   private macroCancelSeq = 0;
+  private gridTapChain: Promise<void> = Promise.resolve();
+  private gridTapEpoch = 0;
+  private modalOpenGuardFn: (() => boolean) | null = null;
+  private modalCloseGuardFn: (() => void) | null = null;
+  private duelMoveProbeFn: (() => boolean) | null = null;
+  setDuelMoveProbe(fn: (() => boolean) | null): void { this.duelMoveProbeFn = fn; }
+  private actionNotice = '';
+  consumeActionNotice(): string { const n = this.actionNotice; this.actionNotice = ''; return n; }
+
+  /** Register a custom full-screen modal that swallows physical keys (ESC closes modal) while open. */
+  setModalKeyGuard(isOpen: () => boolean, onClose: () => void): void {
+    this.modalOpenGuardFn = isOpen;
+    this.modalCloseGuardFn = onClose;
+  }
 
   cancelMacro(): void {
     this.macroToken += 1;
     this.macroCancelSeq += 1;
     this.ngRunToken += 1;
     this.nameGridQueueEpoch += 1;
+    this.gridTapEpoch += 1;
     this.nameGridHighlightC = null;
     this.activeMacroTarget = null;
   }
@@ -179,6 +194,29 @@ export class InputGate {
           this.onToggleDrawerFn?.();
         }
         e.preventDefault();
+        return;
+      }
+
+      if (this.modalOpenGuardFn && this.modalOpenGuardFn()) {
+        const tgt = e.target as HTMLElement | null;
+        const isFormField = !!tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT');
+        if (isFormField) {
+          // Let search boxes & selects work normally; Escape still closes modal
+          if (pressed && e.key === 'Escape') {
+            (tgt as HTMLInputElement).blur?.();
+            this.modalCloseGuardFn?.();
+          }
+          return;
+        }
+        if (pressed && e.key === 'Escape') this.modalCloseGuardFn?.();
+        e.preventDefault();
+        return;
+      }
+
+      // Duel 3-move cards display real 1/2/3 hotkey badges -> make them genuinely work (never forwarded to DOS).
+      if (this.duelMoveProbeFn && this.duelMoveProbeFn() && (e.key === '1' || e.key === '2' || e.key === '3')) {
+        e.preventDefault();
+        if (pressed) void this.selectMenuItem(Number(e.key) - 1, 3);
         return;
       }
 
@@ -336,7 +374,8 @@ export class InputGate {
     const pin = { kind: 'menu' as const, index: targetIdx, at: performance.now() };
     this.activeMacroTarget = pin;
     try {
-      await sleep(220);
+      // Conditional settle: skip the full fixed 220ms when cursor already sits on target; keep settle when moving
+      await sleep(this.readLiveCursor() === targetIdx ? 60 : 120);
       if (token !== this.macroToken || this.readLiveMenuCount() !== count) return;
 
       // Cursor / Enter budget starts AFTER menu_loop readiness + settle, never eaten by pre-loop waits.
@@ -499,7 +538,9 @@ export class InputGate {
         }
       }
     } finally {
-      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+      // Pin identity alone protects newer macros' pins; requiring macroToken === token here leaked stale pins
+      // whenever an external ++macroToken aborted the macro, sticking isMenuMacroActive() permanently true.
+      if (this.activeMacroTarget === pin) this.activeMacroTarget = null;
     }
   }
 
@@ -603,9 +644,11 @@ export class InputGate {
 
   private lastAdvanceAt = 0;
 
-  async advanceDialogue(): Promise<void> {
-    const now = performance.now();
-    if (now - this.lastAdvanceAt < 480) return;
+  async advanceDialogue(fromClick = false): Promise<void> {
+    const now = Date.now();
+    // Mouse double-click merge on dialogue cards: ignore accidental second click within 560ms; keyboard path 480ms.
+    const minGap = fromClick ? 560 : 480;
+    if (now - this.lastAdvanceAt < minGap) return;
     this.lastAdvanceAt = now;
     this.cancelMacro();
     if (this.menuLoopActive()) {
@@ -756,7 +799,9 @@ export class InputGate {
         return;
       }
     } finally {
-      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+      // Pin identity alone protects newer macros' pins; requiring macroToken === token here leaked stale pins
+      // whenever an external ++macroToken aborted the macro, sticking isMenuMacroActive() permanently true.
+      if (this.activeMacroTarget === pin) this.activeMacroTarget = null;
     }
   }
 
@@ -781,9 +826,9 @@ export class InputGate {
     return performance.now() - this.lastNumpadLiveAt < 120;
   }
 
-  private enqueueNumpad(task: () => Promise<void>): Promise<void> {
-    const run = this.numpadChain.then(task, task);
-    this.numpadChain = run.catch(() => undefined);
+  private enqueueNumpad<T>(task: () => Promise<T>): Promise<T> {
+    const run: Promise<T> = this.numpadChain.then(task, task);
+    this.numpadChain = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -798,16 +843,19 @@ export class InputGate {
   private async tapNumpadKey(code: number, maxMs = 1800): Promise<boolean> {
     if (!this.dos || !this.obs) return false;
     const obs = this.obs;
-    const t0 = performance.now();
-    while (performance.now() - t0 < maxMs) {
+    // 0000:542E keypad reader calls `read_key` (0000:4054 -> `key_code` hook at 0x405E), NOT translate_key (`key_raw`).
+    // Watch BOTH counters: whichever hook increments proves the kernel consumed this key -> stop pulsing immediately.
+    const hits = () => obs.hookHits('key_raw') + (obs.hookHits('key_code') || 0);
+    const t0 = Date.now();
+    while (Date.now() - t0 < maxMs) {
       if (!this.numpadActiveNow()) return false;
-      const before = obs.hookHits('key_raw');
-      await this.tapKey(code, 60);
-      if (obs.hookHits('key_raw') !== before) return true;
-      const pEnd = performance.now() + 90;
-      while (performance.now() < pEnd) {
-        if (obs.hookHits('key_raw') !== before) return true;
-        await sleep(15);
+      const before = hits();
+      await this.tapKey(code, 50);
+      if (hits() !== before) return true;
+      const pEnd = Date.now() + 90;
+      while (Date.now() < pEnd) {
+        if (hits() !== before) return true;
+        await sleep(12);
       }
     }
     return false;
@@ -817,7 +865,8 @@ export class InputGate {
   numpadDigit(digit: number): Promise<void> {
     const d = Math.max(0, Math.min(9, Math.floor(digit)));
     return this.enqueueNumpad(async () => {
-      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      if (!this.obs || !this.obs.armed) return;
+      if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1500))) return;
       await this.tapNumpadKey(Key['0'] + d);
     });
   }
@@ -825,7 +874,8 @@ export class InputGate {
   /** Confirm current numeric input with real ENTER (592A itself validates min..max and re-prompts on out-of-range). */
   numpadConfirm(): Promise<void> {
     return this.enqueueNumpad(async () => {
-      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      if (!this.obs || !this.obs.armed) return;
+      if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1500))) return;
       await this.tapNumpadKey(Key.ENTER);
     });
   }
@@ -833,7 +883,8 @@ export class InputGate {
   /** Clear current numpad entry buffer (5597 maps 0x3E -> clear buffer; PageDown scan 0x51 maps to 0x3E). */
   numpadClear(): Promise<void> {
     return this.enqueueNumpad(async () => {
-      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      if (!this.obs || !this.obs.armed) return;
+      if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1500))) return;
       this.subCacheClearer?.();
       await this.tapNumpadKey(Key.PAGEDOWN);
     });
@@ -845,10 +896,22 @@ export class InputGate {
    * (e.g. gambling bet numpad 2E09:17E3/01E8 where min = 10 gold, shipyard sliders). Read live min from 592A's EBP
    * stack frame via obs.readNumberPadRange() and enter `min` (always accepted by kernel). At most 2 attempts.
    */
+  private async waitNumpadReady(ms: number): Promise<boolean> {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (!this.obs || !this.obs.armed) return false;
+      if (this.numpadActiveNow()) return true;
+      await sleep(40);
+    }
+    return this.numpadActiveNow();
+  }
+
   numpadZeroExit(): Promise<void> {
     return this.enqueueNumpad(async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      await this.waitNumpadReady(2500);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!this.obs || !this.obs.armed) return;
+        if (!await this.waitNumpadReady(1800)) return;
         const range = this.obs.readNumberPadRange?.() ?? null;
         let exitVal = 0;
         if (range && Number.isFinite(range.min) && Number.isFinite(range.max) && range.min <= range.max) {
@@ -868,6 +931,138 @@ export class InputGate {
         await sleep(160);
         if (!this.numpadActiveNow()) return;
       }
+    });
+  }
+
+  private lastBoxMouseAt = -10000;
+
+  /**
+   * Close a pure 490B information box via a real LEFT MOUSE click ONLY (never Enter, never cancelMacro()).
+   * Synchronous guard immediately before sendMouseButton is atomic w.r.t. guest CPU on main-thread dosboxDirect:
+   * checks `isStillBox()` and `!menuLoopActive()` in the same task so a box closing into a menu can NEVER turn
+   * this click/Enter into a stray menu Enter. Returns true only if the mouse press was dispatched.
+   */
+  dismissBoxMouseOnly(isStillBox: () => boolean, throttleMs = 550): Promise<boolean> {
+    return this.boxMouseChainTask(isStillBox, throttleMs);
+  }
+
+  private boxMouseChain: Promise<void> = Promise.resolve();
+
+  private boxMouseChainTask(isStillBox: () => boolean, throttleMs: number): Promise<boolean> {
+    let ok = false;
+    const p = this.boxMouseChain.then(async () => {
+      const waitMs = Math.max(0, throttleMs - (Date.now() - this.lastBoxMouseAt));
+      if (waitMs > 0) await sleep(waitMs);
+      if (!this.dos || !this.obs || !this.obs.armed) return;
+      if (!isStillBox() || this.menuLoopActive()) return;
+      // Atomic synchronous section w.r.t. guest CPU: verify & press in same JS turn (no await between check and press)
+      const still = isStillBox() && !this.menuLoopActive();
+      if (!still) return;
+      this.lastBoxMouseAt = Date.now();
+      this.dos.ci.sendMouseButton(0, true);
+      await sleep(30);
+      this.dos.ci.sendMouseButton(0, false);
+      ok = true;
+    });
+    this.boxMouseChain = p.catch(() => undefined);
+    return p.then(() => ok, () => false);
+  }
+
+  /** Read-only wrappers for sibling macro controllers (tradeRunner / saveRunner / seaPilot helpers). */
+  isMenuLoopActiveNow(): boolean { return this.menuLoopActive(); }
+  isListLoopActiveNow(): boolean { return this.listLoopActive(); }
+  isNumpadActiveNowPublic(): boolean { return this.numpadActiveNow(); }
+  readMenuLoopCountNow(): number { return this.readLiveMenuCount(); }
+
+  /**
+   * Fill MAX on the original 592A/5597 keypad using its NATIVE '0x3F' key (BIOS PageUp scan 0x49 -> 0x3F at 0x402F,
+   * copies saved max argument words into entry and redraws at 0x5686). Does NOT press Enter (user reviews then confirms).
+   */
+  numpadMaxFill(): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed) return;
+      if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1500))) return;
+      this.subCacheClearer?.();
+      await this.tapNumpadKey(Key.PAGEUP);
+    });
+  }
+
+  /** Native MAX (PAGEUP -> 0x3F) immediately followed by ENTER. Serialized so PAGEUP and ENTER never race. */
+  numpadMaxConfirm(): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed || !this.numpadActiveNow()) return;
+      this.subCacheClearer?.();
+      await this.tapNumpadKey(Key.PAGEUP);
+      await sleep(80);
+      if (!this.numpadActiveNow()) return;
+      await this.tapNumpadKey(Key.ENTER);
+    });
+  }
+
+  private clampNumpadTarget(value: number): number | null {
+    if (!this.obs) return null;
+    const r = this.obs.readNumberPadRange?.() ?? null;
+    let v = Math.max(0, Math.trunc(Number.isFinite(value) ? value : 0));
+    if (r && Number.isFinite(r.min) && Number.isFinite(r.max) && r.min <= r.max) {
+      if (r.min >= 0 && v < r.min) v = Math.trunc(r.min);
+      if (v > r.max) v = Math.trunc(r.max);
+    }
+    return v;
+  }
+
+  /** Clear entry then type `value` clamped to kernel [min,max]; does NOT press Enter (user confirms). */
+  numpadSetValue(value: number): Promise<void> {
+    return this.enqueueNumpad(async () => {
+      if (!this.obs || !this.obs.armed) return;
+      if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1500))) return;
+      const target = this.clampNumpadTarget(value);
+      if (target === null) return;
+      this.subCacheClearer?.();
+      await this.tapNumpadKey(Key.PAGEDOWN);
+      for (const ch of String(target)) {
+        if (!this.numpadActiveNow()) return;
+        await this.tapNumpadKey(Key['0'] + Number(ch));
+      }
+    });
+  }
+
+  /** Adjust current echoed value by signed delta (clamped to kernel [min,max]); stays open for review. */
+  numpadAdjust(currentEcho: string, delta: number): Promise<void> {
+    const cur = Math.max(0, parseInt(String(currentEcho || '0').replace(/\D/g, ''), 10) || 0);
+    return this.numpadSetValue(cur + Math.trunc(delta));
+  }
+
+  /**
+   * Atomic runner helper: clear + type clamped value + ENTER on the serialized numpad chain, with up to 2 retries
+   * only while the SAME keypad is still open (outer 592A rejects out-of-range values by re-opening input).
+   * Zero memory writes; aborts early if `isStillValid` returns false or keypad closes.
+   */
+  numpadFillAndConfirm(value: number, isStillValid?: () => boolean): Promise<boolean> {
+    return this.enqueueNumpad(async () => {
+      await this.waitNumpadReady(2500);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!this.obs || !this.obs.armed) return false;
+        if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1800))) {
+          // Keypad may have already closed normally (e.g. value accepted and left 592A)
+          return !(isStillValid && isStillValid());
+        }
+        if (isStillValid && !isStillValid()) return false;
+        const target = this.clampNumpadTarget(value);
+        if (target === null) return false;
+        this.subCacheClearer?.();
+        await this.tapNumpadKey(Key.PAGEDOWN);
+        for (const ch of String(target)) {
+          if (!this.numpadActiveNow() && !(await this.waitNumpadReady(900))) return true;
+          if (isStillValid && !isStillValid()) return false;
+          await this.tapNumpadKey(Key['0'] + Number(ch));
+        }
+        if (!this.numpadActiveNow()) return true;
+        if (isStillValid && !isStillValid()) return false;
+        await this.tapNumpadKey(Key.ENTER);
+        await sleep(150);
+        if (!this.numpadActiveNow()) return true;
+      }
+      return !this.numpadActiveNow();
     });
   }
 
@@ -962,8 +1157,26 @@ export class InputGate {
         }
       }
     } finally {
-      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+      // Pin identity alone protects newer macros' pins; requiring macroToken === token here leaked stale pins
+      // whenever an external ++macroToken aborted the macro, sticking isMenuMacroActive() permanently true.
+      if (this.activeMacroTarget === pin) this.activeMacroTarget = null;
     }
+  }
+
+  /**
+   * Queued version of `selectGridCell` for in-place stepper/toggle panels (RatioPanel, EnvSettings).
+   * Rapid clicks are serialized on a promise chain instead of cancelling each other via macroToken,
+   * so clicking '＋' 3 times reliably applies 3 increments. Explicit cancelMacro()/physical key clears pending items.
+   */
+  selectGridCellQueued(targetIdx: number): Promise<void> {
+    const epoch = this.gridTapEpoch;
+    const run = this.gridTapChain.then(async () => {
+      if (epoch !== this.gridTapEpoch) return;
+      await this.selectGridCell(targetIdx);
+      await sleep(90); // let kernel slider redraw and return to poll point before next queued click
+    });
+    this.gridTapChain = run.catch(() => undefined);
+    return run;
   }
 
   /** Select cell `targetIdx` (0-based linear) in a character_select grid via real direction keys + ONE Enter. */
@@ -1011,7 +1224,9 @@ export class InputGate {
         }
       }
     } finally {
-      if (this.activeMacroTarget === pin && this.macroToken === token) this.activeMacroTarget = null;
+      // Pin identity alone protects newer macros' pins; requiring macroToken === token here leaked stale pins
+      // whenever an external ++macroToken aborted the macro, sticking isMenuMacroActive() permanently true.
+      if (this.activeMacroTarget === pin) this.activeMacroTarget = null;
     }
   }
 
@@ -1364,8 +1579,8 @@ export class InputGate {
   async dockAtPort(): Promise<void> {
     if (!this.dos || !this.obs || !this.obs.armed) return;
     if ((this.obs.readDgroup(0xcae, 1)[0] ?? 0xff) !== 0xff) return;
-    const token = ++this.macroToken;
     this.onUserKeyFn?.();
+    const token = ++this.macroToken;
     await this.tapKey(Key.F4, 90);
     for (let i = 0; i < 40; i++) {
       await sleep(90);
@@ -1377,50 +1592,85 @@ export class InputGate {
       if (mc === 6) {
         const disB = this.obs.readDgroup(0xa14c, 2);
         const dis = disB.length === 2 ? (disB[0] | (disB[1] << 8)) : 0;
-        if ((dis & (1 << 2)) !== 0) return; // 靠港 disabled by kernel
+        if ((dis & (1 << 2)) !== 0) { this.actionNotice = '內核判斷目前不可在此靠港（靠港項被禁用），請再駛近碼頭或先停船'; return; } // 靠港 disabled by kernel
         await this.selectMenuItem(2, 6);
         return;
       }
     }
   }
 
-  /** Tap-to-hex macro in Naval Battle: moves cursor step-by-step toward (col, row), verifying progress each step. */
+  /**
+   * Move battle 13x12 window cursor to board-absolute hex (targetCol, targetRow) via fast verified arrow keys.
+   * Uses live window origin (u8 0x9BEF/0x9BF0) and live cursor index DG[0xA160] every step, only non-wrapping
+   * directional moves toward the target window cell with key_raw/key_code + cursor-change confirmation.
+   * NEVER writes RAM. By default (`pressEnter = false`) stops highlight on target so UI can preview & confirm.
+   */
   async stepBattleCursorTo(
     targetCol: number,
     targetRow: number,
     getBattle: () => { cursorCol: number; cursorRow: number; selectingGrid: boolean } | null,
-    pressEnter = true,
-  ): Promise<void> {
-    if (!this.dos || !this.obs || !this.obs.armed) return;
+    pressEnter = false,
+  ): Promise<boolean> {
+    if (!this.dos || !this.obs || !this.obs.armed) return false;
     const token = ++this.macroToken;
-    for (let step = 0; step < 24; step++) {
-      if (token !== this.macroToken) return;
+    const tc = Math.floor(targetCol), tr = Math.floor(targetRow);
+    if (!Number.isFinite(tc) || !Number.isFinite(tr) || tc < 0 || tr < 0 || tc >= 52 || tr >= 48) return false;
+    const u8d = (o: number) => this.obs!.readDgroup(o, 1)[0] ?? 0;
+    const u16d = (o: number) => { const b = this.obs!.readDgroup(o, 2); return b.length >= 2 ? (b[0] | (b[1] << 8)) : 0; };
+    let stuckCount = 0;
+
+    for (let step = 0; step < 64; step++) {
+      if (token !== this.macroToken) return false;
       const cur = getBattle();
-      if (!cur || !cur.selectingGrid) return;
-      if (cur.cursorCol === targetCol && cur.cursorRow === targetRow) {
-        if (pressEnter) await this.tapKey(Key.ENTER, 85);
-        return;
+      if (!cur || !cur.selectingGrid) return false;
+      const twc = u8d(0x9bef), twr = u8d(0x9bf0);
+      const curIdx = u16d(0xa160);
+      if (curIdx > 155) { await sleep(60); continue; }
+      const inWin = tc >= twc && tc < twc + 13 && tr >= twr && tr < twr + 12;
+      const wantIdx = inWin ? ((tc - twc) + (tr - twr) * 13) : (Math.max(0, Math.min(12, tc - twc)) + Math.max(0, Math.min(11, tr - twr)) * 13);
+      const realCol = twc + (curIdx % 13), realRow = twr + Math.floor(curIdx / 13);
+      if (curIdx === wantIdx && realCol === tc && realRow === tr) {
+        if (pressEnter) {
+          if (!this.menuLoopActive() && !await this.menuLoopActiveSoft(3, 40)) return false;
+          if (token !== this.macroToken) return false;
+          await this.tapKey(Key.ENTER, 75);
+        }
+        return true;
       }
-      const dx = targetCol - cur.cursorCol;
-      const dy = targetRow - cur.cursorRow;
-      const key = Math.abs(dx) >= Math.abs(dy) && dx !== 0 ? (dx > 0 ? Key.RIGHT : Key.LEFT) : (dy !== 0 ? (dy > 0 ? Key.DOWN : Key.UP) : Key.RIGHT);
-      const d0 = Math.abs(dx) + Math.abs(dy);
-      await this.tapKey(key, 80);
-      await sleep(240);
-      if (token !== this.macroToken) return;
-      const after = getBattle();
-      if (!after || !after.selectingGrid) return;
-      const d1 = Math.abs(targetCol - after.cursorCol) + Math.abs(targetRow - after.cursorRow);
-      if (d1 >= d0) {
-        const alt = dy !== 0 ? (dy > 0 ? Key.DOWN : Key.UP) : (dx > 0 ? Key.RIGHT : Key.LEFT);
-        await this.tapKey(alt, 80);
-        await sleep(240);
-        const after2 = getBattle();
-        if (!after2 || !after2.selectingGrid) return;
-        const d2 = Math.abs(targetCol - after2.cursorCol) + Math.abs(targetRow - after2.cursorRow);
-        if (d2 >= d1) return; // let user steer manually instead of wandering
+
+      const ccx = curIdx % 13, ccy = Math.floor(curIdx / 13);
+      const tcx = wantIdx % 13, tcy = Math.floor(wantIdx / 13);
+      // Strictly non-wrapping steps toward target window coords (never wrap rows/columns in menu_loop P=13)
+      let key: number = Key.RIGHT;
+      if (ccx < tcx) key = Key.RIGHT;
+      else if (ccx > tcx) key = Key.LEFT;
+      else if (ccy < tcy) key = Key.DOWN;
+      else if (ccy > tcy) key = Key.UP;
+
+      await this.tapKeyUntil(key, token, () => {
+        if (!this.menuLoopActive()) return false;
+        const ni = u16d(0xa160);
+        const nwin = u8d(0x9bef) | (u8d(0x9bf0) << 8);
+        return ni !== curIdx || nwin !== (twc | (twr << 8));
+      }, 200, 30);
+      if (token !== this.macroToken) return false;
+      await sleep(32);
+      const afterIdx = u16d(0xa160);
+      const afterWin = u8d(0x9bef) | (u8d(0x9bf0) << 8);
+      if (afterIdx === curIdx && afterWin === (twc | (twr << 8))) {
+        stuckCount++;
+        if (stuckCount % 2 === 0) {
+          // One direct pulse retry on stuck (may have hit flush_keys window)
+          await this.tapKey(key, 40);
+          await sleep(70);
+        }
+        if (stuckCount >= 8) return false; // never wander or press Enter off-target
+      } else {
+        stuckCount = 0;
       }
     }
+    const fin = getBattle();
+    return !!(fin && fin.selectingGrid && fin.cursorCol === tc && fin.cursorRow === tr);
   }
 
   // ---------------------------------------------------------------------------

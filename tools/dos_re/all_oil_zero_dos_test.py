@@ -826,9 +826,11 @@ def main() -> int:
                 mon_start(pdq)
                 # F4 command menu -> 功能 (index 5) -> system_menu 結束遊戲 (index 3) -> yes_no 是
                 open_menu_key(pdq, 293, 6)
-                pdq.eval("() => { const b = document.querySelector('#facility-menu .menu-item[data-menu-index=\"5\"]'); if (b) b.click(); }")
-                pdq.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.menu.open && s.menu.count === 4; }", 15)
-                pdq.eval("() => { const b = document.querySelector('#facility-menu .menu-item[data-menu-index=\"3\"]'); if (b) b.click(); }")
+                pdq.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); const its = (s.menu.items || []).map(x => x.replace(/\\s+/g, '')); return s.menu.open && s.menu.count === 6 && its.includes('功能') && document.querySelectorAll('#facility-menu .menu-item[data-menu-index=\"5\"]:not([disabled])').length === 1; }", 12)
+                pdq.page.locator('#facility-menu .menu-item[data-menu-index="5"]').first.click(timeout=4000)
+                sys_ready = pdq.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); const its = (s.menu.items || []).map(x => x.replace(/\\s+/g, '')); return s.menu.open && s.menu.verified && s.menu.count === 4 && its.includes('環境設定') && its.includes('取出存檔') && its.includes('結束遊戲') && document.querySelectorAll('#facility-menu .menu-item').length === 4 && document.querySelectorAll('#facility-menu .menu-item[data-menu-index=\"3\"]:not([disabled])').length === 1; }", 20)
+                if sys_ready:
+                    pdq.page.locator('#facility-menu .menu-item[data-menu-index="3"]').first.click(timeout=5000)
                 # Wait for quit confirm yes button then click YES
                 y_yes = pdq.wait_js("() => { const b = document.getElementById('btn-yesno-yes'); return !!(b && b.getBoundingClientRect().width > 0); }", 15, poll=0.2)
                 if y_yes:
@@ -839,7 +841,8 @@ def main() -> int:
                 tb_vis = pdq.eval("() => !!document.getElementById('title-menu-box') && !window.__REMASTER__.isFallbackVisible()")
                 pdq.page.screenshot(path=os.path.join(SHOT_DIR, "quit_to_title_back.png"))
                 # Open title 環境設定 (index 2)
-                pdq.eval("() => { const b = document.querySelector('#title-menu-box .menu-item[data-menu-index=\"2\"]'); if (b) b.click(); }")
+                pdq.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return s.scene === 'title' && s.menu.open && s.menu.verified && s.menu.count === 4 && document.querySelectorAll('#title-menu-box .menu-item').length === 4; }", 10)
+                pdq.page.locator('#title-menu-box .menu-item[data-menu-index="2"]').first.click(timeout=5000)
                 env_oil = pdq.wait_js("() => { const s = window.__REMASTER__.getSnapshot(); return !!s.envSettings && !!document.getElementById('env-settings-panel'); }", 15, poll=0.2)
                 time.sleep(2.0)
                 pdq.page.screenshot(path=os.path.join(SHOT_DIR, "title_env_settings_oil.png"))

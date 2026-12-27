@@ -912,10 +912,11 @@ export class Observer {
    * `4D2F lcall character_select` (return `'1FD9:4D34'`, `P=DL=2`, `BL=1` ESC-allowed).
    * Per row `i` (`i < DG[0xA158]` count): slot index `slotIdx` is byte at `[bp_4AEA - 0x12 + i]`;
    * kernel label `'%10s %5d'` reads goods type `u8(portGoodsBase + slotIdx + 0x6E)` (`u16` ptr `portGoodsBase` at `DG[0xC2CC]`)
-   * and unit price `u16(DG[0x728 + goodsType*2])`. All pointers/offsets machine-code verified at 4B39/4B4C/4C34.
+   * and unit price from `sub_1FD9_46DD()` printed on screen. NOTE: `0x728` is the goods NAME pointer table,
+   * NOT a price table — unit prices are NEVER derived here; callers read kernel-printed screen prices only.
    * Pure MemBase RAM reads; returns null if live EBP frame/values not sane this microsecond.
    */
-  readMarketBuyGoodsLive(): Array<{ slotIdx: number; goodsType: number; price: number }> | null {
+  readMarketBuyGoodsLive(): Array<{ slotIdx: number; goodsType: number }> | null {
     if (!this.exeBase) return null;
     const { u8, u16, u32 } = this.mem.views();
     const base = u32[MEMBASE_IDX];
@@ -941,14 +942,13 @@ export class Observer {
       if (word(a + 2) === 0x4d34 && word(a + 4) === rtSeg1f) {
         const bp4a = word(a);
         if (bp4a <= curBp || bp4a > 0xff00) return null;
-        const out: Array<{ slotIdx: number; goodsType: number; price: number }> = [];
+        const out: Array<{ slotIdx: number; goodsType: number }> = [];
         for (let i = 0; i < count; i++) {
           const slotIdx = byte(top + bp4a - 0x12 + i);
           if (slotIdx >= 12) return null;
           const goodsType = byte(dgPhys + portGoods + slotIdx + 0x6e);
           if (goodsType > 0xa0 || goodsType === 0xff) return null;
-          const price = word(dgPhys + 0x728 + goodsType * 2);
-          out.push({ slotIdx, goodsType, price });
+          out.push({ slotIdx, goodsType });
         }
         return out;
       }
@@ -957,6 +957,180 @@ export class Observer {
       curBp = nextBp;
     }
     return null;
+  }
+
+  /**
+   * Unified READ-ONLY live market context via CPU EBP chain ONLY (never linear stack scan residues).
+   * Every active state is anchored at exact machine-code-verified return IPs from call sites in
+   * `1FD9:4AEA` (買進), `1FD9:476D` (成交選船/數量), `1FD9:4932` (議價), `1FD9:502F`/`4F5A` (賣出), `1FD9:553F` (物價).
+   * Segment convention: a frame at segment-relative bp = curBp (stack addr a = ss*16 + curBp) has
+   * `[a]` = caller's bp, `[a+2]` = return IP, `[a+4]` = pushed CS. So `[a+4] === rtSeg1f` proves caller is `1FD9`.
+   * Pure MemBase RAM reads, zero writes.
+   */
+  private mlBoxHold = { taxAt: 0, flavAt: 0, hcAt: 0 };
+
+  readMarketLive(): {
+    inBuy4AEA: boolean;
+    buyGridLive: boolean;
+    buyRows: Array<{ index: number; slotIdx: number; goodsType: number }>;
+    quoteLive: boolean;
+    quoteGoodsId: number | null;
+    quoteSlotIdx: number | null;
+    taxBoxLive: boolean;
+    flavorBoxLive: boolean;
+    buyShipListLive: boolean;
+    buyQtyNumpadLive: boolean;
+    buyCommitGoodsId: number | null;
+    buyCommitUnitPrice: number | null;
+    buyCommitShipSlot: number | null;
+    inHaggle: boolean;
+    haggleCounterBoxLive: boolean;
+    haggleNumpadLive: boolean;
+    inSell502F: boolean;
+    sellShipListLive: boolean;
+    sellGoodsGridLive: boolean;
+    sellQtyNumpadLive: boolean;
+    sellCargoSlot: number | null;
+    priceListLive: boolean;
+  } {
+    const empty = {
+      inBuy4AEA: false, buyGridLive: false, buyRows: [], quoteLive: false, quoteGoodsId: null, quoteSlotIdx: null,
+      taxBoxLive: false, flavorBoxLive: false, buyShipListLive: false, buyQtyNumpadLive: false,
+      buyCommitGoodsId: null, buyCommitUnitPrice: null, buyCommitShipSlot: null,
+      inHaggle: false, haggleCounterBoxLive: false, haggleNumpadLive: false,
+      inSell502F: false, sellShipListLive: false, sellGoodsGridLive: false, sellQtyNumpadLive: false,
+      sellCargoSlot: null, priceListLive: false,
+    };
+    if (!this.exeBase) return empty;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return empty; // ISR/BIOS stack microsecond: caller retries next poll
+    const top = ss * 16;
+    const rtSeg1f = (this.exeBase + 0x1fd9) & 0xffff;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    // Code signatures: verify call opcodes before trusting return IPs on chain
+    const c1f = rtSeg1f * 16;
+    if (byte(c1f + 0x4d2f) !== 0x9a || byte(c1f + 0x4e13) !== 0x9a || byte(c1f + 0x4786) !== 0x9a
+      || byte(c1f + 0x504b) !== 0x9a || byte(c1f + 0x5024) !== 0x9a) return empty;
+
+    let bp4a = 0, bp476d = 0, bp502 = 0;
+    let buyGridLive = false, quoteLive = false, taxBoxLive = false, flavorBoxLive = false;
+    let buyShipListLive = false, buyQtyNumpadLive = false, sellShipListLive = false, sellGoodsGridLive = false;
+    let sellQtyNumpadLive = false, haggleNumpadLive = false, priceListLive = false;
+    let inHaggleLoop = false, haggleCounterBoxLive = false;
+    const rtSeg0000 = this.exeBase & 0xffff;
+    const rtSeg0fea = (this.exeBase + 0x0fea) & 0xffff;
+    const nowWall = Date.now();
+    const holdBefore = { t: this.mlBoxHold.taxAt, f: this.mlBoxHold.flavAt, h: this.mlBoxHold.hcAt };
+    void holdBefore;
+
+    let curBp = bp;
+    for (let depth = 0; depth < 48; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      const retSeg = word(a + 4), retOff = word(a + 2), callerBp = word(a);
+      if (retSeg === rtSeg1f) {
+        if (retOff === 0x4e70) bp4a = curBp;                       // 4AEA own frame (near call from 4E6D)
+        else if (retOff === 0x4d34) { buyGridLive = true; if (!bp4a) bp4a = callerBp; }
+        else if (retOff === 0x4e18) { quoteLive = true; if (!bp4a) bp4a = callerBp; }
+        else if (retOff === 0x478b) { buyShipListLive = true; if (!bp476d) bp476d = callerBp; }
+        else if (retOff === 0x4e38 || retOff === 0x4ae4) { bp476d = curBp; if (!bp4a && retOff === 0x4e38) bp4a = callerBp; }
+        else if (retOff === 0x4e26) { inHaggleLoop = true; if (!bp4a) bp4a = callerBp; }
+        else if (retOff === 0x5050) { sellShipListLive = true; if (!bp502) bp502 = callerBp; }
+        else if (retOff === 0x5029) { sellGoodsGridLive = true; if (!bp502) bp502 = callerBp; }
+        else if (retOff === 0x5070) { if (!bp502) bp502 = callerBp; }
+        else if (retOff === 0x555f) { priceListLive = true; }        // 553F lcall 5BD0 物價 list
+        // 592A far-called from 1FD9 via `lcall 0, 0x592a`: return CS on its frame is rtSeg1f (caller's CS).
+        else if (retOff === 0x4814 && byte(c1f + 0x480f) === 0x9a) { buyQtyNumpadLive = true; bp476d = callerBp; }
+        else if (retOff === 0x50a2 && byte(c1f + 0x509d) === 0x9a) { sellQtyNumpadLive = true; bp502 = callerBp; }
+        else if (retOff === 0x49c4 && byte(c1f + 0x49bf) === 0x9a) { haggleNumpadLive = true; }
+      }
+      // 0FEA:490B has NO `push bp` frame pointer; it far-calls `lcall 0, 0x5A1B` at 0x498F/0x49BA.
+      // Return address on stack is '0FEA:4994' / '0FEA:49BF' (CS = rtSeg0fea). In 5A1B EBP frame:
+      // [a+2]=0x4994/0x49BF, [a+4]=rtSeg0fea, [a+6]=saved si, [a+8]=saved di, [a+10]=490B caller IP, [a+12]=caller CS.
+      // Verified from live runtime stack dumps on tax/flavor boxes.
+      if (retSeg === rtSeg0fea && (retOff === 0x4994 || retOff === 0x49bf)) {
+        const bIp = word(a + 10), bSeg = word(a + 12);
+        if (bSeg === rtSeg1f) {
+          if (bIp === 0x4e6c && byte(c1f + 0x4e67) === 0x9a) taxBoxLive = true;
+          else if (bIp === 0x4def && byte(c1f + 0x4dea) === 0x9a) flavorBoxLive = true;
+          else if (bIp === 0x4a16 && byte(c1f + 0x4a11) === 0x9a) haggleCounterBoxLive = true;
+        }
+      }
+      if (callerBp <= curBp) break;
+      curBp = callerBp;
+    }
+
+    const frameSane = (b: number) => b >= 16 && b <= 0xff00 && word(top + b) > b && word(top + b) < 0xff00;
+    const ok4a = bp4a !== 0 && frameSane(bp4a) && word(top + bp4a + 2) === 0x4e70 && word(top + bp4a + 4) === rtSeg1f;
+    const ok476 = bp476d !== 16 && frameSane(bp476d) && word(top + bp476d + 4) === rtSeg1f
+      && (word(top + bp476d + 2) === 0x4e38 || word(top + bp476d + 2) === 0x4ae4);
+    const ok502 = bp502 !== 0 && frameSane(bp502) && word(top + bp502 + 4) === rtSeg1f;
+    const inBuy4AEA = ok4a;
+    const inHaggle = inHaggleLoop || haggleNumpadLive;
+    const inSell502F = ok502;
+
+    let quoteGoodsId: number | null = null, quoteSlotIdx: number | null = null;
+    const buyRows: Array<{ index: number; slotIdx: number; goodsType: number }> = [];
+    if (inBuy4AEA) {
+      const qg = byte(top + bp4a - 3), qs = byte(top + bp4a - 2);
+      if (quoteLive && qg < 0x80 && qg !== 0xff) quoteGoodsId = qg;
+      if (quoteLive && qs < 0x40) quoteSlotIdx = qs;
+      const dgPhys = gameSs * 16;
+      const count = word(dgPhys + 0xa158);
+      const portGoods = word(dgPhys + 0xc2cc);
+      if (buyGridLive && count >= 1 && count <= 20 && portGoods >= 0x100 && portGoods <= 0x8000) {
+        for (let i = 0; i < count; i++) {
+          const slotIdx = byte(top + bp4a - 0x12 + i);
+          if (slotIdx >= 12) break;
+          const goodsType = byte(dgPhys + portGoods + slotIdx + 0x6e);
+          if (goodsType > 0xa0 || goodsType === 0xff) break;
+          buyRows.push({ index: i, slotIdx, goodsType });
+        }
+      }
+    }
+
+    let buyCommitGoodsId: number | null = null, buyCommitUnitPrice: number | null = null, buyCommitShipSlot: number | null = null;
+    const has476d = ok476 && (buyShipListLive || buyQtyNumpadLive);
+    if (has476d) {
+      const g = byte(top + bp476d - 0x12), up = word(top + bp476d - 0x10), ss2 = byte(top + bp476d - 0xd);
+      if (g < 46) buyCommitGoodsId = g;
+      if (up > 0 && up < 0x4000) buyCommitUnitPrice = up;
+      if (ss2 < 10) buyCommitShipSlot = ss2;
+    }
+
+    if (taxBoxLive) this.mlBoxHold.taxAt = nowWall; else taxBoxLive = nowWall - this.mlBoxHold.taxAt < 120;
+    if (flavorBoxLive) this.mlBoxHold.flavAt = nowWall; else flavorBoxLive = nowWall - this.mlBoxHold.flavAt < 120;
+    if (haggleCounterBoxLive) this.mlBoxHold.hcAt = nowWall; else haggleCounterBoxLive = nowWall - this.mlBoxHold.hcAt < 120;
+    const sellCargoSlot = sellQtyNumpadLive && inSell502F ? byte(top + bp502 - 3) : null;
+    return {
+      inBuy4AEA,
+      buyGridLive,
+      buyRows,
+      quoteLive,
+      quoteGoodsId,
+      quoteSlotIdx,
+      taxBoxLive,
+      flavorBoxLive,
+      buyShipListLive,
+      buyQtyNumpadLive,
+      buyCommitGoodsId,
+      buyCommitUnitPrice,
+      buyCommitShipSlot,
+      inHaggle,
+      haggleCounterBoxLive: inHaggle && haggleCounterBoxLive,
+      haggleNumpadLive,
+      inSell502F,
+      sellShipListLive,
+      sellGoodsGridLive,
+      sellQtyNumpadLive,
+      sellCargoSlot: sellCargoSlot !== null && sellCargoSlot >= 0 && sellCargoSlot < 5 ? sellCargoSlot : null,
+      priceListLive,
+    };
   }
 
   /**
