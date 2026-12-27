@@ -530,6 +530,10 @@ export class UIOverlay {
     this.lastSnap = snap;
     this.currentCruise = seaCruise;
     void timeSec;
+    // Hide sea compass (and mobile wind chip) while a menu / yes-no / text box is active on sea so overlay menus are never covered.
+    const seaMenuOpenNow = !!snap.sea && snap.hud.portIndex === 0xff && snap.scene !== 'battle' && snap.scene !== 'duel'
+      && (snap.menu.open || !!snap.yesNoPrompt || !!snap.waitState.boxWaiting || !!snap.menuHandlerOnStack);
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('sea-menu-open', seaMenuOpenNow);
     this.bootBanner.classList.toggle('done', this.bootCompleted);
 
     const lostErr = snap.lost > 0;
@@ -615,7 +619,11 @@ export class UIOverlay {
       return;
     }
 
-    if (snap.hud.initialized && snap.scene !== 'title') nodes.push(this.buildTopHud(snap));
+    // Title menu dispatch (0FEA:72CF call -> return IP 0x72D2) stays on stack for all title subscreens (title 環境設定 etc. report scene 'system_menu'/'command_menu').
+    const inTitleFlowStack = snap.scene === 'title' || (snap.frames || []).some((f) => f === '0FEA:72D2' || f === '0FEA:72D3');
+    // Omit redundant global TopHUD on full oil sub-panels/modals and on battle/duel (which have dedicated HUD bars).
+    const omitGlobalHud = inTitleFlowStack || !!snap.envSettings || !!snap.seaChart || !!snap.portMap || snap.scene === 'battle' || snap.scene === 'duel';
+    if (snap.hud.initialized && !omitGlobalHud) nodes.push(this.buildTopHud(snap));
 
     // Dedicated F1 oil sub-screen panels (each owns its full panel layout; no overlapping rails/compass/dialogue).
     if (snap.infoViewer) {
@@ -793,7 +801,11 @@ export class UIOverlay {
       } else if (snap.yesNoPrompt) {
         nodes.push(this.buildYesNoBar(snap));
       }
-      nodes.push(this.buildBattlePrompt(snap));
+      // On mobile layouts, when 8-item menu or yes/no bar is open, omit bottom prompt bar so menu/yesno never overlaps it.
+      const nonDeskLay = typeof document !== 'undefined' && document.documentElement.dataset.layout !== 'desktop';
+      if (!(nonDeskLay && ((snap.menu.open && !(snap.battle && snap.battle.selectingGrid)) || snap.yesNoPrompt))) {
+        nodes.push(this.buildBattlePrompt(snap));
+      }
       this.mountChildren(nodes);
       this.updateBattlePromptLive(snap);
       return;
@@ -3419,10 +3431,18 @@ export class UIOverlay {
     return el;
   }
 
+  private lastYesNoPromptText = '';
+  private lastYesNoPromptAt = 0;
+
   /** Standalone Yes/No bar for covered yes_no_prompt screens (items fixed ['是', '否']). */
   private buildYesNoBar(snap: ModelSnapshot): HTMLElement {
     // Fixed section key: typewriter prompt text updates in place; Yes/No buttons are NEVER rebuilt while typing.
-    const text = snap.dialogue.lines.slice(-2).join(' ') || '請確認選擇';
+    const cleanTxt = (snap.dialogue.lines || []).slice(-2).join(' ').trim();
+    if (cleanTxt && cleanTxt !== '是 否') {
+      this.lastYesNoPromptText = cleanTxt;
+      this.lastYesNoPromptAt = Date.now();
+    }
+    const text = cleanTxt || (Date.now() - this.lastYesNoPromptAt < 4000 ? this.lastYesNoPromptText : '請確認選擇');
     const el = this.section('yesNoBar', 'yesNoBarFixed', () => {
       const bar = document.createElement('div');
       bar.id = 'yesno-bar';
@@ -3453,7 +3473,7 @@ export class UIOverlay {
       qc.className = 'setup-btn yesno-btn yesno-quote-cancel';
       qc.id = 'btn-quote-cancel';
       qc.style.display = 'none';
-      qc.textContent = '放棄不買（輸 0 退出）';
+      qc.textContent = '放棄不買';
       qc.onclick = () => {
         if (!this.tradeRunner || this.tradeRunner.isRunningNow()) return;
         void this.tradeRunner.declineQuoteSafely();
@@ -3471,11 +3491,11 @@ export class UIOverlay {
     const qcB = el.querySelector<HTMLButtonElement>('#btn-quote-cancel');
     const tag = el.querySelector<HTMLElement>('.yesno-extra-tag');
     if (yesB) {
-      const yTxt = qLive ? '按價買入（是）' : '是';
+      const yTxt = qLive ? '按價買入' : '是';
       if (yesB.textContent !== yTxt) yesB.textContent = yTxt;
     }
     if (noB) {
-      const nTxt = qLive ? '議價砍價（否）' : '否';
+      const nTxt = qLive ? '議價砍價' : '否';
       if (noB.textContent !== nTxt) noB.textContent = nTxt;
     }
     if (qcB) {

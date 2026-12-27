@@ -1039,8 +1039,9 @@ export class InputGate {
    */
   numpadFillAndConfirm(value: number, isStillValid?: () => boolean): Promise<boolean> {
     return this.enqueueNumpad(async () => {
+      const hasLiveVal = typeof (this.obs as unknown as { readNumberPadLiveValue?: unknown })?.readNumberPadLiveValue === 'function';
       await this.waitNumpadReady(2500);
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 4; attempt++) {
         if (!this.obs || !this.obs.armed) return false;
         if (!this.numpadActiveNow() && !(await this.waitNumpadReady(1800))) {
           // Keypad may have already closed normally (e.g. value accepted and left 592A)
@@ -1052,11 +1053,26 @@ export class InputGate {
         this.subCacheClearer?.();
         await this.tapNumpadKey(Key.PAGEDOWN);
         for (const ch of String(target)) {
-          if (!this.numpadActiveNow() && !(await this.waitNumpadReady(900))) return true;
+          if (!this.numpadActiveNow() && !(await this.waitNumpadReady(900))) return !(isStillValid && isStillValid());
           if (isStillValid && !isStillValid()) return false;
           await this.tapNumpadKey(Key['0'] + Number(ch));
         }
-        if (!this.numpadActiveNow()) return true;
+        if (!this.numpadActiveNow()) return !(isStillValid && isStillValid());
+        if (isStillValid && !isStillValid()) return false;
+        // Verify kernel stack value actually equals target BEFORE pressing ENTER:
+        // 542E's initial flush_keys can swallow early pulses while key_code still increments, leaving 0 in buffer.
+        if (hasLiveVal) {
+          const vFn = () => (this.obs as unknown as { readNumberPadLiveValue: () => number | null }).readNumberPadLiveValue();
+          const tV = Date.now();
+          let matched = false;
+          while (Date.now() - tV < 650) {
+            const v = vFn();
+            if (v !== null && v === target) { matched = true; break; }
+            if (!this.numpadActiveNow() && !(await this.waitNumpadReady(300))) return !(isStillValid && isStillValid());
+            await sleep(30);
+          }
+          if (!matched) continue; // re-clear & re-type on next attempt; never ENTER an unverified wrong value (e.g. swallowed 0)
+        }
         if (isStillValid && !isStillValid()) return false;
         await this.tapNumpadKey(Key.ENTER);
         await sleep(150);

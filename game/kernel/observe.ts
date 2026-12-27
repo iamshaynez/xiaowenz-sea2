@@ -828,6 +828,53 @@ export class Observer {
   }
 
   /**
+   * Read-only live typed value inside inner editor `0000:5597` via CPU EBP chain.
+   * Machine-code verified (`0000:5597`): digit accumulation updates dword `[bp-0x10]` (`0x573F add [bp-0x10], ax; 0x5742 adc [bp-0xe], dx`)
+   * and `0x57B8 mov ax,[bp-0x10]; mov dx,[bp-0xe]` hands that exact dword to redraw/return. Cross-checked against `max` mirror `0xBAF2`.
+   * Lets keypad macros verify the kernel actually holds the intended number BEFORE sending ENTER (guards against 542E flush swallowing
+   * early pulses and subsequently submitting empty-buffer 0). Pure MemBase reads; zero writes.
+   */
+  readNumberPadLiveValue(): number | null {
+    if (!this.exeBase) return null;
+    const { u8, u16, u32 } = this.mem.views();
+    const base = u32[MEMBASE_IDX];
+    const sg = SEGS_G >> 1, rb = REGS_G >> 2;
+    const ss = u16[sg + 2], bp = u16[rb * 2 + 10];
+    const gameSs = (this.exeBase + DGROUP_SEG) & 0xffff;
+    if (ss !== gameSs) return null;
+    const rtSeg0 = this.exeBase & 0xffff;
+    const top = ss * 16;
+    const byte = (a: number) => u8[base + (a & 0xfffff)];
+    const word = (a: number) => byte(a) | (byte(a + 1) << 8);
+    const dword = (a: number) => (byte(a) | (byte(a + 1) << 8) | (byte(a + 2) << 16) | (byte(a + 3) << 24)) >>> 0;
+    const codeRet = rtSeg0 * 16 + 0x5950;
+    if (byte(codeRet - 4) !== 0x0e || byte(codeRet - 3) !== 0xe8) return null;
+    const dgMax = dword(top + 0xbaF2);
+    if (dgMax >= 0x80000000) return null;
+    let curBp = bp;
+    for (let depth = 0; depth < 40; depth++) {
+      if (curBp < 16 || curBp > 0xff00) break;
+      const a = top + curBp;
+      if (word(a + 2) === 0x5950 && word(a + 4) === rtSeg0) {
+        const bp592 = word(a);
+        if (bp592 >= 16 && bp592 <= 0xff00 && bp592 > curBp) {
+          const maxVal = dword(top + bp592 + 6);
+          const minVal = dword(top + bp592 - 8);
+          if (maxVal !== dgMax || minVal > maxVal) return null;
+          const val = dword(top + curBp - 0x10);
+          if (val > maxVal && val < 0x80000000) return null; // mid-typing beyond max (5597 clamps buffer display, still ignore insane)
+          return val;
+        }
+        return null;
+      }
+      const nextBp = word(a);
+      if (nextBp <= curBp) break;
+      curBp = nextBp;
+    }
+    return null;
+  }
+
+  /**
    * Exact live check that the original numeric keypad (`0000:592A` outer loop / `0000:5597` inner editor)
    * is currently executing, by walking the LIVE CPU EBP frame chain (never the 24KB linear stack scan which
    * retains popped `0x5597` / `0x5453` return words for tens of seconds and causes false-positive numpad states).

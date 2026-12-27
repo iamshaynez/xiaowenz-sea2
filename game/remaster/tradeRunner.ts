@@ -225,8 +225,14 @@ export class TradeRunner {
 
   /** Internal: dismiss haggle via quote 否 -> offer 0 (kernel's native offer==0 exit back to buy grid). */
   private async runDeclineQuoteInner(token: number): Promise<boolean> {
-    const m0 = this.ml();
-    if (!m0 || !m0.quoteLive) return false;
+    // Poll instead of single microsecond read: ss !== gameSs on an ISR sample makes m.quoteLive momentarily false
+    // (observed 0ms abort where zero keys were sent, leaving ESC-disabled quote stuck on screen).
+    const preOk = await this.waitUntil(() => {
+      const m = this.ml();
+      return !!m && (m.quoteLive || m.buyGridLive);
+    }, 1500, token);
+    if (!this.alive(token) || !preOk) return false;
+    if (this.ml()?.buyGridLive && !this.ml()?.quoteLive) return true;
     this.note = '正在退出本次報價（選否後由內核議價輸 0 安全返回）';
     this.stateCache = null;
     await this.input.selectMenuItem(1, 2);

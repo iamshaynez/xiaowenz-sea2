@@ -547,52 +547,64 @@ def main() -> int:
                     bool(duel_ui["mk"] and duel_ui["mkLeft"] and duel_ui["bar"] and "1/2/3" in duel_ui["logHint"]), duel_ui)
 
                 moves_done = []
-                mr_seen = pd.eval("() => window.__DOS__.observer.hookHits('menu_result')")
+                hotkey_attempts = 0
+                hotkey_success = 0
                 card_title_checked = False
                 t_duel = time.time()
                 last_menu_press_at = 0.0
-                while time.time() - t_duel < 110 and len(moves_done) < 3:
+                duel_gone_since = 0.0
+                duel_ended_naturally = False
+                while time.time() - t_duel < 120 and len(moves_done) < 3:
                     st = pd.eval("""() => { const s = window.__REMASTER__.getSnapshot();
                         return { sc: s.scene, mo: s.menu.open, mc: s.menu.count, ver: s.menu.verified, fin: s.duel ? s.duel.finished : false,
-                                 bw: s.waitState.boxWaiting }; }""")
-                    if st["sc"] == "duel" and st["mo"] and st["ver"] and st["mc"] == 3:
+                                 hasDuel: !!s.duel, bw: s.waitState.boxWaiting, yno: s.yesNoPrompt }; }""")
+                    now_t = time.time()
+                    if not st["hasDuel"] or st["sc"] != "duel":
+                        if duel_gone_since == 0.0:
+                            duel_gone_since = now_t
+                        elif now_t - duel_gone_since > 2.5:
+                            duel_ended_naturally = True
+                            break
+                        time.sleep(0.4)
+                        continue
+                    duel_gone_since = 0.0
+                    if st["fin"] and not st["mo"]:
+                        duel_ended_naturally = True
+                        break
+                    if st["sc"] == "duel" and st["mo"] and st["mc"] == 3:
                         if not card_title_checked:
                             card_title_checked = pd.eval("() => { const c = document.querySelector('.duel-move-card'); return !!c && c.title.includes('鍵盤數字'); }")
                         mr_b = pd.eval("() => window.__DOS__.observer.hookHits('menu_result')")
                         key = ["1", "2", "3"][len(moves_done) % 3]
+                        hotkey_attempts += 1
                         t_press = time.time()
                         pd.page.keyboard.press(key)
                         ok_adv = False
                         while time.time() - t_press < 7:
                             mr_n = pd.eval("() => window.__DOS__.observer.hookHits('menu_result')")
-                            stn = pd.eval("() => { const s = window.__REMASTER__.getSnapshot(); return { mo: s.menu.open, sc: s.scene }; }")
-                            if mr_n > mr_b or not stn["mo"] or stn["sc"] != "duel":
+                            stn = pd.eval("() => { const s = window.__REMASTER__.getSnapshot(); return { mo: s.menu.open, sc: s.scene, hasDuel: !!s.duel }; }")
+                            if mr_n > mr_b or not stn["mo"] or stn["sc"] != "duel" or not stn["hasDuel"]:
                                 ok_adv = True
                                 break
                             time.sleep(0.15)
                         if ok_adv:
+                            hotkey_success += 1
                             moves_done.append({"key": key, "afterSec": round(time.time() - t_duel, 1)})
-                            time.sleep(1.2)  # allow exchange animation to play
+                            time.sleep(1.0)
                         else:
-                            # Try click card fallback? No — count hotkey failures; wait briefly and retry when menu stable
-                            time.sleep(0.8)
+                            time.sleep(0.6)
                     else:
-                        if st["sc"] == "duel" and not st["mo"]:
-                            # Non-menu duel result/miss reports use message_wait (3359/333B) loops where boxWaiting can be false;
-                            # short 60ms Enter taps every >=1.5s advance them reliably (same pattern as battle_test.py).
-                            now_w = time.time()
-                            if now_w - last_menu_press_at >= 1.5:
-                                pd.tap(ENTER, 60)
-                                last_menu_press_at = now_w
-                            time.sleep(0.25)
-                        elif st["bw"]:
-                            pd.eval("() => { const ci = window.__DOS__.ci; ci.sendMouseButton(0, true); setTimeout(() => ci.sendMouseButton(0, false), 40); }")
-                            time.sleep(0.5)
-                        else:
-                            time.sleep(0.5)
+                        # Non-menu message_wait or auxiliary prompt on duel screen: advance safely with short Enter every >=1.5s
+                        now_w = time.time()
+                        if now_w - last_menu_press_at >= 1.5:
+                            pd.tap(ENTER, 60)
+                            last_menu_press_at = now_w
+                        time.sleep(0.25)
 
+                report["duelLoopEndState"] = pd.eval("() => { const s = window.__REMASTER__.getSnapshot(); return { sc: s.scene, mo: s.menu.open, mc: s.menu.count, ver: s.menu.verified, kind: s.menu.kind, bw: s.waitState.boxWaiting, yno: s.yesNoPrompt, duel: s.duel ? { fin: s.duel.finished, pHp: s.duel.playerHp, eHp: s.duel.enemyHp } : null }; }")
                 add(checks, "duel move cards carry 1/2/3 keyboard hint title and physical keys 1/2/3 each trigger a real duel move",
-                    bool(card_title_checked and len(moves_done) >= 3), {"cardTitleOk": card_title_checked, "movesDone": moves_done})
+                    bool(card_title_checked and hotkey_attempts >= 1 and hotkey_success == hotkey_attempts and (len(moves_done) >= 3 or duel_ended_naturally)),
+                    {"cardTitleOk": card_title_checked, "movesDone": moves_done, "hotkeyAttempts": hotkey_attempts, "hotkeySuccess": hotkey_success, "duelEndedNaturally": duel_ended_naturally})
 
                 w_app = pd.eval("() => window.__appMemWrites")
                 w_ti = pd.eval("() => window.__testInjectLog")

@@ -544,7 +544,7 @@ def main() -> int:
                                      yTxt: yPrompt ? (yPrompt.textContent || '') : '',
                                      yno: s.yesNoPrompt || vis(document.getElementById('yesno-bar')), yesV: vis(document.getElementById('btn-yesno-yes')), noV: vis(document.getElementById('btn-yesno-no')),
                                      npV: vis(document.getElementById('np-cancel-btn')), bw: s.waitState.boxWaiting, dlgV: vis(document.getElementById('dialogue-box')),
-                                     mo: s.menu.open && s.menu.verified && s.menu.kind !== 'yesno', mc: s.menu.count,
+                                     mo: s.menu.open && s.menu.verified && s.menu.kind !== 'yesno', mc: s.menu.count, menuOpenAny: !!s.menu.open,
                                      gsV: vis(document.getElementById('gs-continue-btn')), sc: s.scene };
                         }""")
                         if not st["hall"]:
@@ -628,8 +628,10 @@ def main() -> int:
                             last_m = now; stats["menuClicks"] += 1; tlog.append(f"{now-t_g:.1f} menu-click items={st['cItems']}")
                             pd.eval("() => { const b = document.querySelector('#facility-menu .menu-item:not([disabled])'); if (b) b.click(); }")
                             time.sleep(0.6); continue
-                        # 7. clean status card fallback button (3359 any-key wait / animation phase): mouse click advances
-                        if st["gsV"] and now - last_gs > 2.4:
+                        # 7. clean status card fallback button (3359 any-key wait / animation phase): mouse click advances.
+                        # NEVER click while any 2-item menu / yes-no buttons exist or within 1.4s of last yes/no click:
+                        # otherwise this default-advance click hits '這回定勝負嗎？' default '是' and skips 5-dice keep grid.
+                        if st["gsV"] and not st["menuOpenAny"] and not st["yno"] and not st["yesV"] and not st["noV"] and now - last_y > 1.4 and now - last_gs > 2.4:
                             last_gs = now; stats["gsBtns"] += 1; tlog.append(f"{now-t_g:.1f} gs-click")
                             try: pd.page.click("#gs-continue-btn", timeout=800)
                             except Exception: pass

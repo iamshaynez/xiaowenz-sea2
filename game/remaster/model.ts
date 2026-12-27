@@ -2599,6 +2599,9 @@ export class GameModel {
   }
 
   readonly marketLedger = new TradeLedger();
+  private buyGridHoldUntil = 0;
+  private sellGridHoldUntil = 0;
+  private lastStableBuyGoods: Array<{ index: number; slotIdx: number; goodsId: number }> = [];
   private lastSellRowsParsed: Array<{ cargoSlot: number; goodsId: number; name: string; qty: number; price: number }> = [];
   private mlTaxFree: boolean | null = null;
   private mlTaxFreePort = -1;
@@ -2775,10 +2778,27 @@ export class GameModel {
       if (m) quoteUnitPrice = Number(m[1]);
     }
 
-    const buyGoods = ml.buyRows.map((r) => ({ index: r.index, slotIdx: r.slotIdx, goodsId: r.goodsType }));
+    // Bridge microsecond ISR stack switches where readMarketLive transiently reports empty (ss !== gameSs).
+    // Hold only while still inside buy/sell grid scope (never over quote / ship list / numpad / haggle / price list / opposite grid),
+    // so GridPicker docking class and #market-buy-side DOM node never flicker/unmount for a single sample frame.
+    const wNow = Date.now();
+    if (ml.buyGridLive) this.buyGridHoldUntil = wNow + 600;
+    if (ml.sellGoodsGridLive) this.sellGridHoldUntil = wNow + 600;
+    const buyGridStable = ml.buyGridLive || (wNow < this.buyGridHoldUntil
+      && !ml.quoteLive && !ml.inHaggle && !ml.priceListLive && !ml.buyShipListLive && !ml.buyQtyNumpadLive && !ml.sellGoodsGridLive && !ml.sellQtyNumpadLive && !ml.sellShipListLive);
+    const sellGridStable = ml.sellGoodsGridLive || (wNow < this.sellGridHoldUntil
+      && !ml.sellQtyNumpadLive && !ml.sellShipListLive && !ml.quoteLive && !ml.buyGridLive);
+    if (buyGridStable && ml.buyRows.length > 0) {
+      this.lastStableBuyGoods = ml.buyRows.map((r) => ({ index: r.index, slotIdx: r.slotIdx, goodsId: r.goodsType }));
+    } else if (!buyGridStable) {
+      this.lastStableBuyGoods = [];
+    }
+    const buyGoods = buyGridStable && this.lastStableBuyGoods.length > 0
+      ? this.lastStableBuyGoods
+      : ml.buyRows.map((r) => ({ index: r.index, slotIdx: r.slotIdx, goodsId: r.goodsType }));
     return {
-      inBuyScope: ml.inBuy4AEA,
-      buyGridActive: ml.buyGridLive,
+      inBuyScope: ml.inBuy4AEA || buyGridStable,
+      buyGridActive: buyGridStable,
       buyGoods,
       quoteLive: ml.quoteLive,
       quoteGoodsId: ml.quoteGoodsId,
@@ -2796,7 +2816,7 @@ export class GameModel {
       haggleCounterBoxLive: ml.haggleCounterBoxLive,
       inSellScope: ml.inSell502F,
       sellShipListLive: ml.sellShipListLive,
-      sellGoodsGridLive: ml.sellGoodsGridLive,
+      sellGoodsGridLive: sellGridStable,
       sellQtyLive: ml.sellQtyNumpadLive,
       sellCargoSlot: ml.sellCargoSlot,
       priceListLive: ml.priceListLive,

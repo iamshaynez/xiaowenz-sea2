@@ -226,7 +226,8 @@ setInterval(() => {
 }, 220);
 input.setDuelMoveProbe(() => {
   const s = model.snapshot(50);
-  return s.scene === 'duel' && s.menu.open && s.menu.verified && s.menu.count === 3 && s.menu.kind !== 'yesno';
+  // Duel stance menu is always 3 items (劈刺/橫斬/力劈 or 化解/力敵/閃躲); don't gate on label-batch verified flicker.
+  return s.scene === 'duel' && s.menu.open && s.menu.count === 3 && (s.menu.items || []).length === 3 && s.menu.kind !== 'yesno';
 });
 setInterval(() => {
   try {
@@ -642,7 +643,8 @@ function renderLoop(): void {
     overlay.setQuickSupply(quickSupply.getSnapshot());
     overlay.render(snap, timeSec, route, dosOverlayVisible, seaPilot.getState());
     const isMobileLayout = layoutMode !== 'desktop';
-    const autoShowPad = !overlay.isDrawerOpen() && (dosOverlayVisible || (isMobileLayout && isBattle));
+    // Auto-show brass touchpad only on DOS fallback (never over oil menus/grids on mobile); manual toggle button still works via userOverride.
+    const autoShowPad = !overlay.isDrawerOpen() && dosOverlayVisible;
     touchPad.update(autoShowPad);
     overlay.setTouchPadActive(touchPad.isVisible());
   }
